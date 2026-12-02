@@ -34,12 +34,7 @@ import { default as factory } from "../../pi/extensions/daemon.ts";
 
 const ROW_IDS = [
 	"gcIdleHours",
-	"daemonIdleTimeoutHours",
-	"minReviveLifeSeconds",
-	"reloadGuardGraceSeconds",
 	"reloadSignalGraceSeconds",
-	"ticketTtlHours",
-	"ticketGcSeconds",
 	"transcriptIndex",
 	"transcriptIndexIntervalSeconds",
 	"transcriptIndexMaxMb",

@@ -206,29 +206,19 @@ with the built-in default as the fallback.
 | Key | Default | Purpose |
 |---|---|---|
 | `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours, and that no live hosted session announces or names, is deleted together with its index sidecar and any stopped record it backed. `0` disables it. |
-| `daemonIdleTimeoutHours` | `1` | Self-shutdown after this many hours with nothing attached, all sessions idle, and no tickets. `0` disables. |
-| `minReviveLifeSeconds` | `30` | A hosted pi that lived shorter than this is never revived. |
-| `reloadGuardGraceSeconds` | `60` | No-spawn guard after an in-place reload. |
 | `reloadSignalGraceSeconds` | `2.0` | Wait for an in-session reload signal before typing `/reload`. |
-| `ticketTtlHours` | `72` | Finished tickets expire after this many hours. |
-| `ticketGcSeconds` | `60` | Ticket garbage-collection cadence. |
 | `transcriptIndex` | `true` | Keep a positional `.jsonl.idx` sidecar beside each cold conversation so a reader can resolve entry metadata without a full parse. |
 | `transcriptIndexIntervalSeconds` | `3.0` | Conversation-index poll cadence. |
 | `transcriptIndexMaxMb` | `4` | Reject and rebuild an index larger than this. |
 | `transcriptIndexMaxLineMb` | `16` | Longest conversation line the index will cover. |
 | `offload.enabled` | `true` | Enable bash offloading; every command is still handed to the daemon immediately when on. |
-| `runStateRetentionHours` | `24` | Keep a closed run-outcome record this long; `0` is not special here, because a disabled idle policy must not stop this cleanup. |
-| `runBeatSeconds` | `10` | How often the daemon re-reads its run records to look for a stalled run. |
-| `runBeatStaleSeconds` | `45` | No progress for this long flags a `busy` run as suspect, once, and never stops it. |
 
-Environment overrides: `PI_DAEMON_GC_IDLE_HOURS`,
-`PI_DAEMON_IDLE_TIMEOUT_HOURS`, `PI_PTYD_MIN_REVIVE_LIFE`,
-`PI_PTYD_RELOAD_GUARD_GRACE`, `PI_PTYD_RELOAD_SIGNAL_GRACE`,
-`PI_PTYD_TICKET_TTL_HOURS`, `PI_PTYD_TICKET_GC`,
-`PI_PTYD_TRANSCRIPT_INDEX`,
+Environment overrides: the canonical `PI_DAEMON_<FIELD>` name of any
+field above, and the alias each row documents beside it
+(`PI_PTYD_RELOAD_SIGNAL_GRACE`, `PI_PTYD_TRANSCRIPT_INDEX`,
 `PI_PTYD_TRANSCRIPT_INDEX_INTERVAL`, `PI_PTYD_TRANSCRIPT_INDEX_MAX_MB`,
-`PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB`, `PI_PTYD_RUN_STATE_RETENTION_HOURS`,
-`PI_PTYD_RUN_BEAT`, `PI_PTYD_RUN_BEAT_STALE`, and `PI_OFFLOAD`.
+`PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB`), plus `PI_OFFLOAD`. A row's alias
+wins over its agent-settings value, never over the canonical variable.
 
 The remote-work guard keeps `ssh` for file transfer only: a remote
 shell or remote command is refused in `bash`, `powershell`, and
@@ -256,11 +246,10 @@ After changing resources, use `/reload` in a session, or
 `pi-rc extensions-reload` for eligible idle hosted sessions: busy
 sessions are skipped, so repeat the request when they are idle.
 
-The GC reaper windows (`gcIdleHours`,
-`daemonIdleTimeoutHours`, `ticketTtlHours`) are configured in hours;
-the daemon converts them to seconds internally. A non-finite or
-negative number is rejected and the next source applies, so a
-hand-written `Infinity` or `nan` cannot make a session un-reapable.
+The GC reaper window (`gcIdleHours`) is configured in hours; the daemon
+converts it to seconds internally. A non-finite or negative number is
+rejected and the next source applies, so a hand-written `Infinity` or
+`nan` cannot make a session un-reapable.
 `0` disables the corresponding reaper. The session reaper never
 force-kills: it writes a per-session reap request the extension
 surfaces, and the session reaps itself by calling `daemon_gc_reap`. A
@@ -283,9 +272,9 @@ bounded, oldest-first batches; `pi-rc transcript-gc` prints what the
 window would take and `pi-rc transcript-gc --apply <file>` deletes
 exactly those, rechecking each file at its removal.
 `/daemon-purge` (and `pi-rc daemon-purge`) is the operator's manual
-force purge: it stops every detached, model-idle session past the
-`gcIdleHours` window immediately and discards its conversation, while
-attached and busy sessions are never purged.
+force purge: it stops every detached, model-idle session immediately,
+whatever its age, and keeps its conversation; attached and busy
+sessions are never purged. Deleting a conversation is the GC's job.
 
 ## Usage
 
@@ -300,10 +289,10 @@ attached and busy sessions are never purged.
   `status`, `list`, `cancel`, and `remove` manage it. A `sleep` or
   polling loop is refused. `piDaemon.offload.enabled=false` (or
   `PI_OFFLOAD=off`) makes `bash` the plain local shell. Finished
-  tickets expire after `PI_PTYD_TICKET_TTL_HOURS` (default 72h), capped
-  at 200.
-- **`/daemon-reload`** - adopt a new daemon binary through the systemd unit
-  where available, otherwise through the daemon's successor process.
+  tickets are capped at 200 records; they do not expire by age.
+- **`/daemon-reload`** - adopt a new daemon binary by installing the tag and
+  restarting the systemd unit; there is no self-restart, so a host without
+  the unit restarts the daemon itself.
 - **`transcript_read`** - read the current or a named conversation
   through the daemon's positional index (`stat`, `path`, `entries`,
   `tree`, `range`); read-only, nothing appended.
@@ -343,12 +332,11 @@ attached and busy sessions are never purged.
   <state>` line - a death, a revive and then an exit at the prompt still
   shows the death.
 
-A hosted session survives client disconnect and daemon restart: when its
-pi dies abnormally it is revived headless from the same conversation,
-unless it lived under `minReviveLifeSeconds` (30) or was ended cleanly,
-stopped, or GC-aged. `/daemon-purge` stops detached model-idle sessions
-past `gcIdleHours` and discards their conversations; attached and busy
-sessions are never purged.
+A hosted session survives client disconnect and daemon restart: `pi-rc
+attach` revives it headless from the same conversation, and a pi that dies
+while detached stays dead until someone attaches. `/daemon-purge` stops
+detached model-idle sessions whatever their age and keeps their
+conversations; attached and busy sessions are never purged.
 
 The wrapper degrades open when the daemon is unreachable; the `PI_HOSTED`
 guard keeps hosted or nested starts out of the way; and the session reaper
