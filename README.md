@@ -292,9 +292,9 @@ sessions are never purged. Deleting a conversation is the GC's job.
   tickets are capped at 200 finished records by default; they do not
   expire by age.
 - **`/daemon-reload`** - adopt a newly installed build: restart the systemd
-  unit where one owns the daemon, otherwise hand the daemon over to a fresh
-  detached successor. Either way the registry is kept and a hosted session
-  resumes when it is attached again.
+  user unit where it exists, stop and start the daemon on Windows, and on a
+  POSIX host without the unit restart it yourself. The registry is kept
+  throughout and a hosted session resumes when it is attached again.
 - **`transcript_read`** - read the current or a named conversation
   through the daemon's positional index (`stat`, `path`, `entries`,
   `tree`, `range`); read-only, nothing appended.

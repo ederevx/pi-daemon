@@ -817,11 +817,9 @@ export class RcBackground {
 		return this.supervisor.ensure();
 	}
 
-	/** Hand the daemon over to a fresh successor: the daemon keeps its
-	 *  registry, spawns a detached successor from the newly installed
-	 *  build and exits. Nothing is respawned: the registry is what a later
-	 *  attach revives from. Throws when pi-rc reports failure (including
-	 *  an old daemon that does not know the request). */
+	/** The retired handover: the daemon answers `bad-request`, because no
+	 *  installed supervisor re-adopts a detached successor. It stays as the
+	 *  explicit refusal the reload path reports, never as a working path. */
 	async restartDaemon(): Promise<void> {
 		const result = await this.runPiRc(["daemon-restart"]);
 		if (result.code !== 0) {
@@ -1401,7 +1399,7 @@ export default function (pi: ExtensionAPI) {
 	// pi-daemon build.
 	pi.registerCommand("daemon-reload", {
 		description:
-			"Reload resources on the daemon's signal; without a pending signal, restart the pi-daemon to adopt a newly installed build (the systemd unit where the service manager owns it, otherwise the stop-and-restart path)",
+			"Reload resources on the daemon's signal; without a pending signal, restart the pi-daemon to adopt a newly installed build (the systemd user unit where it exists, a stop and start on Windows, and by hand elsewhere)",
 		handler: async (args, ctx) => {
 			// " --signal <round>" is the watcher's own invocation, and it is
 			// terminal whatever consumption answers: once the daemon has
@@ -1421,13 +1419,12 @@ export default function (pi: ExtensionAPI) {
 			// unsupervised (the measured dysfunction: the successor
 			// spawn is detached outside systemd and nothing re-adopts
 			// the unit). Where no service manager exists — Windows, or
-			// POSIX without the unit — the detached successor remains
-			// the mechanism: the daemon snapshots its registry (deduped),
-			// spawns the successor and exits. Neither path respawns a
-			// session: the kept registry is what a later attach resumes
-			// from, so this window's viewers must reattach. The other path
-			// is the fallback when the first fails, so a broken unit or an
-			// old daemon never blocks the restart.
+			// POSIX without the unit — the retired handover answers
+			// bad-request, so such a host restarts the daemon itself. No
+			// path respawns a session: the kept registry is what a later
+			// attach resumes from, so this window's viewers must reattach.
+			// The other path is tried first only when the unit is missing,
+			// so a missing unit never blocks a Windows stop-and-start.
 			const serviceFirst = await app.hasServiceUnit()
 				.catch(() => false);
 			const paths = serviceFirst
