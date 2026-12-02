@@ -241,6 +241,9 @@ def _agent_candidate(name, raw, default, scale):
     """One settings candidate, scaled and bounded as its field requires."""
     if isinstance(default, bool):
         return _coerce(name, raw, default)
+    if isinstance(raw, bool):
+        # `true` is a flag, never a number and never a megabyte count.
+        raise ValueError(f"{name}: a boolean is not a value")
     number = _finite(raw, name)
     return _coerce(name, number * scale if scale else number, default)
 

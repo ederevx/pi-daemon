@@ -208,6 +208,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(loaded.gc_idle_hours, 30.0)
         self.assertEqual(loaded.reload_grace, 6.0)
 
+    def test_a_json_boolean_is_never_a_number_row(self) -> None:
+        """`true` in a numeric row is a mistake, not the number one."""
+        base = tempfile.mkdtemp(dir=SCRATCH)
+        agent = os.path.join(base, "agent")
+        os.makedirs(agent)
+        with open(os.path.join(agent, "settings.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"piDaemon": {"gcIdleHours": True,
+                                    "transcriptIndexMaxMb": True}}, handle)
+        loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
+        default = ServiceConfig()
+        self.assertEqual(loaded.gc_idle_hours, default.gc_idle_hours)
+        self.assertEqual(loaded.transcript_index_max_bytes,
+                         default.transcript_index_max_bytes)
+
     def test_invalid_values_fall_through_and_zero_is_kept(self):
         loaded = ServiceConfig.load(environ={
             "PI_DAEMON_RECORD_CAP": "many",
