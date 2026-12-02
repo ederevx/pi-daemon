@@ -159,8 +159,7 @@ projects errors.
 ```
 list | which | whichall | start | attach | detach | stop | input |
 resize | state | run-state | announce | resume | handoff-target |
-gc-reap-ack | daemon-purge | extensions-reload | daemon-restart |
-shutdown
+gc-reap-ack | daemon-purge | extensions-reload | shutdown
 ```
 
 * `list` answers the published session view: `name`, `dir`, `pid`,

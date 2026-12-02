@@ -1128,7 +1128,7 @@ test("daemon: manual /daemon-reload prefers the unit where managed", async () =>
   });
 }));
 
-test("daemon: manual /daemon-reload asks the operator without a unit", async () => {
+test("daemon: manual /daemon-reload asks the operator without a unit", async () => withPlatform("linux", async () => {
   const state = join(scratchDir(), "reload-no-unit");
   await hosted("pi-nounit", async () => {
     await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
@@ -1168,7 +1168,49 @@ test("daemon: manual /daemon-reload asks the operator without a unit", async () 
       await pi.shutdownHandlers[0]({ reason: "quit" });
     });
   });
-});
+}));
+
+test("daemon: manual /daemon-reload stops and starts the daemon on win32", async () => withPlatform("win32", async () => {
+  const state = join(scratchDir(), "reload-win32");
+  await hosted("pi-win", async () => {
+    await withEnv({
+      XDG_STATE_HOME: state,
+      XDG_RUNTIME_DIR: join(scratchDir(), "runtime-reload-win32"),
+      TEMP: join(scratchDir(), "temp-reload-win32"),
+      ...HOSTED_ENV,
+    }, async () => {
+      // A published endpoint keeps the supervisor from spawning a daemon:
+      // the reload only has to stop and let the supervisor start it again.
+      mkdirSync(dirname(endpointPath()), { recursive: true });
+      writeFileSync(endpointPath(), "{}");
+      const exe = new ExecScript([{ code: 0 }]);
+      class WinPi extends MockPi {
+        override async exec(file: string, args: string[]): Promise<ExeResult> {
+          return exe.run(file, args);
+        }
+      }
+      const pi = new WinPi();
+      factory(pi as never);
+      await pi.sessionStarters[0]({ reason: "startup" });
+      const notes: string[] = [];
+      const c = ctx() as never as {
+        reload: () => Promise<void>;
+        ui: { notify: (text: string, level: string) => void };
+      };
+      c.reload = async () => {};
+      c.ui = { notify: (text: string) => notes.push(text) };
+      const cmd = pi.commands.get("daemon-reload") as {
+        handler: (args: unknown[], ctx: unknown) => Promise<void>;
+      };
+      exe.calls.length = 0;
+      await cmd.handler([], c);
+      assertEq(exe.calls[0]?.[0], "daemon-stop",
+        "Windows reloads by stopping the daemon");
+      assertEq(notes.length, 0, "a managed host needs no operator instruction");
+      await pi.shutdownHandlers[0]({ reason: "quit" });
+    });
+  });
+}));
 
 test("daemon: windowless python prefers the GUI-subsystem twin", async () => {
   // A console interpreter would flash a window when the detached daemon

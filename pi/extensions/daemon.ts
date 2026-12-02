@@ -842,6 +842,13 @@ export class RcBackground {
 		return this.supervisor.hasServiceUnit();
 	}
 
+	/** Whether this host can restart the daemon for the caller: Windows
+	 *  restarts it through the supervisor, and a POSIX host only where
+	 *  the unit exists. */
+	async managesDaemon(): Promise<boolean> {
+		return this.platform === "win32" || await this.hasServiceUnit();
+	}
+
 	/** Restart the background service directly. Wherever a service
 	 *  manager owns the daemon (POSIX with the unit installed) the
 	 *  fresh daemon is born supervised, so the unit is what restarts
@@ -1403,8 +1410,7 @@ export default function (pi: ExtensionAPI) {
 			// stops and starts the daemon itself. No path respawns a
 			// session: the kept registry is what a later attach resumes
 			// from, so this window's viewers must reattach.
-			const managed = this.platform === "win32"
-				|| await app.hasServiceUnit().catch(() => false);
+			const managed = await app.managesDaemon().catch(() => false);
 			if (!managed) {
 				ctx?.ui?.notify?.(
 					"This host keeps no service manager for the daemon, so a " +
