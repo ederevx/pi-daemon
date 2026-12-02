@@ -819,9 +819,9 @@ export class RcBackground {
 
 	/** Hand the daemon over to a fresh successor: the daemon keeps its
 	 *  registry, spawns a detached successor from the newly installed
-	 *  build and exits; every hosted session respawns under the
-	 *  successor. Throws when pi-rc reports failure (including an old
-	 *  daemon that does not know the request). */
+	 *  build and exits. Nothing is respawned: the registry is what a later
+	 *  attach revives from. Throws when pi-rc reports failure (including
+	 *  an old daemon that does not know the request). */
 	async restartDaemon(): Promise<void> {
 		const result = await this.runPiRc(["daemon-restart"]);
 		if (result.code !== 0) {
@@ -832,10 +832,11 @@ export class RcBackground {
 	}
 
 	/** The operator's manual force purge: stop every hosted session that
-	 *  is detached and model-idle past the configured GC window. This is
-	 *  the explicit counterpart to the automatic voluntary reap request,
-	 *  and returns the purged session names from pi-rc's tab-delimited
-	 *  report. Attached and busy sessions are never purged. */
+	 *  is detached and model-idle, whatever its age, and keep its
+	 *  conversation. This is the explicit counterpart to the automatic
+	 *  voluntary reap request, and returns the stopped session names from
+	 *  pi-rc's tab-delimited report. Attached and busy sessions are never
+	 *  purged. */
 	async purgeIdleSessions(): Promise<string[]> {
 		const result = await this.runPiRc(["daemon-purge"]);
 		if (result.code !== 0) {
@@ -862,8 +863,9 @@ export class RcBackground {
 	 *  the fallback when the running daemon cannot restart itself: an
 	 *  old build answers bad-request to pi-rc daemon-restart, and an
 	 *  unreachable daemon makes pi-rc fail before any request lands.
-	 *  The daemon's persisted registry makes both paths
-	 *  session-preserving — a restart respawns every recorded session.
+	 *  The daemon's persisted registry survives both paths, so a later
+	 *  attach resumes a hosted session's conversation; nothing respawns
+	 *  by itself.
 	 *  Windows has no service manager, so the daemon is stopped and
 	 *  the supervisor respawns it windowless. Throws on failure so
 	 *  the caller can report and keep the session alive. */
@@ -896,8 +898,8 @@ export class RcBackground {
 
 	/** Tell the daemon which session file backs this hosted pi so an
 	 *  abnormal death can be revived as `pi --session <file>`. The daemon
-	 *  also rewrites its registry argv with it, so a daemon restart
-	 *  respawns the same conversation instead of a blank one, and replies
+	 *  also rewrites its registry argv with it, so a later attach resumes
+	 *  the same conversation instead of a blank one, and replies
 	 *  with any other live holder of the same conversation plus, with
 	 *  takeover, its resolution of the duplicate. No-op outside hosting
 	 *  and for ephemeral sessions; failures are retried on the next
@@ -1399,7 +1401,7 @@ export default function (pi: ExtensionAPI) {
 	// pi-daemon build.
 	pi.registerCommand("daemon-reload", {
 		description:
-			"Reload resources on the daemon's signal; without a pending signal, restart the pi-daemon to adopt a newly installed build (through the systemd unit where the service manager owns it, otherwise the in-daemon successor path)",
+			"Reload resources on the daemon's signal; without a pending signal, restart the pi-daemon to adopt a newly installed build (the systemd unit where the service manager owns it, otherwise the stop-and-restart path)",
 		handler: async (args, ctx) => {
 			// " --signal <round>" is the watcher's own invocation, and it is
 			// terminal whatever consumption answers: once the daemon has
@@ -1421,11 +1423,11 @@ export default function (pi: ExtensionAPI) {
 			// the unit). Where no service manager exists — Windows, or
 			// POSIX without the unit — the detached successor remains
 			// the mechanism: the daemon snapshots its registry (deduped),
-			// spawns the successor and exits; every hosted session
-			// respawns and the TUI's viewer reattaches. The other path
-			// is the fallback when the first fails, so a broken unit or
-			// an old daemon never blocks the restart; the persisted
-			// registry makes both session-preserving.
+			// spawns the successor and exits. Neither path respawns a
+			// session: the kept registry is what a later attach resumes
+			// from, so this window's viewers must reattach. The other path
+			// is the fallback when the first fails, so a broken unit or an
+			// old daemon never blocks the restart.
 			const serviceFirst = await app.hasServiceUnit()
 				.catch(() => false);
 			const paths = serviceFirst
@@ -1445,8 +1447,8 @@ export default function (pi: ExtensionAPI) {
 				if (path === "service" && !serviceFirst) {
 					ctx?.ui?.notify?.(
 						"The daemon could not restart itself, so the " +
-							"background service was restarted directly; every " +
-							"hosted session respawns from the registry.",
+							"background service was restarted directly; attach " +
+							"to a hosted session to resume it.",
 						"info",
 					);
 				}
@@ -1501,19 +1503,19 @@ export default function (pi: ExtensionAPI) {
 
 	// The manual force purge: the automatic GC reaper only asks detached,
 	// model-idle sessions to reap themselves, while this stops every such
-	// session past the same window immediately. Attached and busy
-	// sessions stay; the invoking session is attached, so it is never
-	// purged by its own command.
+	// session immediately, whatever its age and without deleting its
+	// conversation. Attached and busy sessions stay; the invoking session
+	// is attached, so it is never purged by its own command.
 	pi.registerCommand("daemon-purge", {
 		description:
-			"Stop every hosted session that is detached and idle past the " +
-			"configured GC window (the manual counterpart to the automatic reap)",
+			"Stop detached, model-idle hosted sessions and keep their " +
+			"conversations (the manual counterpart to the automatic reap)",
 		handler: async (_args, ctx) => {
 			try {
 				const purged = await app.purgeIdleSessions();
 				if (purged.length === 0) {
 					ctx?.ui?.notify?.(
-						"No hosted sessions are past the configured GC window.",
+						"No detached, model-idle hosted sessions to stop.",
 						"info");
 					return;
 				}

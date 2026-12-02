@@ -174,8 +174,8 @@
 #                                       successor of the installed build:
 #                                       the daemon keeps its registry,
 #                                       spawns a detached successor and
-#                                       exits; every hosted session
-#                                       respawns under the successor
+#                                       exits; a hosted session resumes
+#                                       when it is attached again
 
 import hashlib
 import json
@@ -1093,9 +1093,10 @@ def cmd_daemon_stop(_args, client):
 def cmd_daemon_restart(_args, client):
 	# Hand the daemon over to a fresh successor of the installed build:
 	# the daemon keeps its registry, spawns a detached successor and
-	# exits; the successor publishes new endpoint coordinates and
-	# respawns every hosted session. Old daemons that predate the
-	# request answer bad-request, which is reported, not ambiguous.
+	# exits; the successor publishes new endpoint coordinates, and a
+	# hosted session resumes when it is attached again (nothing is
+	# respawned). Old daemons that predate the request answer
+	# bad-request, which is reported, not ambiguous.
 	endpoint = pi_platform.EndpointFile(client.sock_path)
 	before = endpoint.read()
 	if not client.alive():

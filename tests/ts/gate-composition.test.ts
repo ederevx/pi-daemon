@@ -126,12 +126,14 @@ const PERMUTATIONS: OwnerName[][] = (() => {
  *  registry the gate escapes are read from, and one session branch. */
 class FakeHost {
 	readonly handlers: Array<(event: any, ctx: any) => unknown> = [];
+	readonly resultHandlers: Array<(event: any, ctx: any) => unknown> = [];
 	readonly tools: any[] = [];
 	readonly entries: Array<Record<string, unknown>> = [];
 	constructor(readonly cwd: string) {}
 
 	on(name: string, handler: (event: any, ctx: any) => unknown): void {
 		if (name === "tool_call") this.handlers.push(handler);
+		else if (name === "tool_result") this.resultHandlers.push(handler);
 	}
 
 	registerTool(def: any): void {
@@ -189,6 +191,24 @@ class FakeHost {
 			}
 		}
 		return { blocked: false, reason: "" };
+	}
+
+	/** Deliver one tool result through the registered handlers: the read a
+	 *  memory gate credits is the one the model actually received. */
+	async deliver(
+		toolName: string,
+		input: Record<string, unknown>,
+		text: string,
+	): Promise<void> {
+		const event = {
+			toolName,
+			input,
+			isError: false,
+			content: [{ type: "text", text }],
+			details: {},
+		};
+		const ctx = this.context();
+		for (const handler of this.resultHandlers) await handler(event, ctx);
 	}
 }
 
@@ -570,12 +590,11 @@ async function walkToOrdinaryWork(
 				]) {
 					const read = await host.dispatch("read", { path: source });
 					assert(!read.blocked, `${label}: read ${source} must stay reachable — ${read.reason}`);
-					// The dispatch is the PreToolUse record; the read itself must
-					// still fetch the whole document the gate asks for.
-					assert(
-						readFileSync(source, "utf-8").length > 0,
-						`${label}: ${source} must be readable in full`,
-					);
+					// The dispatch is the request; the result is the delivery the
+					// gate credits, and it must carry the whole document.
+					const delivered = readFileSync(source, "utf-8");
+					assert(delivered.length > 0, `${label}: ${source} must be readable in full`);
+					await host.deliver("read", { path: source }, delivered);
 				}
 				const list = await host.dispatch("rm_tree_exec", { command: listerCommand });
 				assert(!list.blocked, `${label}: rm_tree_exec must stay reachable — ${list.reason}`);

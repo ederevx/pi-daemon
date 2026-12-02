@@ -289,10 +289,12 @@ sessions are never purged. Deleting a conversation is the GC's job.
   `status`, `list`, `cancel`, and `remove` manage it. A `sleep` or
   polling loop is refused. `piDaemon.offload.enabled=false` (or
   `PI_OFFLOAD=off`) makes `bash` the plain local shell. Finished
-  tickets are capped at 200 records; they do not expire by age.
-- **`/daemon-reload`** - adopt a new daemon binary by installing the tag and
-  restarting the systemd unit; there is no self-restart, so a host without
-  the unit restarts the daemon itself.
+  tickets are capped at 200 finished records by default; they do not
+  expire by age.
+- **`/daemon-reload`** - adopt a newly installed build: restart the systemd
+  unit where one owns the daemon, otherwise hand the daemon over to a fresh
+  detached successor. Either way the registry is kept and a hosted session
+  resumes when it is attached again.
 - **`transcript_read`** - read the current or a named conversation
   through the daemon's positional index (`stat`, `path`, `entries`,
   `tree`, `range`); read-only, nothing appended.
@@ -322,19 +324,18 @@ sessions are never purged. Deleting a conversation is the GC's job.
   published). A live session prints `running <name> <state>` and then the
   last seal it reopened from; a record left open by a child this daemon
   does not host prints `unsealed <name> <state>` instead of pretending
-  the session runs. A run whose record stays `busy` or `waiting` past
-  `PI_PTYD_RUN_BEAT_STALE` (45s, polled every `PI_PTYD_RUN_BEAT` seconds)
-  is logged as suspect once, and is never stopped: the record reports, it
-  does not police. A reopen (a revive, a respawn at boot, a daemon
-  restart) carries the last few seals forward, so a death survives the
-  session that inherits its name; the newest line is the last run, and
+  the session runs. A record is never policed: nothing stops or flags a
+  run for staying in one state. A reopen (a revive, a daemon restart)
+  carries the last few seals forward, so a death survives the session
+  that inherits its name; the newest line is the last run, and
   every seal carried forward follows it as a `previous <verdict> <cause>
   <state>` line - a death, a revive and then an exit at the prompt still
   shows the death.
 
-A hosted session survives client disconnect and daemon restart: `pi-rc
-attach` revives it headless from the same conversation, and a pi that dies
-while detached stays dead until someone attaches. `/daemon-purge` stops
+A hosted session's conversation survives client disconnect and daemon
+restart: the registry is kept and `pi-rc attach` revives it headless from
+the same conversation. A restart does not respawn anything by itself: a pi
+that dies while detached stays dead until someone attaches. `/daemon-purge` stops
 detached model-idle sessions whatever their age and keeps their
 conversations; attached and busy sessions are never purged.
 
