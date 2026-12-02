@@ -13,8 +13,6 @@ import threading
 import time
 
 SECONDS_PER_HOUR = 3600.0
-# A directory that is not a symlink, opened for a descriptor-relative walk.
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class TranscriptRetention:
@@ -64,8 +62,15 @@ class TranscriptRetention:
 
     # -- the decision ------------------------------------------------------
 
+    def supported(self):
+        """Whether this platform removes a file by descriptor, which is
+        what keeps a swapped path from being deleted in another's place."""
+        return os.unlink in os.supports_dir_fd and os.stat in os.supports_dir_fd
+
     def preview(self, now=None):
         """What deletion would take now, oldest first: the operator's review."""
+        if not self.supported():
+            return []
         now_ns = _now_ns(now)
         live = set(self._live_files() or ())
         found = [candidate for candidate in
@@ -154,7 +159,7 @@ class TranscriptRetention:
         identity the preview recorded while its window has passed.
         """
         file = os.path.join(self._root, slug, name)
-        if self._hours <= 0:
+        if self._hours <= 0 or not self.supported():
             return []
         try:
             directory = _open_directory(self._root, slug)
@@ -209,9 +214,13 @@ def _now_ns(now):
 
 def _open_directory(root, slug):
     """The slug directory, opened without following a symlink."""
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    # The flags live here, not at import time: a platform without them
+    # still starts the daemon, and `supported()` keeps it from deleting.
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    root_fd = os.open(root, flags | getattr(os, "O_NOFOLLOW", 0))
     try:
-        return os.open(slug, DIRECTORY, dir_fd=root_fd)
+        return os.open(slug, flags | getattr(os, "O_NOFOLLOW", 0),
+                       dir_fd=root_fd)
     finally:
         os.close(root_fd)
 

@@ -462,6 +462,35 @@ class RetentionTest(unittest.TestCase):
 
     # -- the interlock -----------------------------------------------------
 
+    def test_a_preview_pages_against_the_reply_budget(self):
+        for name in ("a", "b", "c"):
+            path = conversation(self.root, name)
+            self.back("pi-" + name, path)
+            os.utime(path, ns=(self.NOW * 10 ** 9 - 300 * self.HOUR_NS,) * 2)
+        self.aged(300)
+        service = self.serve(frame_bytes=1250)
+        self.addCleanup(service.stop)
+        ops = TranscriptOperations(service)
+        seen, offset = 0, 0
+        pages = 0
+        while offset is not None:
+            reply = ops.handlers()["transcript-gc-preview"]({"offset": offset})
+            self.assertTrue(reply["ok"], reply)
+            self.assertEqual(len(reply["candidates"]), 1)
+            seen += len(reply["candidates"])
+            pages += 1
+            offset = reply["next"]
+        self.assertEqual((seen, pages), (4, 4))
+
+    def test_a_platform_without_descriptor_removal_deletes_nothing(self):
+        self.aged(300)
+        with mock.patch.object(os, "supports_dir_fd", set()):
+            self.assertEqual(self.retention.preview(self.NOW), [])
+            self.assertEqual(self.retention.apply(
+                [{"path": os.path.join("--home-wire--", "wire.jsonl")}],
+                self.NOW)["deleted"], [])
+        self.assertTrue(os.path.isfile(self.file))
+
     def test_a_revive_of_a_recorded_conversation_that_is_gone_is_refused(self):
         os.unlink(self.file)
         with self.assertRaises(SessionError) as caught:

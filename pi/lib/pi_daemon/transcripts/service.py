@@ -53,7 +53,7 @@ class TranscriptService:
             self._config.gc_idle_hours,
             batch=self._config.transcript_gc_batch,
             interval=self._config.transcript_gc_interval
-            if self._config.transcript_gc_automatic else 0.0)
+            if self._automatic() else 0.0)
         self._retention.start()
 
     def stop(self):
@@ -72,12 +72,18 @@ class TranscriptService:
         """The age window: what a preview would take, and its apply."""
         return self._retention
 
-    def page(self):
-        """How many candidates one reply carries: each is a JSON object,
-        and the page has to fit the frame the client reads."""
-        room = max(0, self._config.frame_bytes
+    def budget(self):
+        """The bytes one reply may carry: whatever the frame leaves after
+        its own margin, measured on the encoded payload itself."""
+        return max(0, self._config.frame_bytes
                    - self._config.comms_frame_margin)
-        return max(1, room // 256)
+
+    def _automatic(self):
+        """Automatic deletion needs a store the daemon owns outright: pi's
+        shared root is also written by standalone pi, which takes no part
+        in the retention protocol, so it is swept only by an operator."""
+        return bool(self._config.transcript_gc_automatic
+                    and self._config.session_store_root)
 
     def owns(self, file):
         """The daemon never serves a path outside the conversation store."""

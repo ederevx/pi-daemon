@@ -1423,6 +1423,16 @@ def cmd_daemon_purge(_args, client):
 		print("pi-daemon: no idle sessions past the configured GC window")
 
 
+def send_chunk(client, candidates, deleted, kept):
+	# One apply request, answering with the outcome of each candidate.
+	resp = client.control({"cmd": "transcript-gc-apply",
+			       "candidates": candidates})
+	if not resp.get("ok"):
+		die("transcript-gc apply failed: %s" % resp.get("error"))
+	return (deleted + (resp.get("deleted") or []),
+		kept + len(resp.get("skipped") or []))
+
+
 def cmd_transcript_gc(args, client):
 	# Operator-only: the conversation store's age-based retention. Without
 	# --apply it prints the candidates one JSON object per line, which is
@@ -1437,7 +1447,6 @@ def cmd_transcript_gc(args, client):
 						   "offset": offset})
 			if not resp.get("ok"):
 				die("transcript-gc failed: %s" % resp.get("error"))
-			page = int(resp.get("pageSize") or 1)
 			for candidate in resp.get("candidates") or []:
 				print(json.dumps(candidate, sort_keys=True))
 				count += 1
@@ -1453,19 +1462,26 @@ def cmd_transcript_gc(args, client):
 		for line in handle:
 			if line.strip():
 				candidates.append(json.loads(line))
-	# One page per request: the reply names every candidate it handled.
+	# The daemon names the bytes one request may carry; a chunk is packed
+	# against that measure, so a reply always fits the frame it answers in.
 	probe = client.control({"cmd": "transcript-gc-preview", "offset": 0})
 	if not probe.get("ok"):
 		die("transcript-gc failed: %s" % probe.get("error"))
-	page = int(probe.get("pageSize") or 1)
+	budget = int(probe.get("budget") or 0)
 	deleted, kept = [], 0
-	for start in range(0, len(candidates), page):
-		resp = client.control({"cmd": "transcript-gc-apply",
-					   "candidates": candidates[start:start + page]})
-		if not resp.get("ok"):
-			die("transcript-gc apply failed: %s" % resp.get("error"))
-		deleted.extend(resp.get("deleted") or [])
-		kept += len(resp.get("skipped") or [])
+	chunk, used = [], 0
+	for candidate in candidates:
+		width = len(json.dumps(candidate, separators=(",", ":")))
+		if width > budget:
+			die("a candidate does not fit one request: %s"
+				% candidate.get("path"))
+		if chunk and used + width > budget:
+			deleted, kept = send_chunk(client, chunk, deleted, kept)
+			chunk, used = [], 0
+		chunk.append(candidate)
+		used += width
+	if chunk:
+		deleted, kept = send_chunk(client, chunk, deleted, kept)
 	for path in deleted:
 		print("deleted\t%s" % path)
 	print("pi-daemon: deleted %d conversation(s), kept %d"

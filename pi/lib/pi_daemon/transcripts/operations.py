@@ -1,5 +1,7 @@
 """The transcripts domain's control operations and error projection."""
 
+import json
+
 from ..wire import (BAD_CURSOR, BAD_REQUEST, BAD_TRANSCRIPT, NO_INDEX,
                     NO_TRANSCRIPT, error_reply)
 
@@ -97,12 +99,19 @@ class TranscriptOperations:
         offset = _offset(request.get("offset"))
         if offset is None:
             return _tag(request, error_reply(BAD_REQUEST))
-        size = self._service.page()
+        budget = self._service.budget()
         found = retention.preview()
-        more = offset + size < len(found)
-        return _tag(request, {"ok": True, "candidates": found[offset:offset + size],
-                              "pageSize": size,
-                              "next": offset + size if more else None})
+        page, used = [], 0
+        for candidate in found[offset:]:
+            width = _width(candidate)
+            if used + width > budget:
+                break
+            page.append(candidate)
+            used += width
+        more = offset + len(page) < len(found)
+        return _tag(request, {"ok": True, "candidates": page,
+                              "budget": budget,
+                              "next": offset + len(page) if more else None})
 
     def gc_apply(self, request):
         """Delete reviewed candidates; each is rechecked at its removal.
@@ -115,7 +124,7 @@ class TranscriptOperations:
             return _tag(request, error_reply(NO_INDEX))
         candidates = request.get("candidates")
         if not isinstance(candidates, list) \
-                or len(candidates) > self._service.page():
+                or _width(candidates) > self._service.budget():
             return _tag(request, error_reply(BAD_REQUEST))
         reply = retention.apply(candidates)
         reply["ok"] = True
@@ -173,6 +182,11 @@ def _tag(request, payload):
 def _fields(request):
     fields = request.get("fields", "ref")
     return fields if fields in FIELDS else "ref"
+
+
+def _width(payload):
+    """The bytes a payload takes on the wire, as its own frame measures it."""
+    return len(json.dumps(payload, separators=(",", ":")))
 
 
 def _offset(value):

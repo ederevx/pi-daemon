@@ -120,7 +120,7 @@ class SessionStore:
                 continue
             if record.file:
                 files.add(record.file)
-            named = _named_file(record.argv)
+            named = _named_file(record.argv, record.dir)
             if named:
                 files.add(named)
         return files
@@ -183,7 +183,7 @@ class SessionStore:
             # reservation published first keeps either from being removed,
             # and one that loses is refused instead of starting on nothing.
             known = self.file_of(name) if name in self._sessions else None
-            for target in (known, _named_file(argv)):
+            for target in (known, _named_file(argv, dir_)):
                 if target and not os.path.isfile(target):
                     raise SessionError("no-file")
             existing = self._sessions.get(name)
@@ -598,10 +598,17 @@ def _announced(state):
     return bool(state.get("announced")) or int(state.get("seq") or 0) > 0
 
 
-def _named_file(argv):
-    """The conversation file a spawn's `--session` argument names."""
+def _named_file(argv, dir_=None):
+    """The conversation file a spawn's `--session` argument names.
+
+    A relative argument means what it means to the run, so it is resolved
+    against that run's own directory."""
     arguments = list(argv or [])
     for index, arg in enumerate(arguments[:-1]):
-        if arg == "--session":
-            return arguments[index + 1]
+        if arg != "--session":
+            continue
+        target = arguments[index + 1]
+        if dir_ and not os.path.isabs(target):
+            return os.path.join(dir_, target)
+        return target
     return None
