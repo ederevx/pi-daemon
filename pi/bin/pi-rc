@@ -1423,6 +1423,13 @@ def cmd_daemon_purge(_args, client):
 		print("pi-daemon: no idle sessions past the configured GC window")
 
 
+def apply_request(candidates):
+	# The one measure of an apply request: what the client sends, envelope
+	# included, so a preflight and a chunk agree with what the daemon reads.
+	return len(json.dumps({"cmd": "transcript-gc-apply",
+			       "candidates": candidates}, separators=(",", ":")))
+
+
 def send_chunk(client, candidates, deleted, kept):
 	# One apply request, answered by one digit per position: the reply
 	# names what went, and this side still holds the paths.
@@ -1480,21 +1487,17 @@ def cmd_transcript_gc(args, client):
 	if not probe.get("ok"):
 		die("transcript-gc failed: %s" % probe.get("error"))
 	budget = int(probe.get("budget") or 0)
-	deleted, kept = [], 0
-	chunk, used = [], 0
 	for candidate in candidates:
-		width = len(json.dumps(candidate, separators=(",", ":")))
-		if width > budget:
+		if apply_request([candidate]) > budget:
 			die("a candidate does not fit one request: %s"
 				% candidate.get("path"))
-		packed = len(json.dumps({"cmd": "transcript-gc-apply",
-					 "candidates": chunk + [candidate]},
-					separators=(",", ":")))
-		if chunk and packed > budget:
+	deleted, kept = [], 0
+	chunk = []
+	for candidate in candidates:
+		if chunk and apply_request(chunk + [candidate]) > budget:
 			deleted, kept = send_chunk(client, chunk, deleted, kept)
-			chunk, used = [], 0
+			chunk = []
 		chunk.append(candidate)
-		used += width
 	if chunk:
 		deleted, kept = send_chunk(client, chunk, deleted, kept)
 	for path in deleted:
