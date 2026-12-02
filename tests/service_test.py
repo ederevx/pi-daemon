@@ -134,6 +134,37 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(named._session_store_root,
                          os.path.join(base, "store"))
 
+    def test_an_agent_row_reaches_the_field_it_labels(self):
+        base = tempfile.mkdtemp(dir=SCRATCH)
+        agent = os.path.join(base, "agent")
+        os.makedirs(agent)
+        with open(os.path.join(agent, "settings.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"piDaemon": {"gcIdleHours": 12,
+                                    "transcriptIndexMaxMb": 8,
+                                    "reloadSignalGraceSeconds": 7,
+                                    "transcriptIndex": False}}, handle)
+        loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
+        self.assertEqual(loaded.gc_idle_hours, 12.0)
+        self.assertEqual(loaded.transcript_index_max_bytes, 8 * 1048576)
+        self.assertEqual(loaded.reload_grace, 7.0)
+        self.assertIs(loaded.transcript_index, False)
+        pinned = ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_GC_IDLE_HOURS": "3",
+            "PI_PTYD_RELOAD_SIGNAL_GRACE": "4",
+        })
+        self.assertEqual(pinned.gc_idle_hours, 3.0)
+        self.assertEqual(pinned.reload_grace, 4.0)
+        # Zero is a window that disables deletion, not a value to refuse.
+        self.assertEqual(ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_GC_IDLE_HOURS": "0"}).gc_idle_hours, 0.0)
+        refused = ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_GC_IDLE_HOURS": "-1"})
+        self.assertEqual(refused.gc_idle_hours, 12.0)
+
     def test_invalid_values_fall_through_and_zero_is_kept(self):
         loaded = ServiceConfig.load(environ={
             "PI_DAEMON_RECORD_CAP": "many",

@@ -47,7 +47,33 @@ RANGES = {
     "comms_session_page": 0,
     "transcript_gc_interval": 0.0,
     "transcript_gc_batch": 0,
+    "transcript_index_interval": 0.0,
+    "transcript_index_max_bytes": 0,
+    "transcript_index_max_line": 0,
 }
+
+# Fields that legitimately take zero, with the lowest value each accepts;
+# zero is the documented "disabled" spelling, never a bound to refuse.
+FLOORS = {
+    "gc_idle_hours": 0.0,
+}
+
+MEGABYTE = 1048576
+
+# Every operational knob the agent settings row owns, with the environment
+# alias the daemon documents for it. Each resolves through the agent's own
+# `piDaemon` namespace, so a value written there is honoured.
+AGENT_ALIASES = (
+    ("gcIdleHours", "PI_DAEMON_GC_IDLE_HOURS", "gc_idle_hours", None),
+    ("reloadSignalGraceSeconds", "PI_PTYD_RELOAD_SIGNAL_GRACE", "reload_grace", None),
+    ("transcriptIndex", "PI_PTYD_TRANSCRIPT_INDEX", "transcript_index", None),
+    ("transcriptIndexIntervalSeconds", "PI_PTYD_TRANSCRIPT_INDEX_INTERVAL",
+     "transcript_index_interval", None),
+    ("transcriptIndexMaxMb", "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB",
+     "transcript_index_max_bytes", MEGABYTE),
+    ("transcriptIndexMaxLineMb", "PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB",
+     "transcript_index_max_line", MEGABYTE),
+)
 
 
 @dataclass(frozen=True)
@@ -159,8 +185,7 @@ class ServiceConfig:
                 break
         if settings_path is not None:
             values["settings_path"] = str(settings_path)
-        if "gc_idle_hours" not in values:
-            values["gc_idle_hours"] = _agent_gc_hours(environment)
+        values.update(_agent_values(environment, values))
         for name, value in (overrides or {}).items():
             values[name] = _coerce(name, value, getattr(cls(), name))
         config = cls(**values)
@@ -183,21 +208,32 @@ class ServiceConfig:
         })
 
 
-def _agent_gc_hours(environment):
-    """The retention window the agent's own settings row writes.
+def _agent_values(environment, resolved):
+    """The knobs the agent's own settings row writes.
 
-    A deployment that names the window in its environment or service
-    settings decides it; otherwise pi's `piDaemon` namespace does, and a
-    week is what an agent that configured nothing gets.
+    A deployment that names one in its environment or service settings
+    decides it; otherwise the agent's `piDaemon` namespace does, through
+    the alias the daemon documents for the same knob.
     """
     import pi_settings
     from pi_platform import RuntimeLayout
 
     home = RuntimeLayout(environment).agent_home()
-    return pi_settings.PackageSettings.from_file(
-        os.path.join(home, "settings.json"), "piDaemon",
-        environment).resolve(ENV_PREFIX + "GC_IDLE_HOURS", "gcIdleHours",
-                             ServiceConfig().gc_idle_hours)
+    settings = pi_settings.PackageSettings.from_file(
+        os.path.join(home, "settings.json"), "piDaemon", environment)
+    values = {}
+    for key, alias, field, scale in AGENT_ALIASES:
+        if field in resolved:
+            continue
+        default = getattr(ServiceConfig(), field)
+        kind = "flag" if isinstance(default, bool) else "number"
+        try:
+            supplied = settings.resolve(alias, key, default, kind=kind)
+            number = _coerce(field, supplied, default)
+            values[field] = int(number * scale) if scale else number
+        except ValueError:
+            continue
+    return values
 
 
 def _read_settings(path):
@@ -245,6 +281,9 @@ def _ranged(name, value):
     bound = RANGES.get(name)
     if bound is not None and value <= bound:
         raise ValueError(f"{name}: must be greater than {bound}")
+    floor = FLOORS.get(name)
+    if floor is not None and value < floor:
+        raise ValueError(f"{name}: must not be below {floor}")
     return value
 
 
@@ -273,8 +312,6 @@ def _relationships(config):
         raise ValueError("comms_peer_retention: exceeds comms_max_ttl")
     if not 0 <= config.comms_port <= 65535:
         raise ValueError("comms_port: must be a tcp port")
-    if config.gc_idle_hours < 0:
-        raise ValueError("gc_idle_hours: must not be negative")
 
 
 def _finite(value, name):
