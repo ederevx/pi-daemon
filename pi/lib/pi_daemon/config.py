@@ -226,14 +226,23 @@ def _agent_values(environment, resolved):
         if field in resolved:
             continue
         default = getattr(ServiceConfig(), field)
-        kind = "flag" if isinstance(default, bool) else "number"
-        try:
-            supplied = settings.resolve(alias, key, default, kind=kind)
-            number = _coerce(field, supplied, default)
-            values[field] = int(number * scale) if scale else number
-        except ValueError:
-            continue
+        for raw in settings.candidates(alias, key):
+            try:
+                values[field] = _agent_candidate(field, raw, default, scale)
+            except ValueError:
+                # This source's value is not one this field accepts, so the
+                # next one is tried rather than the whole setting skipped.
+                continue
+            break
     return values
+
+
+def _agent_candidate(name, raw, default, scale):
+    """One settings candidate, scaled and bounded as its field requires."""
+    if isinstance(default, bool):
+        return _coerce(name, raw, default)
+    number = _finite(raw, name)
+    return _coerce(name, number * scale if scale else number, default)
 
 
 def _read_settings(path):

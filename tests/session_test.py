@@ -191,6 +191,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["exit"], 0)
 
+    def test_a_failed_start_keeps_the_run_state_a_rollback_needs(self) -> None:
+        first, _ = reserve(self.store)
+        self.store.finish(first.id, "exit", 0)
+        second, created = reserve(self.store)
+        self.assertTrue(created)
+        with mock.patch.object(
+            self.store, "_write_document", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(OSError):
+                self.store.mark_started(second.id, os.getpid(),
+                                        ProcessIdentity.current(os.getpid()))
+        self.assertIn(first.id, self.store._run_states)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.base[0], "runs", first.id + ".json")))
+        self.assertIn(second.id, self.store._displaced)
+
     def test_a_generation_is_text_because_a_cursor_carries_it_back(self):
         # The session wire's cursor repeats a run's generation verbatim, so
         # the store must keep issuing text: a number would be refused by the

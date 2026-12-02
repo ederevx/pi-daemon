@@ -30,6 +30,22 @@ class PackageSettings:
         top = AtomicStateFile(path).read_dict()
         return cls(top.get(namespace), environ)
 
+    def candidates(self, env_name, key, legacy_env=None):
+        """The raw values this setting could take, in precedence order.
+
+        A caller that must validate a candidate against its own field - a
+        bound, a scale, an integral result - needs each source on its own, so
+        one rejected value falls through to the next instead of hiding it.
+        """
+        for name in (env_name, None, legacy_env):
+            if name is None:
+                raw = self._section.get(key)
+            else:
+                raw = self._environ.get(name)
+            if raw is None or raw == "":
+                continue
+            yield raw
+
     def resolve(self, env_name, key, default, kind="number", legacy_env=None):
         """The effective value: env var, then settings key, then an
         optional legacy env var, then default.

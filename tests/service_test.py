@@ -165,6 +165,49 @@ class ConfigTests(unittest.TestCase):
             "PI_DAEMON_GC_IDLE_HOURS": "-1"})
         self.assertEqual(refused.gc_idle_hours, 12.0)
 
+    def test_an_unwritten_size_row_keeps_its_byte_default(self) -> None:
+        """The default is already bytes; a missing row must not scale it."""
+        base = tempfile.mkdtemp(dir=SCRATCH)
+        agent = os.path.join(base, "agent")
+        os.makedirs(agent)
+        with open(os.path.join(agent, "settings.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"piDaemon": {}}, handle)
+        loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
+        default = ServiceConfig()
+        self.assertEqual(loaded.transcript_index_max_bytes,
+                         default.transcript_index_max_bytes)
+        self.assertEqual(loaded.transcript_index_max_line,
+                         default.transcript_index_max_line)
+        self.assertEqual(loaded.transcript_index, default.transcript_index)
+        self.assertEqual(loaded.reload_grace, default.reload_grace)
+
+    def test_a_fractional_megabyte_row_scales_to_whole_bytes(self) -> None:
+        base = tempfile.mkdtemp(dir=SCRATCH)
+        agent = os.path.join(base, "agent")
+        os.makedirs(agent)
+        with open(os.path.join(agent, "settings.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"piDaemon": {"transcriptIndexMaxMb": 1.5}}, handle)
+        loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
+        self.assertEqual(loaded.transcript_index_max_bytes, 1572864)
+
+    def test_a_rejected_alias_falls_through_to_the_settings_value(self) -> None:
+        base = tempfile.mkdtemp(dir=SCRATCH)
+        agent = os.path.join(base, "agent")
+        os.makedirs(agent)
+        with open(os.path.join(agent, "settings.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"piDaemon": {"gcIdleHours": 30,
+                                    "reloadSignalGraceSeconds": 6}}, handle)
+        loaded = ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_GC_IDLE_HOURS": "-5",
+            "PI_PTYD_RELOAD_SIGNAL_GRACE": "later",
+        })
+        self.assertEqual(loaded.gc_idle_hours, 30.0)
+        self.assertEqual(loaded.reload_grace, 6.0)
+
     def test_invalid_values_fall_through_and_zero_is_kept(self):
         loaded = ServiceConfig.load(environ={
             "PI_DAEMON_RECORD_CAP": "many",
