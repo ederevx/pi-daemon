@@ -86,7 +86,8 @@ class ActivationTests(unittest.TestCase):
         self.patchers = [
             mock.patch.dict(os.environ, self.environ, clear=False),
             # Long enough for the fake systemd answer on a loaded host.
-            mock.patch.object(pi_rc, "DAEMON_RESTART_WAIT", 2.0),
+            mock.patch.object(pi_rc, "DAEMON_UNIT_WAIT", 2.0),
+            mock.patch.object(pi_rc, "DAEMON_START_WAIT", 2.0),
             mock.patch.object(
                 pi_rc.PROCESS, "launch_detached",
                 side_effect=lambda *args: self.spawns.append(args)),

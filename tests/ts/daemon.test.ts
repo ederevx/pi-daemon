@@ -1076,7 +1076,7 @@ test("daemon: hasServiceUnit probes the unit only on POSIX", async () => {
   assertEq(installed.calls[0].join(" "),
     "--user list-unit-files --no-legend pi-daemon.service");
   // A POSIX host without the unit (or without systemd at all) is not
-  // service-managed; the successor path stays the mechanism there.
+  // service-managed: nothing there can restart the daemon for it.
   const missing = new ExecScript([{ code: 0, stdout: "" }]);
   assert(!await new RcBackground(
     missing.run.bind(missing), undefined, undefined, "linux",
@@ -1122,15 +1122,15 @@ test("daemon: manual /daemon-reload prefers the unit where managed", async () =>
       assert(exe.calls.some((a) => a.join(" ") === "--user restart pi-daemon.service"),
         "a managed daemon restarts through the unit, staying supervised");
       assert(!exe.calls.some((a) => a[0] === "daemon-restart"),
-        "no successor spawn beside the unit");
+        "the retired handover is never asked for");
       await pi.shutdownHandlers[0]({ reason: "quit" });
     });
   });
 }));
 
-test("daemon: manual /daemon-reload uses the successor without a unit", async () => {
-  const state = join(scratchDir(), "reload-successor");
-  await hosted("pi-succ", async () => {
+test("daemon: manual /daemon-reload asks the operator without a unit", async () => {
+  const state = join(scratchDir(), "reload-no-unit");
+  await hosted("pi-nounit", async () => {
     await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
       const exe = new ExecScript([
         (args: string[]) =>
@@ -1146,17 +1146,25 @@ test("daemon: manual /daemon-reload uses the successor without a unit", async ()
       const pi = new NoUnitPi();
       factory(pi as never);
       await pi.sessionStarters[0]({ reason: "startup" });
-      const c = ctx() as never as { reload: () => Promise<void> };
+      const notes: string[] = [];
+      const c = ctx() as never as {
+        reload: () => Promise<void>;
+        ui: { notify: (text: string, level: string) => void };
+      };
       c.reload = async () => {};
+      c.ui = { notify: (text: string) => notes.push(text) };
       const cmd = pi.commands.get("daemon-reload") as {
         handler: (args: unknown[], ctx: unknown) => Promise<void>;
       };
       exe.calls.length = 0;
       await cmd.handler([], c);
-      assert(exe.calls.some((a) => a[0] === "daemon-restart"),
-        "an unmanaged daemon takes the successor path");
+      assert(!exe.calls.some((a) => a[0] === "daemon-restart"),
+        "the retired handover is not asked for");
       assert(!exe.calls.some((a) => a.join(" ").includes("restart pi-daemon.service")),
         "the unit restart is never attempted");
+      assert(notes.some((note) => note.includes("pi-rc daemon-stop")
+        && note.includes("pi-rc daemon-start")),
+        "the operator is told to stop and start the daemon");
       await pi.shutdownHandlers[0]({ reason: "quit" });
     });
   });

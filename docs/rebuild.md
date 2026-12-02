@@ -257,10 +257,11 @@ intersection with the live set, and `[]` selects none), and `deferred`,
 which says only that some selected session was left alone because it was
 not idle; nothing is scheduled.
 
-Deferred to the next increment, and answered `bad-request` today:
-`daemon-restart`. A restart is a handover to a successor process, so
-promising it before a successor exists would leave pi-rc waiting for
-an endpoint that never comes.
+`daemon-restart` was retired and is answered `bad-request`: a restart is
+a handover to a successor process, and no installed supervisor re-adopts
+one, so promising it would leave a client waiting for an endpoint that
+never comes. A host restarts the daemon through its service manager, or
+by running `pi-rc daemon-stop` and `pi-rc daemon-start` itself.
 
 ### Durable records
 
@@ -945,8 +946,7 @@ share a runtime directory.
 
 ## Open work
 
-* `daemon-restart`, still answered `bad-request`. `carry` and
-  `handover` are served, as are transcripts: the seven
+* `carry` and `handover` are served, as are transcripts: the seven
   `transcript-*` verbs, the `transcript.v1` capability and the sweep.
 * The relay uses `select()`, so a descriptor numbered 1024 or higher
   would stall it; move to `selectors` before that is reachable.

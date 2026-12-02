@@ -39,8 +39,7 @@
 #                                       attach; used by the pi wrapper so
 #                                       every `pi` call gets its own session
 #   pi-rc announce <name> <file>        record the pi session file backing a
-#                                       hosted session (drives crash revival
-#                                       and daemon-restart respawning); used
+#                                       hosted session (drives crash revival); used
 #                                       by the daemon extension, which
 #                                       always asks for takeover: a resumed
 #                                       duplicate of a live conversation
@@ -170,12 +169,6 @@
 #   pi-rc daemon-start                  ensure the host daemon is running
 #   pi-rc daemon-stop                   stop the daemon and every hosted
 #                                       session
-#   pi-rc daemon-restart                hand the daemon over to a fresh
-#                                       successor of the installed build:
-#                                       the daemon keeps its registry,
-#                                       spawns a detached successor and
-#                                       exits; a hosted session resumes
-#                                       when it is attached again
 
 import hashlib
 import json
@@ -245,7 +238,7 @@ DEFAULT_COLS = 120
 DEFAULT_ROWS = 40
 CONTROL_TIMEOUT = 5.0    # seconds per control round-trip; never hang
 DAEMON_START_WAIT = 2.0  # seconds to wait for the socket after spawning
-DAEMON_RESTART_WAIT = 30.0  # seconds for the successor to publish
+DAEMON_UNIT_WAIT = 30.0  # seconds for a started unit to publish its endpoint
 MAX_BUF = 1 << 20        # per-direction bridge buffer bound (backpressure)
 RELAY_TICK = 0.1         # select bound: lets Windows poll for resize
 
@@ -267,7 +260,7 @@ DETACH_KEY = b"\x1c"  # Ctrl-\: pop out of an attached session without exiting p
 _COMMANDS = ("which", "whichall", "owned", "state", "run-state",
 			 "carry", "resume", "start",
 			 "attach", "announce", "detach", "stop", "gc-reap-ack", "handover",
-			 "daemon-start", "daemon-stop", "daemon-restart",
+			 "daemon-start", "daemon-stop",
 			 "daemon-purge", "transcript-gc",
 			 "input", "extensions-reload",
 			 "ticket-submit", "ticket-wait", "ticket-output",
@@ -1039,13 +1032,13 @@ def cmd_daemon_start(_args, client):
 		try:
 			subprocess.run(["systemctl", "--user", "start",
 							"pi-daemon.service"],
-						   timeout=DAEMON_RESTART_WAIT)
+						   timeout=DAEMON_UNIT_WAIT)
 		except (OSError, subprocess.SubprocessError):
 			die("pi-daemon.service did not start (journalctl --user -u "
 				"pi-daemon)", EXIT_NO_DAEMON)
 		unit = pi_platform.ControlClient(
 			pi_platform.EndpointFile(layout.endpoint_path()))
-		deadline = time.time() + DAEMON_RESTART_WAIT
+		deadline = time.time() + DAEMON_UNIT_WAIT
 		while time.time() < deadline:
 			try:
 				unit.connect(CONTROL_TIMEOUT).close()
@@ -1088,36 +1081,6 @@ def cmd_daemon_stop(_args, client):
 		sock.close()
 	except (OSError, SystemExit):
 		pass
-
-
-def cmd_daemon_restart(_args, client):
-	# Hand the daemon over to a fresh successor of the installed build:
-	# the daemon keeps its registry, spawns a detached successor and
-	# exits; the successor publishes new endpoint coordinates, and a
-	# hosted session resumes when it is attached again (nothing is
-	# respawned). Old daemons that predate the request answer
-	# bad-request, which is reported, not ambiguous.
-	endpoint = pi_platform.EndpointFile(client.sock_path)
-	before = endpoint.read()
-	if not client.alive():
-		die("background service is not running "
-			"(systemctl --user start pi-daemon)", EXIT_NO_DAEMON)
-	resp = client.control({"cmd": "daemon-restart"})
-	if not resp.get("ok"):
-		die("daemon restart refused: %s (update pi-daemon)"
-			% resp.get("error"))
-	# The endpoint rotates to the successor; wait until the new
-	# coordinates answer before declaring success.
-	deadline = time.time() + DAEMON_RESTART_WAIT
-	while time.time() < deadline:
-		data = endpoint.read()
-		if data != before and data.get("host") and client.alive():
-			print("pi-daemon restarted (endpoint %s:%s)"
-				  % (data.get("host"), data.get("port")))
-			return
-		time.sleep(0.1)
-	die("daemon restart did not complete (see %s)" % LOG_PATH,
-		EXIT_AMBIGUOUS)
 
 
 # ---------------------------------------------------------------- commands
@@ -1961,7 +1924,6 @@ def main():
 		 "gc-reap-ack": cmd_gc_reap_ack,
 		 "handover": cmd_handover,
 		 "daemon-start": cmd_daemon_start, "daemon-stop": cmd_daemon_stop,
-		 "daemon-restart": cmd_daemon_restart,
 		 "daemon-purge": cmd_daemon_purge,
 		 "transcript-gc": cmd_transcript_gc,
 		 "input": cmd_input, "extensions-reload": cmd_extensions_reload,

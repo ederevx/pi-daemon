@@ -817,18 +817,6 @@ export class RcBackground {
 		return this.supervisor.ensure();
 	}
 
-	/** The retired handover: the daemon answers `bad-request`, because no
-	 *  installed supervisor re-adopts a detached successor. It stays as the
-	 *  explicit refusal the reload path reports, never as a working path. */
-	async restartDaemon(): Promise<void> {
-		const result = await this.runPiRc(["daemon-restart"]);
-		if (result.code !== 0) {
-			throw new Error(
-				(result.stderr || "").trim()
-					|| `pi-rc daemon-restart exit ${result.code}`);
-		}
-	}
-
 	/** The operator's manual force purge: stop every hosted session that
 	 *  is detached and model-idle, whatever its age, and keep its
 	 *  conversation. This is the explicit counterpart to the automatic
@@ -854,18 +842,13 @@ export class RcBackground {
 		return this.supervisor.hasServiceUnit();
 	}
 
-	/** Restart the background service directly. Primary path wherever
-	 *  a service manager owns the daemon (POSIX with the unit
-	 *  installed): the fresh daemon is born supervised, while the
-	 *  in-daemon successor path would leave the unit inactive. Also
-	 *  the fallback when the running daemon cannot restart itself: an
-	 *  old build answers bad-request to pi-rc daemon-restart, and an
-	 *  unreachable daemon makes pi-rc fail before any request lands.
-	 *  The daemon's persisted registry survives both paths, so a later
-	 *  attach resumes a hosted session's conversation; nothing respawns
-	 *  by itself.
-	 *  Windows has no service manager, so the daemon is stopped and
-	 *  the supervisor respawns it windowless. Throws on failure so
+	/** Restart the background service directly. Wherever a service
+	 *  manager owns the daemon (POSIX with the unit installed) the
+	 *  fresh daemon is born supervised, so the unit is what restarts
+	 *  it; Windows has no service manager, so the daemon is stopped
+	 *  and the supervisor respawns it windowless. The persisted
+	 *  registry survives, so a later attach resumes a hosted session's
+	 *  conversation; nothing respawns by itself. Throws on failure so
 	 *  the caller can report and keep the session alive. */
 	async restartService(): Promise<void> {
 		if (this.platform === "win32") {
@@ -1412,50 +1395,35 @@ export default function (pi: ExtensionAPI) {
 			}
 			// Manual invocation: restart the daemon along the path the
 			// host actually manages, so a newly installed build is adopted.
-			// Where a service manager owns the daemon (POSIX with
-			// pi-daemon.service installed), restart the unit: the fresh
-			// daemon is born supervised, while the in-daemon successor
-			// path would leave the unit inactive with the running daemon
-			// unsupervised (the measured dysfunction: the successor
-			// spawn is detached outside systemd and nothing re-adopts
-			// the unit). Where no service manager exists — Windows, or
-			// POSIX without the unit — the retired handover answers
-			// bad-request, so such a host restarts the daemon itself. No
-			// path respawns a session: the kept registry is what a later
-			// attach resumes from, so this window's viewers must reattach.
-			// The other path is tried first only when the unit is missing,
-			// so a missing unit never blocks a Windows stop-and-start.
-			const serviceFirst = await app.hasServiceUnit()
-				.catch(() => false);
-			const paths = serviceFirst
-				? ["service", "daemon"] as const
-				: ["daemon", "service"];
-			const failures: string[] = [];
-			for (const path of paths) {
-				try {
-					if (path === "service") await app.restartService();
-					else await app.restartDaemon();
-				} catch (err) {
-					failures.push(
-						`${path === "service" ? "service" : "daemon"} restart: ` +
-							(err instanceof Error ? err.message : String(err)));
-					continue;
-				}
-				if (path === "service" && !serviceFirst) {
-					ctx?.ui?.notify?.(
-						"The daemon could not restart itself, so the " +
-							"background service was restarted directly; attach " +
-							"to a hosted session to resume it.",
-						"info",
-					);
-				}
+			// A service manager that owns the daemon (POSIX with the
+			// unit installed) is what restarts it, and Windows restarts it
+			// through the supervisor, which respawns the stopped daemon. A
+			// POSIX host without the unit has no such path: no installed
+			// supervisor re-adopts a detached successor, so the operator
+			// stops and starts the daemon itself. No path respawns a
+			// session: the kept registry is what a later attach resumes
+			// from, so this window's viewers must reattach.
+			const managed = this.platform === "win32"
+				|| await app.hasServiceUnit().catch(() => false);
+			if (!managed) {
+				ctx?.ui?.notify?.(
+					"This host keeps no service manager for the daemon, so a " +
+						"reload cannot restart it. Run `pi-rc daemon-stop` and " +
+						"then `pi-rc daemon-start` outside this session.",
+					"warning",
+				);
 				return;
 			}
-			ctx?.ui?.notify?.(
-				`Daemon restart failed (${failures.join("; ")}); ` +
-					"this session keeps running.",
-				"warning",
-			);
+			try {
+				await app.restartService();
+			} catch (err) {
+				ctx?.ui?.notify?.(
+					"Daemon restart failed (" +
+						(err instanceof Error ? err.message : String(err)) +
+						"); this session keeps running.",
+					"warning",
+				);
+			}
 		},
 	});
 
