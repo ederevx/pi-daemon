@@ -177,6 +177,20 @@ class StoreTests(unittest.TestCase):
         self.assertNotEqual(first.id, second.id)
         self.assertNotEqual(first.generation, second.generation)
 
+    def test_a_revive_drops_the_run_state_it_replaced(self):
+        first, _ = reserve(self.store)
+        self.store.finish(first.id, "exit", 0)
+        second, created = reserve(self.store)
+        self.assertTrue(created)
+        self.store.mark_started(second.id, os.getpid(),
+                                ProcessIdentity.current(os.getpid()))
+        self.assertIsNone(self.store._run_states.get(first.id))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.base[0], "runs", first.id + ".json")))
+        history = self.store.run_state("pi-a")["history"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["exit"], 0)
+
     def test_a_generation_is_text_because_a_cursor_carries_it_back(self):
         # The session wire's cursor repeats a run's generation verbatim, so
         # the store must keep issuing text: a number would be refused by the

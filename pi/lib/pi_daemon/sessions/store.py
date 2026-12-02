@@ -251,7 +251,14 @@ class SessionStore:
                 raise LookupError(key)
             record.phase = "running"
             record.started = now
-            self._displaced.pop(key, None)
+            # The generation this one replaced kept its history in the new
+            # state when it was opened, so its own file can go now instead of
+            # outliving every revive under a key nothing reads again.
+            _previous, displaced_key, _handoff = self._displaced.pop(
+                key, (None, None, None))
+            if displaced_key is not None:
+                self._run_states.pop(displaced_key, None)
+                self._remove_run_state(displaced_key)
             record.child = {"pid": int(pid), "identity": identity.to_dict(),
                             "clients": 0}
             state = self._run_states.get(key)
