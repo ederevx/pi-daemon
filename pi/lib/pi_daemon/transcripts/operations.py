@@ -101,17 +101,17 @@ class TranscriptOperations:
             return _tag(request, error_reply(BAD_REQUEST))
         budget = self._service.budget()
         found = retention.preview()
-        page, used = [], 0
+        page = []
         for candidate in found[offset:]:
-            width = _width(candidate)
-            if used + width > budget:
+            if _width({"ok": True, "candidates": page + [candidate],
+                       "budget": budget, "next": offset + len(page) + 1}) \
+                    > budget:
                 # A page that cannot advance would trap the reader on the
                 # same cursor; an entry too large to name is a refusal.
                 if not page:
                     return _tag(request, error_reply(BAD_REQUEST))
                 break
             page.append(candidate)
-            used += width
         more = offset + len(page) < len(found)
         return _tag(request, {"ok": True, "candidates": page,
                               "budget": budget,
@@ -128,6 +128,7 @@ class TranscriptOperations:
             return _tag(request, error_reply(NO_INDEX))
         candidates = request.get("candidates")
         if not isinstance(candidates, list) \
+                or not all(isinstance(entry, dict) for entry in candidates) \
                 or _width({"candidates": candidates}) \
                 > self._service.budget():
             return _tag(request, error_reply(BAD_REQUEST))

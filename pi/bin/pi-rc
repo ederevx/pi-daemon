@@ -1430,7 +1430,11 @@ def send_chunk(client, candidates, deleted, kept):
 			       "candidates": candidates})
 	if not resp.get("ok"):
 		die("transcript-gc apply failed: %s" % resp.get("error"))
-	for index, outcome in enumerate(resp.get("outcomes") or []):
+	outcomes = resp.get("outcomes") or []
+	if len(outcomes) != len(candidates):
+		die("transcript-gc apply answered %d of %d candidates"
+			% (len(outcomes), len(candidates)))
+	for index, outcome in enumerate(outcomes):
 		if outcome:
 			deleted.append(candidates[index].get("path"))
 		else:
@@ -1467,6 +1471,9 @@ def cmd_transcript_gc(args, client):
 		for line in handle:
 			if line.strip():
 				candidates.append(json.loads(line))
+	if not all(isinstance(entry, dict) and entry.get("path")
+			   for entry in candidates):
+		die("every line of the manifest must be a candidate object")
 	# The daemon names the bytes one request may carry; a chunk is packed
 	# against that measure, so a reply always fits the frame it answers in.
 	probe = client.control({"cmd": "transcript-gc-preview", "offset": 0})
@@ -1480,7 +1487,10 @@ def cmd_transcript_gc(args, client):
 		if width > budget:
 			die("a candidate does not fit one request: %s"
 				% candidate.get("path"))
-		if chunk and used + width > budget:
+		packed = len(json.dumps({"cmd": "transcript-gc-apply",
+					 "candidates": chunk + [candidate]},
+					separators=(",", ":")))
+		if chunk and packed > budget:
 			deleted, kept = send_chunk(client, chunk, deleted, kept)
 			chunk, used = [], 0
 		chunk.append(candidate)

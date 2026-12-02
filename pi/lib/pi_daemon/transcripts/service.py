@@ -15,7 +15,7 @@ class TranscriptService:
 
     def __init__(self, config, store_root, live_files, recorded_file,
                  holders=None, revivable=None, collect=None,
-                 prune_records=None):
+                 prune_records=None, shared_root=None):
         self._config = config
         self._root = os.path.abspath(store_root) if store_root else store_root
         self._live_files = live_files
@@ -24,6 +24,7 @@ class TranscriptService:
         self._revivable = revivable
         self._collect = collect or (lambda _files, _remove: [])
         self._prune_records = prune_records or (lambda _files: 0)
+        self._shared_root = shared_root
         self._stopping = threading.Event()
         self._index = None
         self._handles = None
@@ -89,13 +90,14 @@ class TranscriptService:
                 and self._config.transcript_gc_exclusive
                 and self._config.session_store_root):
             return False
-        return not self._shared_root()
+        return not self._is_shared()
 
-    def _shared_root(self):
-        from pi_platform import RuntimeLayout
-
-        shared = os.path.join(RuntimeLayout().agent_home(), "sessions")
-        return os.path.realpath(self._root or "") == os.path.realpath(shared)
+    def _is_shared(self):
+        """Whether this store is pi's own, resolved by the application."""
+        if not self._shared_root:
+            return False
+        return os.path.realpath(self._root or "") \
+            == os.path.realpath(self._shared_root)
 
     def owns(self, file):
         """The daemon never serves a path outside the conversation store."""

@@ -504,6 +504,17 @@ class RetentionTest(unittest.TestCase):
         self.assertNotIn("results", reply)
         self.assertFalse(os.path.exists(self.file))
 
+    def test_a_malformed_candidate_is_refused_before_anything_is_deleted(self):
+        self.aged(300)
+        service = self.serve()
+        self.addCleanup(service.stop)
+        ops = TranscriptOperations(service)
+        review = service.retention().preview(self.NOW)
+        reply = ops.handlers()["transcript-gc-apply"](
+            {"candidates": [None, review[0]]})
+        self.assertEqual(reply, {"ok": False, "error": "bad-request"})
+        self.assertTrue(os.path.isfile(self.file))
+
     def test_a_platform_without_descriptor_removal_deletes_nothing(self):
         self.aged(300)
         with mock.patch.object(os, "supports_dir_fd", set()):

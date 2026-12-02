@@ -179,12 +179,17 @@ class DaemonApplication:
     def _compose_transcripts(self, sessions):
         """The conversation index reads pi's own store; the root was
         resolved once, from the environment this application was given."""
+        # The root pi itself writes, resolved from the environment this
+        # application was given: automatic retention never sweeps it.
+        shared = os.path.join(
+            pi_platform.RuntimeLayout(self._environment).agent_home(),
+            "sessions")
         service = TranscriptService(self._config, self._session_store_root,
                                     sessions.live_files,
                                     sessions.recorded_file,
                                     sessions.holders, sessions.revivable,
                                     sessions.collect_unheld,
-                                    sessions.prune_records)
+                                    sessions.prune_records, shared)
         service.start()
         return service
 
