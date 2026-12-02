@@ -79,11 +79,23 @@ class TranscriptService:
                    - self._config.comms_frame_margin)
 
     def _automatic(self):
-        """Automatic deletion needs a store the daemon owns outright: pi's
-        shared root is also written by standalone pi, which takes no part
-        in the retention protocol, so it is swept only by an operator."""
-        return bool(self._config.transcript_gc_automatic
-                    and self._config.session_store_root)
+        """Automatic deletion needs a store the daemon owns outright.
+
+        pi's own conversation root is also written by standalone pi, which
+        takes no part in the retention protocol, so it is never swept
+        automatically; any other root must be declared exclusive.
+        """
+        if not (self._config.transcript_gc_automatic
+                and self._config.transcript_gc_exclusive
+                and self._config.session_store_root):
+            return False
+        return not self._shared_root()
+
+    def _shared_root(self):
+        from pi_platform import RuntimeLayout
+
+        shared = os.path.join(RuntimeLayout().agent_home(), "sessions")
+        return os.path.realpath(self._root or "") == os.path.realpath(shared)
 
     def owns(self, file):
         """The daemon never serves a path outside the conversation store."""

@@ -105,6 +105,10 @@ class TranscriptOperations:
         for candidate in found[offset:]:
             width = _width(candidate)
             if used + width > budget:
+                # A page that cannot advance would trap the reader on the
+                # same cursor; an entry too large to name is a refusal.
+                if not page:
+                    return _tag(request, error_reply(BAD_REQUEST))
                 break
             page.append(candidate)
             used += width
@@ -124,11 +128,16 @@ class TranscriptOperations:
             return _tag(request, error_reply(NO_INDEX))
         candidates = request.get("candidates")
         if not isinstance(candidates, list) \
-                or _width(candidates) > self._service.budget():
+                or _width({"candidates": candidates}) \
+                > self._service.budget():
             return _tag(request, error_reply(BAD_REQUEST))
         reply = retention.apply(candidates)
-        reply["ok"] = True
-        return _tag(request, reply)
+        # One digit per request position: an outcome that repeated each
+        # path could outgrow the frame the request itself fit in.
+        outcomes = [1 if result["outcome"] == "deleted" else 0
+                    for result in reply["results"]]
+        return _tag(request, {"ok": True, "outcomes": outcomes,
+                              "deleted": sum(outcomes)})
 
     # -- the one read path -------------------------------------------------
 

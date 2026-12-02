@@ -97,6 +97,9 @@ class ServiceConfig:
     # window disables deletion rather than expiring everything at once.
     gc_idle_hours: float = 168.0
     transcript_gc_automatic: bool = False
+    # Sweeping automatically is only safe on a store whose every writer is
+    # this daemon; a shared root declares nothing and is swept by hand.
+    transcript_gc_exclusive: bool = False
     transcript_gc_interval: float = 3600.0
     transcript_gc_batch: int = 32
     comms_message_ttl: float = 120.0

@@ -1424,13 +1424,18 @@ def cmd_daemon_purge(_args, client):
 
 
 def send_chunk(client, candidates, deleted, kept):
-	# One apply request, answering with the outcome of each candidate.
+	# One apply request, answered by one digit per position: the reply
+	# names what went, and this side still holds the paths.
 	resp = client.control({"cmd": "transcript-gc-apply",
 			       "candidates": candidates})
 	if not resp.get("ok"):
 		die("transcript-gc apply failed: %s" % resp.get("error"))
-	return (deleted + (resp.get("deleted") or []),
-		kept + len(resp.get("skipped") or []))
+	for index, outcome in enumerate(resp.get("outcomes") or []):
+		if outcome:
+			deleted.append(candidates[index].get("path"))
+		else:
+			kept += 1
+	return deleted, kept
 
 
 def cmd_transcript_gc(args, client):

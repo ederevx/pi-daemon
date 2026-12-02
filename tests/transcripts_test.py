@@ -482,6 +482,28 @@ class RetentionTest(unittest.TestCase):
             offset = reply["next"]
         self.assertEqual((seen, pages), (4, 4))
 
+    def test_a_candidate_too_large_for_a_reply_is_refused_not_repeated(self):
+        self.aged(300)
+        service = self.serve()
+        self.addCleanup(service.stop)
+        ops = TranscriptOperations(service)
+        with mock.patch.object(service, "budget", return_value=10):
+            reply = ops.handlers()["transcript-gc-preview"]({"offset": 0})
+        self.assertEqual(reply, {"ok": False, "error": "bad-request"})
+
+    def test_an_apply_reply_names_positions_not_paths(self):
+        self.aged(300)
+        service = self.serve()
+        self.addCleanup(service.stop)
+        ops = TranscriptOperations(service)
+        review = service.retention().preview(self.NOW)
+        reply = ops.handlers()["transcript-gc-apply"](
+            {"candidates": review[:1]})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["outcomes"], [1])
+        self.assertNotIn("results", reply)
+        self.assertFalse(os.path.exists(self.file))
+
     def test_a_platform_without_descriptor_removal_deletes_nothing(self):
         self.aged(300)
         with mock.patch.object(os, "supports_dir_fd", set()):

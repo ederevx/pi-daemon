@@ -65,7 +65,12 @@ class TranscriptRetention:
     def supported(self):
         """Whether this platform removes a file by descriptor, which is
         what keeps a swapped path from being deleted in another's place."""
-        return os.unlink in os.supports_dir_fd and os.stat in os.supports_dir_fd
+        if not (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")):
+            return False
+        return (os.open in os.supports_dir_fd
+                and os.unlink in os.supports_dir_fd
+                and os.stat in os.supports_dir_fd
+                and os.stat in os.supports_follow_symlinks)
 
     def preview(self, now=None):
         """What deletion would take now, oldest first: the operator's review."""
