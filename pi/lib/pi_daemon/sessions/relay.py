@@ -72,9 +72,11 @@ class SessionRelay:
     def attach(self, key, generation, connection, initial=b""):
         viewer_id = uuid.uuid4().hex
         connection.setblocking(False)
-        self._call(lambda: self._attach(key, generation, viewer_id,
-                                        connection, initial))
-        return viewer_id
+        accepted = self._call(lambda: self._attach(key, generation, viewer_id,
+                                                   connection, initial))
+        # A refused upgrade closed the socket: the caller must not count a
+        # viewer that will never receive a byte.
+        return viewer_id if accepted else None
 
     def detach(self, key, viewer_id):
         self._call(lambda: self._detach(key, viewer_id))

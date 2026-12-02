@@ -946,6 +946,14 @@ class RelayTests(unittest.TestCase):
             buffer += chunk
         return buffer
 
+    def test_a_refused_attach_yields_no_viewer_id(self):
+        self.spawn("printf 'READY\\n'; read line")
+        viewer, peer = socket.socketpair()
+        self.addCleanup(viewer.close)
+        self.addCleanup(peer.close)
+        self.assertIsNone(self.relay.attach("k", "stale", viewer))
+        self.assertEqual(self.relay.viewer_count("k"), 0)
+
     def test_output_reaches_a_viewer_and_input_reaches_the_child(self):
         self.spawn("printf 'READY\\n'; read line; printf 'GOT:%s\\n' \"$line\"")
         viewer = self.attach()

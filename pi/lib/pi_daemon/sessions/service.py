@@ -127,11 +127,14 @@ class SessionService:
     def attach_now(self, plan, connection, initial=b""):
         attached = self._relay.attach(plan["key"], plan["generation"],
                                       connection, initial)
-        if attached:
-            self._relay.resize(plan["key"], plan["cols"], plan["rows"])
+        if not attached:
+            # The run ended or was replaced between the plan and the upgrade;
+            # the relay closed the socket and no client may be counted.
+            return False
+        self._relay.resize(plan["key"], plan["cols"], plan["rows"])
         self._store.set_clients(plan["name"],
                                 self._relay.viewer_count(plan["key"]))
-        return attached
+        return True
 
     def carry(self, name, to=None, argv=None):
         """/new without termination: move the viewers to a new conversation
