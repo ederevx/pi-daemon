@@ -313,6 +313,10 @@ class SessionService:
         """Drop the stopped records whose conversation is now gone."""
         return self._store.prune_records(files)
 
+    def collect_unheld(self, files, remove):
+        """Remove the conversations no live run can use, under one lock."""
+        return self._store.collect_unheld(files, remove)
+
     def acknowledge_reap(self, name):
         record = self._record(name)
         return {"name": record.name, "acknowledged": True}

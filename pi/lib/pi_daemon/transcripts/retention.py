@@ -1,18 +1,20 @@
 """Age-based conversation retention: which conversations outlive the window.
 
-A conversation is a file and nothing else here: one whose window has passed
-and that no live run announces or names is deleted, together with the sidecar
-the index kept for it and the stopped records it backed. Age is the file's own
-modification time, the one clock a stopped conversation still moves.
+A conversation is a file and nothing else here: one that a stopped record
+backs, whose window has passed, and that no live run announces or names is
+deleted, together with the sidecar the index kept for it and the records it
+backed. Age is the file's own modification time, the one clock a stopped
+conversation still moves.
 """
 
 import os
+import stat as statlib
 import threading
 import time
 
 SECONDS_PER_HOUR = 3600.0
-# The identity a preview recorded, rechecked before that exact file goes.
-IDENTITY = ("device", "inode", "mtimeNs", "size")
+# A directory that is not a symlink, opened for a descriptor-relative walk.
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class TranscriptRetention:
@@ -20,16 +22,20 @@ class TranscriptRetention:
 
     A sweep is the same decision applied to a bounded, oldest-first batch, so
     an unattended daemon never empties a store nobody reviewed, and a zero
-    window disables deletion rather than expiring everything.
+    window disables deletion rather than expiring everything. Only a
+    conversation a stopped record still backs is a candidate: a file the
+    daemon never hosted is left for its owner to account for.
     """
 
-    def __init__(self, index, catalog, root, live_files, prune_records,
-                 hours, batch=32, interval=0.0):
+    def __init__(self, index, catalog, root, live_files, collect, prune_records,
+                 owns, hours, batch=32, interval=0.0):
         self._index = index
         self._catalog = catalog
         self._root = root
         self._live_files = live_files
+        self._collect = collect
         self._prune_records = prune_records
+        self._owns = owns
         self._hours = float(hours)
         self._batch = max(1, int(batch))
         self._interval = float(interval)
@@ -73,9 +79,16 @@ class TranscriptRetention:
     def apply(self, candidates, now=None):
         """Delete reviewed candidates; each is rechecked at its removal."""
         now_ns = _now_ns(now)
-        results = [self._remove(entry, now_ns)
-                   for entry in (candidates or ())
-                   if isinstance(entry, dict)]
+        results, removed = [], []
+        for entry in candidates or ():
+            if not isinstance(entry, dict):
+                continue
+            result, file = self._remove(entry, now_ns)
+            results.append(result)
+            if file is not None:
+                removed.append(file)
+        if removed:
+            self._prune_records(removed)
         return {"deleted": [result["path"] for result in results
                             if result["outcome"] == "deleted"],
                 "skipped": [result["path"] for result in results
@@ -84,8 +97,6 @@ class TranscriptRetention:
 
     def sweep(self, now=None):
         """One bounded batch, oldest first, so unattended deletion stays slow."""
-        if self._hours <= 0:
-            return {"deleted": [], "skipped": [], "results": []}
         return self.apply(self.preview(now)[:self._batch], now)
 
     # -- internals ---------------------------------------------------------
@@ -97,10 +108,10 @@ class TranscriptRetention:
             stamp = os.lstat(file)
         except OSError:
             return None
-        if stamp.st_mtime_ns > now_ns - self._window_ns():
+        if not _removable(stamp) or not _past(stamp, now_ns, self._window_ns()):
             return None
         header = self._catalog.header(file)
-        if not _session_header(header):
+        if not _session_header(header) or not self._owns(file):
             return None
         return {"path": self._relative(file),
                 "sessionId": header["id"],
@@ -112,25 +123,61 @@ class TranscriptRetention:
     def _remove(self, entry, now_ns):
         """Delete one reviewed conversation, or keep what no longer matches.
 
-        The last check runs under the file's own index lock, so a run that
-        announced the conversation meanwhile is seen and the file stays.
+        The conversation's own index lock is the outer one and the session
+        store's is the inner: a sidecar rebuild cannot interleave with the
+        removal, and the store's last holder check covers the unlink, so a
+        reservation published meanwhile keeps its conversation.
         """
         path = entry.get("path")
-        file = self._path(path)
-        if file is None:
-            return {"path": path, "outcome": "skipped"}
-        if not self._index.discard(file, still_stale=lambda: self._stale(
-                file, entry, now_ns)):
-            return {"path": path, "outcome": "skipped"}
-        self._prune_records([file])
-        return {"path": path, "outcome": "deleted"}
+        names = _split(path)
+        if names is None:
+            return {"path": path, "outcome": "skipped"}, None
+        slug, name = names
+        file = os.path.join(self._root, slug, name)
+        try:
+            with self._index.hold(file):
+                taken = self._collect([file],
+                                      lambda files: self._take(slug, name,
+                                                               entry, now_ns)
+                                      if files else [])
+        except OSError:
+            return {"path": path, "outcome": "skipped"}, None
+        if not taken:
+            return {"path": path, "outcome": "skipped"}, None
+        return {"path": path, "outcome": "deleted"}, file
 
-    def _stale(self, file, entry, now_ns):
-        if file in set(self._live_files() or ()):
-            return False
-        candidate = self._candidate(file, now_ns, ())
-        return candidate is not None and all(
-            candidate[field] == entry.get(field) for field in IDENTITY)
+    def _take(self, slug, name, entry, now_ns):
+        """Delete this conversation's file, under the store's lock.
+
+        The slug is reopened as a descriptor without following a symlink,
+        and the file is checked there: regular, singly linked, and still the
+        identity the preview recorded while its window has passed.
+        """
+        file = os.path.join(self._root, slug, name)
+        if self._hours <= 0:
+            return []
+        try:
+            directory = _open_directory(self._root, slug)
+        except OSError:
+            return []
+        try:
+            try:
+                stamp = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except OSError:
+                return []
+            if not _removable(stamp) \
+                    or not _past(stamp, now_ns, self._window_ns()) \
+                    or not _matches(stamp, entry) \
+                    or not self._owns(file):
+                return []
+            try:
+                os.unlink(name, dir_fd=directory)
+            except OSError:
+                return []
+        finally:
+            os.close(directory)
+        self._index.forget(file)
+        return [file]
 
     def _window_ns(self):
         return int(self._hours * SECONDS_PER_HOUR * 1e9)
@@ -155,17 +202,45 @@ class TranscriptRetention:
             return None
         return relative
 
-    def _path(self, relative):
-        """The conversation a preview named, resolved inside the store."""
-        if not isinstance(relative, str) or not relative \
-                or os.path.isabs(relative):
-            return None
-        file = os.path.join(self._root, relative)
-        return file if self._relative(file) == relative else None
-
 
 def _now_ns(now):
     return int((time.time() if now is None else now) * 1e9)
+
+
+def _open_directory(root, slug):
+    """The slug directory, opened without following a symlink."""
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return os.open(slug, DIRECTORY, dir_fd=root_fd)
+    finally:
+        os.close(root_fd)
+
+
+def _split(path):
+    """The two names a reviewed path is: one slug and one conversation."""
+    if not isinstance(path, str) or not path:
+        return None
+    names = path.split(os.sep)
+    if len(names) != 2 or not all(names) or not names[1].endswith(".jsonl"):
+        return None
+    if os.pardir in names or os.curdir in names:
+        return None
+    return names[0], names[1]
+
+
+def _removable(stamp):
+    return statlib.S_ISREG(stamp.st_mode) and stamp.st_nlink == 1
+
+
+def _past(stamp, now_ns, window_ns):
+    return stamp.st_mtime_ns <= now_ns - window_ns
+
+
+def _matches(stamp, entry):
+    return (stamp.st_dev == entry.get("device")
+            and stamp.st_ino == entry.get("inode")
+            and stamp.st_mtime_ns == entry.get("mtimeNs")
+            and stamp.st_size == entry.get("size"))
 
 
 def _session_header(header):

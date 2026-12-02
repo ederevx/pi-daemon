@@ -102,7 +102,7 @@ test("settings: rows cover every piDaemon setting in order", async () => {
 		assertEq(offload.value, "on", "offload default is on");
 		const reap = rows.find((row) => row.id === "gcIdleHours")!;
 		assert(reap.submenu !== undefined, "number row opens an editor");
-		assertEq(reap.value, "24", "gc idle default");
+		assertEq(reap.value, "168", "gc idle default");
 		const restore = rows.find((row) => row.id === "restoreDefaults");
 		assert(restore !== undefined, "restore action row appended");
 		assertEq(restore.label, "Restore default configuration", "restore label");
@@ -145,7 +145,7 @@ test("settings: non-TUI present lists the rows on stderr", async () => {
 	}
 	const text = lines.join("\n");
 	assertMatches(text, /pi-daemon-settings:/);
-	assertMatches(text, /GC idle \(h\): .*current: 24/);
+	assertMatches(text, /GC idle \(h\): .*current: 168/);
 	assertMatches(text, /Offload enabled: .*current: on/);
 });
 

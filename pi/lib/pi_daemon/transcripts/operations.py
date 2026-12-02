@@ -89,19 +89,33 @@ class TranscriptOperations:
 
     def gc_preview(self, request):
         """What the retention window would take now, oldest first: the
-        operator reviews this before anything is deleted."""
+        operator reviews this before anything is deleted, one page at a
+        time so a large backlog never outgrows a reply frame."""
         retention = self._service.retention()
         if retention is None:
             return _tag(request, error_reply(NO_INDEX))
-        return _tag(request, {"ok": True, "candidates": retention.preview()})
+        offset = _offset(request.get("offset"))
+        if offset is None:
+            return _tag(request, error_reply(BAD_REQUEST))
+        size = self._service.page()
+        found = retention.preview()
+        more = offset + size < len(found)
+        return _tag(request, {"ok": True, "candidates": found[offset:offset + size],
+                              "pageSize": size,
+                              "next": offset + size if more else None})
 
     def gc_apply(self, request):
-        """Delete reviewed candidates; each is rechecked at its removal."""
+        """Delete reviewed candidates; each is rechecked at its removal.
+
+        A request carries one page: the reply names every candidate, so a
+        whole backlog in one call would not fit the frame it answers in.
+        """
         retention = self._service.retention()
         if retention is None:
             return _tag(request, error_reply(NO_INDEX))
         candidates = request.get("candidates")
-        if not isinstance(candidates, list):
+        if not isinstance(candidates, list) \
+                or len(candidates) > self._service.page():
             return _tag(request, error_reply(BAD_REQUEST))
         reply = retention.apply(candidates)
         reply["ok"] = True
@@ -159,3 +173,12 @@ def _tag(request, payload):
 def _fields(request):
     fields = request.get("fields", "ref")
     return fields if fields in FIELDS else "ref"
+
+
+def _offset(value):
+    """A page cursor: absent means the first page."""
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value

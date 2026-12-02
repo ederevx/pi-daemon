@@ -1427,16 +1427,24 @@ def cmd_transcript_gc(args, client):
 	# Operator-only: the conversation store's age-based retention. Without
 	# --apply it prints the candidates one JSON object per line, which is
 	# the review; --apply takes that file back and deletes exactly those
-	# conversations, rechecking each one at its removal.
+	# conversations, one page per request, rechecking each at its removal.
 	if not args:
-		resp = client.control({"cmd": "transcript-gc-preview"})
-		if not resp.get("ok"):
-			die("transcript-gc failed: %s" % resp.get("error"))
-		candidates = resp.get("candidates") or []
-		for candidate in candidates:
-			print(json.dumps(candidate, sort_keys=True))
-		print("pi-daemon: %d conversation(s) past the retention window"
-			  % len(candidates), file=sys.stderr)
+		offset = 0
+		page = 1
+		count, size = 0, 0
+		while offset is not None:
+			resp = client.control({"cmd": "transcript-gc-preview",
+						   "offset": offset})
+			if not resp.get("ok"):
+				die("transcript-gc failed: %s" % resp.get("error"))
+			page = int(resp.get("pageSize") or 1)
+			for candidate in resp.get("candidates") or []:
+				print(json.dumps(candidate, sort_keys=True))
+				count += 1
+				size += int(candidate.get("size") or 0)
+			offset = resp.get("next")
+		print("pi-daemon: %d conversation(s) past the retention window, %.1f MB"
+			  % (count, size / 1e6), file=sys.stderr)
 		return
 	if len(args) != 2 or args[0] != "--apply":
 		usage_error("transcript-gc takes no argument, or --apply <file>")
@@ -1445,15 +1453,23 @@ def cmd_transcript_gc(args, client):
 		for line in handle:
 			if line.strip():
 				candidates.append(json.loads(line))
-	resp = client.control({"cmd": "transcript-gc-apply",
-					   "candidates": candidates})
-	if not resp.get("ok"):
-		die("transcript-gc apply failed: %s" % resp.get("error"))
-	deleted = resp.get("deleted") or []
+	# One page per request: the reply names every candidate it handled.
+	probe = client.control({"cmd": "transcript-gc-preview", "offset": 0})
+	if not probe.get("ok"):
+		die("transcript-gc failed: %s" % probe.get("error"))
+	page = int(probe.get("pageSize") or 1)
+	deleted, kept = [], 0
+	for start in range(0, len(candidates), page):
+		resp = client.control({"cmd": "transcript-gc-apply",
+					   "candidates": candidates[start:start + page]})
+		if not resp.get("ok"):
+			die("transcript-gc apply failed: %s" % resp.get("error"))
+		deleted.extend(resp.get("deleted") or [])
+		kept += len(resp.get("skipped") or [])
 	for path in deleted:
 		print("deleted\t%s" % path)
 	print("pi-daemon: deleted %d conversation(s), kept %d"
-		  % (len(deleted), len(resp.get("skipped") or [])))
+		  % (len(deleted), kept))
 
 
 def cmd_carry(args, client):

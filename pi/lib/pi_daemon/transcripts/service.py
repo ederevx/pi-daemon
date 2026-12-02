@@ -14,13 +14,15 @@ class TranscriptService:
     request, so a sidecar rebuilt underneath never leaves one stale."""
 
     def __init__(self, config, store_root, live_files, recorded_file,
-                 holders=None, revivable=None, prune_records=None):
+                 holders=None, revivable=None, collect=None,
+                 prune_records=None):
         self._config = config
         self._root = os.path.abspath(store_root) if store_root else store_root
         self._live_files = live_files
         self._recorded_file = recorded_file
         self._holders = holders
         self._revivable = revivable
+        self._collect = collect or (lambda _files, _remove: [])
         self._prune_records = prune_records or (lambda _files: 0)
         self._stopping = threading.Event()
         self._index = None
@@ -46,7 +48,9 @@ class TranscriptService:
         self._watch.start()
         self._retention = TranscriptRetention(
             self._index, self._catalog, self._root, self._live_files,
-            self._prune_records, self._config.gc_idle_hours,
+            self._collect, self._prune_records,
+            self._revivable or (lambda _file: None),
+            self._config.gc_idle_hours,
             batch=self._config.transcript_gc_batch,
             interval=self._config.transcript_gc_interval
             if self._config.transcript_gc_automatic else 0.0)
@@ -67,6 +71,13 @@ class TranscriptService:
     def retention(self):
         """The age window: what a preview would take, and its apply."""
         return self._retention
+
+    def page(self):
+        """How many candidates one reply carries: each is a JSON object,
+        and the page has to fit the frame the client reads."""
+        room = max(0, self._config.frame_bytes
+                   - self._config.comms_frame_margin)
+        return max(1, room // 256)
 
     def owns(self, file):
         """The daemon never serves a path outside the conversation store."""

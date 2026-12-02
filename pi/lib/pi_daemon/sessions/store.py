@@ -111,16 +111,31 @@ class SessionStore:
         onto a conversation is protected before it announces, and a
         conversation whose session ended is swept again."""
         with self._lock:
-            files = set()
-            for record in self._sessions.values():
-                if not record.live():
-                    continue
-                if record.file:
-                    files.add(record.file)
-                named = _named_file(record.argv)
-                if named:
-                    files.add(named)
-            return files
+            return self._live_files_locked()
+
+    def _live_files_locked(self):
+        files = set()
+        for record in self._sessions.values():
+            if not record.live():
+                continue
+            if record.file:
+                files.add(record.file)
+            named = _named_file(record.argv)
+            if named:
+                files.add(named)
+        return files
+
+    def collect_unheld(self, files, remove):
+        """Run `remove` over the files no live run can use, under one lock.
+
+        The holder check and the removal are a single locked step, so a
+        reservation published meanwhile keeps its conversation; the caller
+        holds the conversation's index lock around this call.
+        """
+        with self._lock:
+            live = self._live_files_locked()
+            return list(remove([file for file in files if file not in live])
+                        or ())
 
     def file_of(self, name):
         with self._lock:
@@ -155,9 +170,22 @@ class SessionStore:
 
     def reserve(self, name, dir_, argv, cols, rows, env, file, resume_argv,
                 owner, now=None):
-        """Reserve a name for a spawn, or replay the live holder."""
+        """Reserve a name for a spawn, or replay the live holder.
+
+        A conversation a launch names must still exist while the store is
+        locked: a reservation published first keeps it from being removed,
+        and one that loses is refused instead of starting on nothing.
+        """
         now = time.time() if now is None else now
         with self._lock:
+            # A launch that resumes a conversation must find it: the file
+            # this name already backs, or the one `--session` names. A
+            # reservation published first keeps either from being removed,
+            # and one that loses is refused instead of starting on nothing.
+            known = self.file_of(name) if name in self._sessions else None
+            for target in (known, _named_file(argv)):
+                if target and not os.path.isfile(target):
+                    raise SessionError("no-file")
             existing = self._sessions.get(name)
             if existing is not None and existing.live():
                 return existing, False

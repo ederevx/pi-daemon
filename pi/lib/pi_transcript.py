@@ -194,26 +194,13 @@ class TranscriptIndex:
     def index_path(file):
         return file + INDEX_SUFFIX
 
-    def discard(self, file, still_stale=None):
-        """Delete one conversation and its sidecar, under its own lock.
+    def hold(self, file):
+        """This conversation's own lock, for a caller that removes it.
 
-        `still_stale` is the caller's last check and runs while the lock is
-        held, so a conversation that gained a holder since the caller looked
-        is kept. Returns whether the file was removed.
+        The same lock `sync` takes, so a rebuild and a removal cannot
+        interleave; the caller does its work inside the `with`.
         """
-        if not isinstance(file, str) or not file.endswith(".jsonl"):
-            return False
-        with self._lock_for(os.path.realpath(file)):
-            if still_stale is not None and not still_stale():
-                return False
-            if os.path.islink(file) or not os.path.isfile(file):
-                return False
-            try:
-                os.unlink(file)
-            except OSError:
-                return False
-            TranscriptIndexFile(self.index_path(file)).unlink()
-        return True
+        return self._lock_for(os.path.realpath(file))
 
     def sync(self, file):
         """Bring the sidecar for `file` up to date. Returns a state word
