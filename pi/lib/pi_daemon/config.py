@@ -45,6 +45,8 @@ RANGES = {
     "comms_feed_page_bytes": 0,
     "comms_feed_text_chars": 0,
     "comms_session_page": 0,
+    "transcript_gc_interval": 0.0,
+    "transcript_gc_batch": 0,
 }
 
 
@@ -91,6 +93,12 @@ class ServiceConfig:
     transcript_index_interval: float = 3.0
     transcript_index_max_bytes: int = 4194304
     transcript_index_max_line: int = 16777216
+    # A conversation nobody has touched for this long is deleted; a zero
+    # window disables deletion rather than expiring everything at once.
+    gc_idle_hours: float = 168.0
+    transcript_gc_automatic: bool = False
+    transcript_gc_interval: float = 3600.0
+    transcript_gc_batch: int = 32
     comms_message_ttl: float = 120.0
     comms_result_ttl: float = 3600.0
     comms_max_ttl: float = 86400.0
@@ -148,6 +156,8 @@ class ServiceConfig:
                 break
         if settings_path is not None:
             values["settings_path"] = str(settings_path)
+        if "gc_idle_hours" not in values:
+            values["gc_idle_hours"] = _agent_gc_hours(environment)
         for name, value in (overrides or {}).items():
             values[name] = _coerce(name, value, getattr(cls(), name))
         config = cls(**values)
@@ -168,6 +178,23 @@ class ServiceConfig:
         return ServiceConfig(revision=revision, **{
             name: value for name, value in self.items() if name != "revision"
         })
+
+
+def _agent_gc_hours(environment):
+    """The retention window the agent's own settings row writes.
+
+    A deployment that names the window in its environment or service
+    settings decides it; otherwise pi's `piDaemon` namespace does, and a
+    week is what an agent that configured nothing gets.
+    """
+    import pi_settings
+    from pi_platform import RuntimeLayout
+
+    home = RuntimeLayout(environment).agent_home()
+    return pi_settings.PackageSettings.from_file(
+        os.path.join(home, "settings.json"), "piDaemon",
+        environment).resolve(ENV_PREFIX + "GC_IDLE_HOURS", "gcIdleHours",
+                             ServiceConfig().gc_idle_hours)
 
 
 def _read_settings(path):
@@ -243,6 +270,8 @@ def _relationships(config):
         raise ValueError("comms_peer_retention: exceeds comms_max_ttl")
     if not 0 <= config.comms_port <= 65535:
         raise ValueError("comms_port: must be a tcp port")
+    if config.gc_idle_hours < 0:
+        raise ValueError("gc_idle_hours: must not be negative")
 
 
 def _finite(value, name):

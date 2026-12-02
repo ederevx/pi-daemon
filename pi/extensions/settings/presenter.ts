@@ -81,7 +81,7 @@ export class DaemonSettingsPresenter {
 		return [
 			this.number("gcIdleHours", "GC idle (h)",
 				"Reap detached model-idle sessions and age-unheld conversations after this many hours; 0 disables",
-				"PI_DAEMON_GC_IDLE_HOURS", 24),
+				"PI_DAEMON_GC_IDLE_HOURS", 168),
 			this.number("daemonIdleTimeoutHours", "Daemon idle timeout (h)",
 				"Self-shutdown after this many idle hours; 0 disables",
 				"PI_DAEMON_IDLE_TIMEOUT_HOURS", 1),

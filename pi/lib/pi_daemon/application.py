@@ -182,7 +182,8 @@ class DaemonApplication:
         service = TranscriptService(self._config, self._session_store_root,
                                     sessions.live_files,
                                     sessions.recorded_file,
-                                    sessions.holders, sessions.revivable)
+                                    sessions.holders, sessions.revivable,
+                                    sessions.prune_records)
         service.start()
         return service
 

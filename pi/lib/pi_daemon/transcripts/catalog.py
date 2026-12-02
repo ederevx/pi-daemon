@@ -125,6 +125,16 @@ class ConversationCatalog:
                              os.path.join(directory, entry)))
         return files
 
+    # -- files -------------------------------------------------------------
+
+    def files(self):
+        """Every conversation file the store holds, indexed or not."""
+        return self._files()
+
+    def header(self, file):
+        """The first line of one conversation, as a listing reads it."""
+        return _header(file)
+
     def entry(self, file):
         """One conversation's listing record, or None when it is gone."""
         try:

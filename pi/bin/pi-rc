@@ -108,6 +108,12 @@
 #                                       window immediately (attached and
 #                                       busy sessions stay; the automatic
 #                                       reaper only ever asks)
+#   pi-rc transcript-gc                 what the retention window would
+#                                       delete now, one JSON object per
+#                                       line (nothing is removed)
+#   pi-rc transcript-gc --apply <file>  delete exactly the reviewed
+#                                       candidates, rechecking each one at
+#                                       its removal
 #   pi-rc ticket-submit [--session <n>] [--cwd <dir>] [--env KEY=VALUE]
 #                       [--timeout <seconds>]
 #                       -- <command>... run a shell command as a
@@ -262,7 +268,7 @@ _COMMANDS = ("which", "whichall", "owned", "state", "run-state",
 			 "carry", "resume", "start",
 			 "attach", "announce", "detach", "stop", "gc-reap-ack", "handover",
 			 "daemon-start", "daemon-stop", "daemon-restart",
-			 "daemon-purge",
+			 "daemon-purge", "transcript-gc",
 			 "input", "extensions-reload",
 			 "ticket-submit", "ticket-wait", "ticket-output",
 			 "ticket-list", "ticket-cancel", "ticket-remove", "tickets-reset")
@@ -1417,6 +1423,39 @@ def cmd_daemon_purge(_args, client):
 		print("pi-daemon: no idle sessions past the configured GC window")
 
 
+def cmd_transcript_gc(args, client):
+	# Operator-only: the conversation store's age-based retention. Without
+	# --apply it prints the candidates one JSON object per line, which is
+	# the review; --apply takes that file back and deletes exactly those
+	# conversations, rechecking each one at its removal.
+	if not args:
+		resp = client.control({"cmd": "transcript-gc-preview"})
+		if not resp.get("ok"):
+			die("transcript-gc failed: %s" % resp.get("error"))
+		candidates = resp.get("candidates") or []
+		for candidate in candidates:
+			print(json.dumps(candidate, sort_keys=True))
+		print("pi-daemon: %d conversation(s) past the retention window"
+			  % len(candidates), file=sys.stderr)
+		return
+	if len(args) != 2 or args[0] != "--apply":
+		usage_error("transcript-gc takes no argument, or --apply <file>")
+	candidates = []
+	with open(args[1], "r", encoding="utf-8") as handle:
+		for line in handle:
+			if line.strip():
+				candidates.append(json.loads(line))
+	resp = client.control({"cmd": "transcript-gc-apply",
+					   "candidates": candidates})
+	if not resp.get("ok"):
+		die("transcript-gc apply failed: %s" % resp.get("error"))
+	deleted = resp.get("deleted") or []
+	for path in deleted:
+		print("deleted\t%s" % path)
+	print("pi-daemon: deleted %d conversation(s), kept %d"
+		  % (len(deleted), len(resp.get("skipped") or [])))
+
+
 def cmd_carry(args, client):
 	# Extension-only helper for /new: the daemon spawns a fresh hosted
 	# session sized like the current view, moves this session's bridge
@@ -1873,6 +1912,7 @@ def main():
 		 "daemon-start": cmd_daemon_start, "daemon-stop": cmd_daemon_stop,
 		 "daemon-restart": cmd_daemon_restart,
 		 "daemon-purge": cmd_daemon_purge,
+		 "transcript-gc": cmd_transcript_gc,
 		 "input": cmd_input, "extensions-reload": cmd_extensions_reload,
 		 "ticket-submit": cmd_ticket_submit, "ticket-wait": cmd_ticket_wait,
 		 "ticket-output": cmd_ticket_output, "ticket-list": cmd_ticket_list,

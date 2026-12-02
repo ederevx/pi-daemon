@@ -309,6 +309,10 @@ class SessionService:
             purged.append(record.name)
         return purged
 
+    def prune_records(self, files):
+        """Drop the stopped records whose conversation is now gone."""
+        return self._store.prune_records(files)
+
     def acknowledge_reap(self, name):
         record = self._record(name)
         return {"name": record.name, "acknowledged": True}

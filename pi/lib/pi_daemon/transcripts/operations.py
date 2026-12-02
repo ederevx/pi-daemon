@@ -21,6 +21,8 @@ class TranscriptOperations:
             "transcript-tree": self.tree,
             "transcript-stat": self.stat,
             "transcript-rebuild": self.rebuild,
+            "transcript-gc-preview": self.gc_preview,
+            "transcript-gc-apply": self.gc_apply,
         }
 
     def open(self, request):
@@ -82,6 +84,28 @@ class TranscriptOperations:
         if reader.header is None:
             return _tag(request, error_reply(NO_INDEX))
         return _tag(request, {"ok": True, "index": state})
+
+    # -- retention ---------------------------------------------------------
+
+    def gc_preview(self, request):
+        """What the retention window would take now, oldest first: the
+        operator reviews this before anything is deleted."""
+        retention = self._service.retention()
+        if retention is None:
+            return _tag(request, error_reply(NO_INDEX))
+        return _tag(request, {"ok": True, "candidates": retention.preview()})
+
+    def gc_apply(self, request):
+        """Delete reviewed candidates; each is rechecked at its removal."""
+        retention = self._service.retention()
+        if retention is None:
+            return _tag(request, error_reply(NO_INDEX))
+        candidates = request.get("candidates")
+        if not isinstance(candidates, list):
+            return _tag(request, error_reply(BAD_REQUEST))
+        reply = retention.apply(candidates)
+        reply["ok"] = True
+        return _tag(request, reply)
 
     # -- the one read path -------------------------------------------------
 

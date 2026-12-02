@@ -402,6 +402,30 @@ class SessionStore:
             self._write_document()
             return True
 
+    def prune_records(self, files):
+        """Drop the stopped records a deletion left naming nothing.
+
+        Only a record whose conversation is provably gone is removed, and
+        the batch lands in one registry write.
+        """
+        gone = set(files)
+        with self._lock:
+            doomed = [(name, record)
+                      for name, record in self._sessions.items()
+                      if not record.live()
+                      and self.file_of(name) in gone
+                      and not os.path.isfile(self.file_of(name))]
+            for name, record in doomed:
+                self._sessions.pop(name, None)
+                self._files.pop(name, None)
+                self._run_keys.pop(name, None)
+                self._handoffs.pop(name, None)
+                self._run_states.pop(record.id, None)
+                self._remove_run_state(record.id)
+            if doomed:
+                self._write_document()
+            return len(doomed)
+
     def attachable(self, name):
         with self._lock:
             record = self._sessions.get(name)

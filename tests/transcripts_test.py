@@ -31,6 +31,7 @@ import pi_transcript  # noqa: E402
 from pi_daemon.config import ServiceConfig
 from pi_daemon.sessions.store import SessionStore
 from pi_daemon.transcripts.operations import TranscriptOperations
+from pi_daemon.transcripts.retention import TranscriptRetention
 from pi_daemon.transcripts.service import TranscriptService
 
 HEADER = ('{"type":"session","version":3,"id":"wire-sess",'
@@ -298,6 +299,138 @@ class LiveSetTest(unittest.TestCase):
                 "transcript-open"]({"file": candidate})
         self.assertEqual(reply, {"ok": False, "error": "bad-transcript"})
         service.stop()
+
+
+class RetentionTest(unittest.TestCase):
+    """The age window: what it takes, what it keeps, and the order it keeps it."""
+
+    # A fixed clock before the store's own files: a test can then age one
+    # conversation without ageing the ones it left alone.
+    NOW = 1700000000
+    HOUR_NS = 3600 * 10 ** 9
+
+    def setUp(self):
+        self.root = root_for()
+        self.file = conversation(self.root)
+        self.service = service_for(self.root)
+        self.retention = self.service.retention()
+
+    def tearDown(self):
+        self.service.stop()
+
+    def stamp(self, mtime_ns):
+        os.utime(self.file, ns=(mtime_ns, mtime_ns))
+
+    def aged(self, hours):
+        self.stamp(self.NOW * 10 ** 9 - int(hours * self.HOUR_NS))
+
+    def paths(self, candidates):
+        return [candidate["path"] for candidate in candidates]
+
+    # -- the boundary ------------------------------------------------------
+
+    def test_the_window_boundary_is_inclusive(self):
+        self.aged(168)
+        self.assertEqual(self.paths(self.retention.preview(self.NOW)),
+                         [os.path.join("--home-wire--", "wire.jsonl")])
+        self.stamp(self.NOW * 10 ** 9 - 168 * self.HOUR_NS + 1)
+        self.assertEqual(self.retention.preview(self.NOW), [])
+
+    def test_a_zero_window_deletes_nothing(self):
+        self.aged(1000)
+        service = TranscriptService(
+            ServiceConfig(gc_idle_hours=0.0, transcript_index_interval=0.0),
+            self.root, lambda: set(), lambda name: None)
+        service.start()
+        try:
+            review = self.retention.preview(self.NOW)
+            self.assertEqual(service.retention().preview(self.NOW), [])
+            self.assertEqual(service.retention().apply(review, self.NOW)
+                             ["deleted"], [])
+            self.assertTrue(os.path.isfile(self.file))
+        finally:
+            service.stop()
+
+    def test_a_file_without_a_session_header_is_kept(self):
+        other = os.path.join(self.root, "--home-wire--", "notes.jsonl")
+        with open(other, "w", encoding="utf-8") as handle:
+            handle.write("not a conversation\n")
+        os.utime(other, ns=(self.NOW * 10 ** 9 - 1000 * self.HOUR_NS,) * 2)
+        self.assertEqual(self.retention.preview(self.NOW), [])
+
+    # -- the removal -------------------------------------------------------
+
+    def test_preview_keeps_everything_and_apply_takes_file_and_sidecar(self):
+        self.aged(168)
+        sidecar = pi_transcript.TranscriptIndex.index_path(self.file)
+        self.service.reader(self.file).refresh()
+        self.assertTrue(os.path.isfile(sidecar))
+        review = self.retention.preview(self.NOW)
+        self.assertTrue(os.path.isfile(self.file))
+        self.assertEqual(self.retention.apply(review, self.NOW)["deleted"],
+                         [review[0]["path"]])
+        self.assertFalse(os.path.exists(self.file))
+        self.assertFalse(os.path.exists(sidecar))
+
+    def test_a_conversation_a_live_run_holds_is_kept(self):
+        self.aged(200)
+        review = self.retention.preview(self.NOW)
+        live = service_for(self.root, live=lambda: {self.file})
+        try:
+            self.assertEqual(live.retention().preview(self.NOW), [])
+            self.assertEqual(live.retention().apply(review, self.NOW)
+                             ["deleted"], [])
+            self.assertTrue(os.path.isfile(self.file))
+        finally:
+            live.stop()
+
+    def test_a_conversation_rewritten_after_the_preview_is_kept(self):
+        self.aged(200)
+        review = self.retention.preview(self.NOW)
+        with open(self.file, "a", encoding="utf-8") as handle:
+            handle.write(ENTRIES[0])
+        self.assertEqual(self.retention.apply(review, self.NOW)["deleted"], [])
+        self.assertTrue(os.path.isfile(self.file))
+
+    def test_a_sweep_takes_one_bounded_oldest_first_batch(self):
+        names = ["a", "b", "c"]
+        for name in names:
+            path = conversation(self.root, name)
+            mtime = self.NOW * 10 ** 9 - (400 - names.index(name)) * self.HOUR_NS
+            os.utime(path, ns=(mtime, mtime))
+        self.aged(400)
+        service = TranscriptService(
+            ServiceConfig(gc_idle_hours=168.0, transcript_gc_batch=2,
+                          transcript_index_interval=0.0),
+            self.root, lambda: set(), lambda name: None,
+            prune_records=lambda files: 0)
+        service.start()
+        try:
+            self.assertEqual(len(service.retention().sweep(self.NOW)["deleted"]),
+                             2)
+        finally:
+            service.stop()
+
+    def test_the_stopped_record_a_deleted_conversation_backed_is_dropped(self):
+        store = SessionStore(os.path.join(self.root, "registry.json"),
+                             os.path.join(self.root, "runs"), config())
+        store.load()
+        record, _created = store.reserve(
+            "pi-wire", "/home/wire", ["pi"], 80, 24, {}, self.file, [], {})
+        store.finish(record.id, "exit", 0)
+        service = TranscriptService(
+            ServiceConfig(transcript_index_interval=0.0), self.root,
+            lambda: set(), lambda name: None,
+            prune_records=store.prune_records)
+        service.start()
+        try:
+            self.aged(168)
+            deleted = service.retention().apply(
+                service.retention().preview(self.NOW), self.NOW)["deleted"]
+            self.assertEqual(len(deleted), 1)
+            self.assertEqual(store.snapshot(include_stopped=True), [])
+        finally:
+            service.stop()
 
 
 if __name__ == "__main__":

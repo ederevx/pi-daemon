@@ -205,7 +205,7 @@ with the built-in default as the fallback.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `gcIdleHours` | `24` | Detached model-idle sessions are asked to reap themselves through the `daemon_gc_reap` tool after this many hours (the reap keeps the conversation resumable), and the session-store GC discards conversations untouched this long that no live session backs. `0` disables both. |
+| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours, and that no live hosted session announces or names, is deleted together with its index sidecar and any stopped record it backed. `0` disables it. |
 | `daemonIdleTimeoutHours` | `1` | Self-shutdown after this many hours with nothing attached, all sessions idle, and no tickets. `0` disables. |
 | `minReviveLifeSeconds` | `30` | A hosted pi that lived shorter than this is never revived. |
 | `reloadGuardGraceSeconds` | `60` | No-spawn guard after an in-place reload. |
@@ -277,7 +277,11 @@ with whether each one can still be resumed. The session store GC is what
 eventually reclaims conversations: it sweeps pi's conversation store
 and discards `.jsonl` files untouched past `gcIdleHours` that no live
 hosted session backs, so pi-daemon remains the owner of cleanup; a
-conversation a live session holds is left to the ask-only reaper.
+conversation a live session holds is left to the ask-only reaper. The
+sweep is off by default (`PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC`) and takes
+bounded, oldest-first batches; `pi-rc transcript-gc` prints what the
+window would take and `pi-rc transcript-gc --apply <file>` deletes
+exactly those, rechecking each file at its removal.
 `/daemon-purge` (and `pi-rc daemon-purge`) is the operator's manual
 force purge: it stops every detached, model-idle session past the
 `gcIdleHours` window immediately and discards its conversation, while
