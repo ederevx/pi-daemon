@@ -8,9 +8,9 @@ reattachment, background command tickets, and transcript retrieval.
 - **PTY host daemon** - one PTY per hosted pi TUI session; sessions
   survive client disconnect and daemon restart, detached output is
   drained, and no tmux is involved.
-- **Auto-hosting wrapper** - `pi` attaches to the directory's
-  daemon-owned session so terminals become viewports instead of
-  duplicate sessions; `pi --new` starts a fresh one.
+- **Auto-hosting wrapper** - every interactive `pi` opens its own new
+  hosted conversation, and `--resume`, `--continue` and `--session`
+  attach to a live holder of what they select instead of duplicating it.
 - **`daemon` extension** - `/bg` detaches instantly inside a hosted
   session or hands a plain session over, without aborting in-flight
   work.

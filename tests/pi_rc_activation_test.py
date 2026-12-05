@@ -185,6 +185,16 @@ class ActivationTests(unittest.TestCase):
         self.assertIn('"$PI_RC" daemon-start', body)
         self.assertNotIn("systemctl", body)
 
+    def test_a_plain_start_opens_a_fresh_conversation(self):
+        # A plain `pi` used to attach to the directory's daemon-owned
+        # session; it now hosts a new conversation, and `--new` stays an
+        # accepted spelling of the same thing.
+        with open(os.path.join(REPO, "pi", "bin", "pi-wrapper"),
+                  encoding="utf-8") as handle:
+            body = handle.read()
+        self.assertNotIn("owned_session", body)
+        self.assertIn('"$PI_RC" attach --new -- "${args[@]}"', body)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

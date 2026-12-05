@@ -131,10 +131,9 @@ process.stdout.write(file || "");
 }
 
 # Guard entry: attach when the requested resume flags target a live hosted
-# session. Returns 0 when nothing is requested (proceed as today), 2 when a
-# selection was requested but has no live holder (the caller must host the
-# selection instead of auto-attaching), and 1 when an attach attempt failed
-# (the caller degrades open with the original args).
+# session. Returns 0 when nothing was attached (host this call), and 1 when
+# an attach attempt failed (the caller degrades open with the original
+# args).
 guard_check() {
 	local -a args=("$@")
 	local i arg mode="" value
@@ -155,16 +154,15 @@ guard_check() {
 	if [[ $mode == resume ]]; then
 		# An interactive picker cannot be resolved before pi opens, so
 		# never guess a target: host this call and let pi's own picker
-		# run inside it. 2 tells the caller a selection was requested,
-		# so the daemon-owned auto-attach does not swallow the picker.
-		return 2
+		# run inside it.
+		return 0
 	fi
 	local target
 	target=$(guard_resolve_file "$mode" "${value:-}")
-	[[ -n $target ]] || return 2
+	[[ -n $target ]] || return 0
 	local live
-	live=$("$PI_RC" which "$target" 2>/dev/null) || return 2
-	[[ -n $live ]] || return 2
+	live=$("$PI_RC" which "$target" 2>/dev/null) || return 0
+	[[ -n $live ]] || return 0
 	guard_attach "$live" || return 1
 	return 0
 }
@@ -186,32 +184,15 @@ ensure_daemon() {
 	return 0
 }
 
-# Resolve the daemon-owned session for a plain start: the daemon owns
-# one live session per directory's latest conversation, and terminals
-# are interchangeable viewports of it, so plain `pi` attaches to that
-# session (busy first — watching a working session never disturbs it)
-# instead of spawning a duplicate. `pi --new` keeps the old behavior:
-# a fresh conversation in its own new session. Candidates must back a
-# real conversation (a session file on record) so --no-session children
-# — workers share the directory in the listing — are never
-# attached. Prints the chosen name, or nothing when a fresh start is
-# wanted (no candidates, or candidates whose files all vanished).
-owned_session() {
-	# The daemon resolves the directory match with the same native
-	# realpath comparison it uses (pi-rc owned), so the wrapper never
-	# compares path spellings: a shell may report "/c/..." while the
-	# daemon recorded "C:\\..." on Windows.
-	"$PI_RC" owned 2>/dev/null || true
-}
-
-# A wrapper-level flag, not a pi flag: force a fresh conversation in a
-# new hosted session. Anything before -- that is exactly --new is
-# consumed here; everything else rides through to pi untouched.
-force_new=0
+# A wrapper-level flag, not a pi flag: `--new` is accepted for
+# compatibility, because a plain `pi` already opens a fresh conversation.
+# The first one before -- is consumed here; everything else rides through
+# to pi untouched.
+new_consumed=0
 args=()
 for arg in "$@"; do
-	if [[ $force_new -eq 0 && $arg == --new ]]; then
-		force_new=1
+	if [[ $new_consumed -eq 0 && $arg == --new ]]; then
+		new_consumed=1
 	else
 		args+=("$arg")
 	fi
@@ -226,29 +207,11 @@ if [[ -t 0 && -z "${PI_HOSTED:-}" && -x "$PI_RC" ]]; then
 	done
 	if [[ $direct -eq 0 ]]; then
 		ensure_daemon
-		selection_requested=0
-		if guard_check "${args[@]}"; then
-			:
-		else
-			guard_status=$?
-			if (( guard_status == 2 )); then
-				selection_requested=1
-			else
-				# Guard attach failed (session died between check and
-				# attach): degrade open with the original args.
-				exec "$REAL_PI" "${args[@]}"
-			fi
-		fi
-		if [[ $force_new -eq 0 && $selection_requested -eq 0 ]]; then
-			owned=$(owned_session)
-			if [[ -n $owned ]]; then
-				printf 'pi: attaching to the daemon-owned session %s (pi --new starts a fresh conversation)\n' "$owned" >&2
-				if "$PI_RC" attach "$owned"; then
-					exit 0
-				fi
-				# The session died between check and attach: fall through to
-				# a fresh start instead of stranding the user.
-			fi
+		# A guard attach either took the terminal (it exits) or failed: a
+		# failure degrades open with the original args. Everything else is
+		# hosted as a fresh conversation.
+		if ! guard_check "${args[@]}"; then
+			exec "$REAL_PI" "${args[@]}"
 		fi
 		"$PI_RC" attach --new -- "${args[@]}" && exit 0
 		# Attach failed (service down, or the bridge refused): degrade to
