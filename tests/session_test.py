@@ -411,6 +411,68 @@ class ListingTests(unittest.TestCase):
                           "a name with no record promises nothing")
 
 
+class AttachRelay(ViewerRelay):
+    """A relay that records the attach and the resize an attach may skip."""
+
+    def __init__(self, accepted="viewer"):
+        ViewerRelay.__init__(self)
+        self.accepted = accepted
+        self.attached = []
+        self.resized = []
+
+    def attach(self, key, generation, connection, initial=b"", size=None):
+        self.attached.append((key, generation, initial, size))
+        return self.accepted
+
+    def resize(self, key, cols, rows):
+        self.resized.append((key, cols, rows))
+
+
+class AttachTests(unittest.TestCase):
+    """An attach takes the size its plan hands over, and nothing else."""
+
+    def setUp(self):
+        self.base = roots()
+        self.addCleanup(shutil.rmtree, self.base[0], True)
+        self.store, self.config = store_for(self.base)
+        self.saved = os.path.join(self.base[0], "conv.jsonl")
+        open(self.saved, "w", encoding="utf-8").close()
+
+    def attach(self, relay, file=None, cols=80, rows=24):
+        record, _ = reserve(self.store, "pi-a", file)
+        self.store.mark_started(record.id, os.getpid(),
+                                ProcessIdentity.current(os.getpid()))
+        service = SessionService(self.store, None, relay, self.config)
+        plan = service.attach_plan("pi-a", cols, rows)
+        return record, service, plan
+
+    def test_an_interactive_attach_hands_the_repaint_its_size(self):
+        relay = AttachRelay()
+        record, service, plan = self.attach(relay, self.saved)
+        self.assertTrue(plan["repaint"])
+        self.assertTrue(service.attach_now(plan, object()))
+        self.assertEqual(relay.attached,
+                         [(record.id, record.generation, b"", (80, 24))])
+        self.assertEqual(relay.resized, [],
+                         "the nudge owns the size it steps away from")
+
+    def test_an_attach_with_nothing_to_repaint_sets_the_size(self):
+        relay = AttachRelay()
+        record, service, plan = self.attach(relay)
+        self.assertFalse(plan["repaint"])
+        self.assertTrue(service.attach_now(plan, object()))
+        self.assertEqual(relay.attached,
+                         [(record.id, record.generation, b"", None)])
+        self.assertEqual(relay.resized, [(record.id, 80, 24)])
+
+    def test_a_refused_attach_counts_no_client(self):
+        relay = AttachRelay(accepted=None)
+        record, service, plan = self.attach(relay, self.saved)
+        self.assertFalse(service.attach_now(plan, object()))
+        self.assertEqual(relay.resized, [])
+        self.assertEqual(self.store.get("pi-a").child["clients"], 0)
+
+
 class AnnounceTests(unittest.TestCase):
     """A takeover gives the conversation to whichever holder is busiest."""
 
@@ -1005,13 +1067,18 @@ class RelayTests(unittest.TestCase):
         import struct
         import termios
 
-        self.spawn("printf 'X\\n'; read line")
+        # The child answers the nudge: a WINCH it reports proves the step,
+        # which an unchanged size would never raise.
+        self.spawn("trap 'printf W' WINCH; printf 'X\\n'; "
+                   "while :; do sleep 0.05; done")
         time.sleep(0.3)
         viewer, peer = socket.socketpair()
         self.addCleanup(peer.close)
         self.relay.attach("k", "g", viewer, size=(80, 24))
-        seen = self.read_until(peer, b"\x1b[2J")
+        seen = self.read_until(peer, b"W")
         self.assertIn(b"\x1b[2J", seen)
+        self.assertLess(seen.index(b"\x1b[2J"), seen.index(b"W"),
+                        "the clear leads the repaint the nudge asks for")
         self.assertNotIn(b"X", seen, "a stale frame is never replayed")
         # The nudge is restored by the loop, not by a sleeping caller.
         deadline = time.monotonic() + 5
@@ -1372,6 +1439,16 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(self.relay.calls, [(
             self.source.id, self.source.generation, holder.id,
             holder.generation, self.source.cols, self.source.rows)])
+
+    def test_a_holder_lost_during_the_move_keeps_no_handoff(self):
+        holder, _ = reserve(self.store, "pi-b", self.file)
+        self.relay.carry_viewers = lambda *arguments: None
+        with self.assertRaises(SessionError) as caught:
+            self.service.resume("pi-a", self.file)
+        self.assertEqual(caught.exception.code, "no-session")
+        self.assertIsNone(self.store.handoff("pi-a"),
+                          "a handoff nothing followed is not kept")
+        del holder
 
     def test_a_resume_handoff_keeps_the_requested_destination_file(self):
         holder, _ = reserve(self.store, "pi-b", self.file)

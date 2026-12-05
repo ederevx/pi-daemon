@@ -312,9 +312,9 @@ input and resizes are queued commands, so the request threads never
 touch a descriptor. On EOF the viewers keep receiving until their
 queues drain, and only then are they released, so a child's last line is
 never lost. `finish` waits for that drain or a grace deadline;
-`carry_viewers` transfers sockets and their queues and repaints the
-target from a cleared screen, without a byte loss. A descriptor that
-went bad is pruned instead of stalling the select loop.
+`carry_viewers` moves the sockets, drops what was still queued for the old
+conversation, and repaints the target from a cleared screen. A descriptor
+that went bad is pruned instead of stalling the select loop.
 
 ### Recovery and shutdown
 

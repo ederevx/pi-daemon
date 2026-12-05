@@ -186,8 +186,8 @@ ensure_daemon() {
 
 # A wrapper-level flag, not a pi flag: `--new` is accepted for
 # compatibility, because a plain `pi` already opens a fresh conversation.
-# The first one before -- is consumed here; everything else rides through
-# to pi untouched.
+# The first `--new` is consumed here; everything else rides through to pi
+# untouched.
 new_consumed=0
 args=()
 for arg in "$@"; do
