@@ -467,10 +467,14 @@ class AttachTests(unittest.TestCase):
 
     def test_a_refused_attach_counts_no_client(self):
         relay = AttachRelay(accepted=None)
-        record, service, plan = self.attach(relay, self.saved)
-        self.assertFalse(service.attach_now(plan, object()))
-        self.assertEqual(relay.resized, [])
-        self.assertEqual(self.store.get("pi-a").child["clients"], 0)
+        record, service, plan = self.attach(relay)
+        self.store.set_clients("pi-a", 3)
+        attached = service.attach_now(plan, object())
+        self.assertEqual(self.store.get("pi-a").child["clients"], 3,
+                         "a refused attach leaves the count it found")
+        self.assertEqual(relay.resized, [],
+                         "nor sizes a run it never joined")
+        self.assertFalse(attached)
 
 
 class AnnounceTests(unittest.TestCase):
