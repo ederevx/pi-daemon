@@ -351,12 +351,12 @@ class StoreTests(unittest.TestCase):
 
 
 class ViewerRelay:
-    """A relay stub that counts viewers per session id and records moves."""
+    """A relay stub that counts viewers per session id and records transfers."""
 
     def __init__(self, viewers=None):
         self.viewers = dict(viewers or {})
         self.dropped = []
-        self.moved = []
+        self.calls = []
 
     def viewer_count(self, key):
         return self.viewers.get(key, 0)
@@ -365,10 +365,9 @@ class ViewerRelay:
         self.dropped.append(key)
         self.viewers[key] = 0
 
-    def move_viewers(self, key, target):
-        self.moved.append((key, target))
-        self.viewers[target] = (self.viewers.get(target, 0)
-                                + self.viewers.pop(key, 0))
+    def carry_viewers(self, *arguments):
+        self.calls.append(arguments)
+        return {"moved": 1}
 
 
 class ListingTests(unittest.TestCase):
@@ -446,8 +445,10 @@ class AnnounceTests(unittest.TestCase):
         self.assertEqual(reply["tookOver"], [])
         self.assertEqual(self.store.handoff("pi-a"),
                          {"name": "pi-b", "file": "/conv.jsonl"})
-        self.assertEqual(self.relay.moved, [(self.first.id, self.second.id)],
-                         "its viewers follow the conversation")
+        self.assertEqual(self.relay.calls, [(
+            self.first.id, self.first.generation, self.second.id,
+            self.second.generation, self.first.cols, self.first.rows)],
+            "its viewers follow the conversation")
         self.assertEqual(self.store.get("pi-b").child["clients"], 1)
         self.assertEqual(self.store.get("pi-a").child["clients"], 0)
 
@@ -740,7 +741,7 @@ class OperationsTests(unittest.TestCase):
         service.attach_plan = lambda name, cols, rows: {
             "name": name, "key": "k", "generation": "g", "file": None,
             "state": "idle", "clients": 1, "cols": cols, "rows": rows,
-            "handoff": None}
+            "repaint": True, "handoff": None}
         operations = self.operations(service)
         action = operations.attach({"cmd": "attach", "name": "pi-a"}, None)
         self.assertIsInstance(action, ControlAction)
@@ -999,14 +1000,34 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(viewer.recv(65536), b"")
         viewer.close()
 
-    def test_a_moved_viewer_receives_the_target_backlog(self):
-        self.spawn("printf 'X\\n'; sleep 5")
-        other = self.spawn_second("printf 'T\\n'; sleep 5")
+    def test_an_attached_viewer_repaints_a_cleared_screen(self):
+        import fcntl
+        import struct
+        import termios
+
+        self.spawn("printf 'X\\n'; read line")
+        time.sleep(0.3)
+        viewer, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.relay.attach("k", "g", viewer, size=(80, 24))
+        seen = self.read_until(peer, b"\x1b[2J")
+        self.assertIn(b"\x1b[2J", seen)
+        self.assertNotIn(b"X", seen, "a stale frame is never replayed")
+        # The nudge is restored by the loop, not by a sleeping caller.
+        deadline = time.monotonic() + 5
+        while self.relay._repaints and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.relay._repaints, {})
+        packed = fcntl.ioctl(self.child.master, termios.TIOCGWINSZ, b"\0" * 8)
+        rows, cols = struct.unpack("HH", packed[:4])
+        self.assertEqual((cols, rows), (80, 24))
+        viewer.close()
+
+    def test_an_attach_without_a_repaint_replays_the_backlog(self):
+        self.spawn("printf 'X\\n'; read line")
         time.sleep(0.3)
         viewer = self.attach()
         self.assertIn(b"X", self.read_until(viewer, b"X"))
-        self.assertEqual(self.relay.move_viewers("k", other), 1)
-        self.assertIn(b"T", self.read_until(viewer, b"T"))
         viewer.close()
 
     def test_a_second_viewer_shares_the_stream(self):
@@ -1017,15 +1038,6 @@ class RelayTests(unittest.TestCase):
         self.assertIn(b"SHARED", self.read_until(second, b"SHARED"))
         first.close()
         second.close()
-
-    def test_moving_viewers_leaves_the_source_headless(self):
-        self.spawn("printf 'X\\n'; sleep 5")
-        other = self.spawn_second()
-        viewer = self.attach()
-        self.assertIn(b"X", self.read_until(viewer, b"X"))
-        self.assertEqual(self.relay.move_viewers("k", other), 1)
-        self.assertEqual(self.relay.viewer_count("k"), 0)
-        viewer.close()
 
     def test_a_carried_viewer_repaints_a_cleared_screen(self):
         self.spawn("printf 'X\\n'; sleep 5")
@@ -1309,19 +1321,6 @@ class CarryTests(unittest.TestCase):
         self.assertNotIn("carry on", durable)
 
 
-class ResumeRelay(ViewerRelay):
-    """A relay that records the transfer instead of moving sockets."""
-
-    def __init__(self, result=None):
-        ViewerRelay.__init__(self)
-        self.result = {"moved": 1} if result is None else result
-        self.calls = []
-
-    def carry_viewers(self, *arguments):
-        self.calls.append(arguments)
-        return self.result
-
-
 class FailingBackend:
     """A backend whose spawn fails, so a revive never reaches a child."""
 
@@ -1340,7 +1339,7 @@ class ResumeTests(unittest.TestCase):
             handle.write("{}\n")
         self.store, self.config = store_for(roots())
         self.source, _ = reserve(self.store, "pi-a", "/current.jsonl")
-        self.relay = ResumeRelay()
+        self.relay = ViewerRelay()
         self.runner = CarryRunner(self.store)
         self.carry = SessionCarry(self.store, self.runner, self.relay,
                                   PiCommand({}))
@@ -1370,8 +1369,9 @@ class ResumeTests(unittest.TestCase):
         reply = self.service.resume("pi-a", self.file)
         self.assertEqual(reply["name"], "pi-b")
         self.assertEqual(self.runner.started, [])
-        self.assertEqual(self.relay.calls, [])
-        self.assertEqual(self.relay.moved, [(self.source.id, holder.id)])
+        self.assertEqual(self.relay.calls, [(
+            self.source.id, self.source.generation, holder.id,
+            holder.generation, self.source.cols, self.source.rows)])
 
     def test_a_resume_handoff_keeps_the_requested_destination_file(self):
         holder, _ = reserve(self.store, "pi-b", self.file)
@@ -1428,7 +1428,6 @@ class ResumeTests(unittest.TestCase):
                                  "state": self.store.get("pi-a").state()})
         self.assertEqual(self.runner.started, [])
         self.assertEqual(self.relay.calls, [])
-        self.assertEqual(self.relay.moved, [])
 
     def test_a_failed_spawn_moves_no_viewer(self):
         self.runner.failure = "spawn-failed"
@@ -1436,11 +1435,10 @@ class ResumeTests(unittest.TestCase):
             self.service.resume("pi-a", self.file)
         self.assertEqual(caught.exception.code, "spawn-failed")
         self.assertEqual(self.relay.calls, [])
-        self.assertEqual(self.relay.moved, [])
         self.assertEqual(self.runner.stopped, [])
 
     def test_a_rejected_transfer_stops_only_the_hosted_run(self):
-        self.relay.result = None
+        self.relay.carry_viewers = lambda *arguments: None
         with self.assertRaises(SessionError) as caught:
             self.service.resume("pi-a", self.file)
         self.assertEqual(caught.exception.code, "no-session")
@@ -1456,7 +1454,6 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "no-file")
         self.assertEqual(self.runner.started, [])
         self.assertEqual(self.relay.calls, [])
-        self.assertEqual(self.relay.moved, [])
 
     def test_a_stopped_source_is_no_session(self):
         self.store.finish(self.source.id, "done", None)
@@ -1479,7 +1476,7 @@ class ResumeTests(unittest.TestCase):
         store.set_handoff("pi-old", "pi-a", self.file)
         store.finish(old.id, "done", None)
         reserve(store, "pi-a", "/current.jsonl")
-        relay = ResumeRelay()
+        relay = ViewerRelay()
         runner = SessionRunner(store, StubRelay(), config, FailingBackend(),
                                {"instance": "i-1"})
         carry = SessionCarry(store, runner, relay, PiCommand({}))

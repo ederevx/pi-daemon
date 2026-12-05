@@ -121,17 +121,23 @@ class SessionService:
             "clients": self._relay.viewer_count(record.id) + 1,
             "cols": cols,
             "rows": rows,
+            "repaint": _reloadable(record),
             "handoff": None,
         }
 
     def attach_now(self, plan, connection, initial=b""):
+        # A repainting attach clears the screen and nudges the child's size
+        # instead of replaying output this terminal never had; the nudge
+        # owns the size, so nothing else may set it.
+        size = (plan["cols"], plan["rows"]) if plan["repaint"] else None
         attached = self._relay.attach(plan["key"], plan["generation"],
-                                      connection, initial)
+                                      connection, initial, size)
         if not attached:
             # The run ended or was replaced between the plan and the upgrade;
             # the relay closed the socket and no client may be counted.
             return False
-        self._relay.resize(plan["key"], plan["cols"], plan["rows"])
+        if size is None:
+            self._relay.resize(plan["key"], plan["cols"], plan["rows"])
         self._store.set_clients(plan["name"],
                                 self._relay.viewer_count(plan["key"]))
         return True
@@ -245,7 +251,9 @@ class SessionService:
             remaining = others[1:]
             return self._announced(record.name, None, [primary], remaining)
         self._store.set_handoff(record.name, primary, file)
-        self._relay.move_viewers(record.id, self._key(primary))
+        self._relay.carry_viewers(
+            record.id, record.generation, self._key(primary),
+            self._generation(primary), record.cols, record.rows)
         self._store.set_clients(primary,
                                 self._relay.viewer_count(self._key(primary)))
         self._store.set_clients(record.name, 0)
@@ -292,7 +300,14 @@ class SessionService:
             return self._carry.resume(record.name, file)
         target, target_state = holders[0]
         self._store.set_handoff(record.name, target, file)
-        self._relay.move_viewers(record.id, self._key(target))
+        if self._relay.carry_viewers(
+                record.id, record.generation, self._key(target),
+                self._generation(target), record.cols,
+                record.rows) is None:
+            # The holder went between the lookup and the move: a handoff
+            # nothing followed is not kept.
+            self._store.clear_handoff(record.name)
+            raise SessionError(NO_SESSION)
         self._store.set_clients(record.name, 0)
         self._store.set_clients(target, self._relay.viewer_count(
             self._key(target)))
@@ -432,6 +447,10 @@ class SessionService:
     def _key(self, name):
         record = self._store.get(name)
         return record.id if record is not None else None
+
+    def _generation(self, name):
+        record = self._store.get(name)
+        return record.generation if record is not None else None
 
     def _announced(self, name, handoff, taken, remaining):
         return {

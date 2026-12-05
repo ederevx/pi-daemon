@@ -19,13 +19,15 @@ def stepped_size(cols, rows):
 
     A terminal reports a resize to its child only when the size really
     changes, so a repaint steps away and the caller restores the real
-    size after a pause.
+    size after a pause. The width steps first: pi's TUI re-renders a
+    width change on every terminal, and skips the repaint of a height
+    change under Termux.
     """
     cols, rows = int(cols), int(rows)
-    if rows > 1:
-        return cols, rows - 1
     if cols > 1:
         return cols - 1, rows
+    if rows > 1:
+        return cols, rows - 1
     return cols, rows + 1
 
 
@@ -69,11 +71,11 @@ class SessionRelay:
     def register(self, key, generation, child):
         self._call(lambda: self._register(key, generation, child))
 
-    def attach(self, key, generation, connection, initial=b""):
+    def attach(self, key, generation, connection, initial=b"", size=None):
         viewer_id = uuid.uuid4().hex
         connection.setblocking(False)
         accepted = self._call(lambda: self._attach(key, generation, viewer_id,
-                                                   connection, initial))
+                                                   connection, initial, size))
         # A refused upgrade closed the socket: the caller must not count a
         # viewer that will never receive a byte.
         return viewer_id if accepted else None
@@ -101,10 +103,6 @@ class SessionRelay:
 
     def drop_viewers(self, key):
         self._call(lambda: self._drop_viewers(key))
-
-    def move_viewers(self, source_key, target_key):
-        return self._call(
-            lambda: self._move_viewers(source_key, target_key))
 
     def carry_viewers(self, source_key, source_generation, target_key,
                       target_generation, cols, rows):
@@ -165,13 +163,19 @@ class SessionRelay:
                                           self._config.relay_buffer_bytes)
         return True
 
-    def _attach(self, key, generation, viewer_id, connection, initial):
+    def _attach(self, key, generation, viewer_id, connection, initial,
+                size=None):
         session = self._sessions.get(key)
         if session is None or session.generation != generation \
                 or session.closing:
             _close(connection)
             return False
-        session.add_viewer(viewer_id, connection, initial)
+        # A repainting viewer starts from a cleared screen: the backlog was
+        # diffed against a screen this terminal never had.
+        session.add_viewer(viewer_id, connection, initial,
+                           CLEAR_SEQ if size is not None else None)
+        if size is not None:
+            self._nudge(key, session, *size)
         return True
 
     def _detach(self, key, viewer_id):
@@ -216,24 +220,6 @@ class SessionRelay:
             session.drop_viewer(viewer_id)
         return True
 
-    def _move_viewers(self, source_key, target_key):
-        source = self._sessions.get(source_key)
-        target = self._sessions.get(target_key)
-        if source is None or target is None or target.closing:
-            return 0
-        moved = 0
-        for viewer_id in list(source.viewers):
-            connection = source.viewers.pop(viewer_id)
-            pending = source.pending.pop(viewer_id)
-            if not target.viewers:
-                # The target's own backlog belongs in front of what moves.
-                pending = target.backlog + pending
-                target.backlog.clear()
-            target.viewers[viewer_id] = connection
-            target.pending[viewer_id] = pending
-            moved += 1
-        return moved
-
     def _carry_viewers(self, source_key, source_generation, target_key,
                        target_generation, cols, rows):
         source = self._sessions.get(source_key)
@@ -251,16 +237,20 @@ class SessionRelay:
             target.pending[viewer_id] = bytearray(CLEAR_SEQ)
             moved += 1
         if moved:
-            # pi redraws only on a real size change, so the carried
-            # viewer would otherwise stare at the cleared screen until
-            # the target happens to print. The size is stepped here and
-            # restored from the loop, which owns the pause: this thread
-            # serves every conversation and must not sleep.
-            target.child.set_winsize(*stepped_size(cols, rows))
-            self._repaints[target_key] = (
-                target.generation, cols, rows,
-                time.monotonic() + self._config.repaint_tick)
+            self._nudge(target_key, target, cols, rows)
         return {"moved": moved}
+
+    def _nudge(self, key, session, cols, rows):
+        """Step the child's size so pi repaints, and owe its restore.
+
+        pi redraws only on a real size change, so the viewer would
+        otherwise stare at the cleared screen until the child happens to
+        print. The restore belongs to the loop, which owns the pause:
+        this thread serves every conversation and must not sleep.
+        """
+        session.child.set_winsize(*stepped_size(cols, rows))
+        self._repaints[key] = (session.generation, cols, rows,
+                               time.monotonic() + self._config.repaint_tick)
 
     def _restore_repaints(self):
         """Give back every size a nudge stepped away from, once the child

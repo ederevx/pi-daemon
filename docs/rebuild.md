@@ -305,15 +305,16 @@ registration and the child never closes it again.
 One thread selects over every master and viewer. Each viewer has its
 own bounded queue and is dropped, not blocked on, when it falls behind.
 Output produced while nobody watches is kept in one bounded backlog and
-handed to the next viewer as its first chunk, so an attach never opens
-on a half-drawn screen. Viewer input and resizes are queued commands, so
-the request threads never touch a descriptor. On EOF the viewers keep
-receiving until their queues drain, and only then are they released, so
-a child's last line is never lost. `finish` waits for that drain or a
-grace deadline; `move_viewers` transfers sockets and their queues,
-prefixed with the target's backlog when it had no viewer, without a
-byte loss. A descriptor that went bad is pruned instead of stalling the
-select loop.
+handed to the next viewer as its first chunk; a viewer that opens an
+interactive session is cleared and repainted instead, because that
+backlog was diffed against a screen the new terminal never had. Viewer
+input and resizes are queued commands, so the request threads never
+touch a descriptor. On EOF the viewers keep receiving until their
+queues drain, and only then are they released, so a child's last line is
+never lost. `finish` waits for that drain or a grace deadline;
+`carry_viewers` transfers sockets and their queues and repaints the
+target from a cleared screen, without a byte loss. A descriptor that
+went bad is pruned instead of stalling the select loop.
 
 ### Recovery and shutdown
 

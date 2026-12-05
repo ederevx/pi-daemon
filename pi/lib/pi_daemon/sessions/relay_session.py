@@ -23,10 +23,12 @@ class RelaySession:
     def viewer_count(self):
         return len(self.viewers)
 
-    def add_viewer(self, viewer_id, connection, initial):
-        """A new viewer first receives what it missed while nobody watched."""
+    def add_viewer(self, viewer_id, connection, initial, first=None):
+        """A new viewer first receives what it missed while nobody watched;
+        a viewer that opens on a repaint receives `first` instead."""
         self.viewers[viewer_id] = connection
-        self.pending[viewer_id] = bytearray(self.backlog)
+        self.pending[viewer_id] = bytearray(
+            self.backlog if first is None else first)
         self.backlog.clear()
         if initial:
             self.inbox += initial
