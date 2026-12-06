@@ -353,9 +353,21 @@ class RetentionTest(unittest.TestCase):
     def review(self):
         return self.retention.preview(self.NOW)
 
+    def require_removal(self):
+        """Skip a case that needs a real candidate and a real removal.
+
+        Removal is descriptor-relative and refuses where the platform has no
+        such operation, so the contract those cases assert cannot be shown
+        here; the fail-closed contract has its own case below.
+        """
+        if not self.retention.supported():
+            self.skipTest(
+                "unsupported: descriptor-relative transcript removal")
+
     # -- the boundary ------------------------------------------------------
 
     def test_the_window_boundary_is_inclusive(self):
+        self.require_removal()
         self.aged(168)
         self.assertEqual(self.paths(self.review()),
                          [os.path.join("--home-wire--", "wire.jsonl")])
@@ -400,6 +412,7 @@ class RetentionTest(unittest.TestCase):
     # -- the removal -------------------------------------------------------
 
     def test_preview_keeps_everything_and_apply_takes_file_sidecar_and_record(self):
+        self.require_removal()
         self.aged(168)
         sidecar = pi_transcript.TranscriptIndex.index_path(self.file)
         self.service.reader(self.file).refresh()
@@ -413,6 +426,7 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(self.store.snapshot(include_stopped=True), [])
 
     def test_a_conversation_a_live_run_holds_is_kept(self):
+        self.require_removal()
         self.aged(200)
         review = self.review()
         self.back("pi-held")
@@ -426,6 +440,7 @@ class RetentionTest(unittest.TestCase):
         self.assertIsNotNone(self.store.get(record.name))
 
     def test_a_conversation_rewritten_after_the_preview_is_kept(self):
+        self.require_removal()
         self.aged(200)
         review = self.review()
         with open(self.file, "a", encoding="utf-8") as handle:
@@ -434,6 +449,7 @@ class RetentionTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.file))
 
     def test_a_preview_path_outside_the_store_deletes_nothing(self):
+        self.require_removal()
         self.aged(200)
         outside = os.path.join(SCRATCH, "elsewhere.jsonl")
         with open(outside, "w", encoding="utf-8") as handle:
@@ -445,6 +461,7 @@ class RetentionTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(outside))
 
     def test_a_sweep_takes_one_bounded_oldest_first_batch(self):
+        self.require_removal()
         names = ["a", "b", "c"]
         for name in names:
             path = conversation(self.root, name)
@@ -463,6 +480,7 @@ class RetentionTest(unittest.TestCase):
     # -- the interlock -----------------------------------------------------
 
     def test_a_preview_pages_against_the_reply_budget(self):
+        self.require_removal()
         for name in ("a", "b", "c"):
             path = conversation(self.root, name)
             self.back("pi-" + name, path)
@@ -483,6 +501,7 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual((seen, pages), (4, 4))
 
     def test_a_candidate_too_large_for_a_reply_is_refused_not_repeated(self):
+        self.require_removal()
         self.aged(300)
         service = self.serve()
         self.addCleanup(service.stop)
@@ -492,6 +511,7 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(reply, {"ok": False, "error": "bad-request"})
 
     def test_an_apply_reply_names_positions_not_paths(self):
+        self.require_removal()
         self.aged(300)
         service = self.serve()
         self.addCleanup(service.stop)
@@ -505,6 +525,7 @@ class RetentionTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.file))
 
     def test_a_malformed_candidate_is_refused_before_anything_is_deleted(self):
+        self.require_removal()
         self.aged(300)
         service = self.serve()
         self.addCleanup(service.stop)
@@ -531,6 +552,7 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "no-file")
 
     def test_a_reservation_cannot_land_inside_the_removal(self):
+        self.require_removal()
         inside, proceed = threading.Event(), threading.Event()
         outcome = {}
 
