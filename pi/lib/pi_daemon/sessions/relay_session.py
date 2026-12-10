@@ -1,6 +1,7 @@
 """One relayed conversation: its child's PTY and its attached viewers."""
 
 import threading
+import time
 
 
 class RelaySession:
@@ -19,6 +20,17 @@ class RelaySession:
         self.deadline = None
         self.eof = False
         self.done = threading.Event()
+        # Admission and liveness for the ask-only reaper: a reap offer is
+        # only valid while the run's viewers and input have been unchanged
+        # since it was written, and a claim keeps both out until it ends.
+        self.activity_revision = 0
+        self.activity_at = time.time()
+        self.reap_claim = None
+
+    def touch(self):
+        """Record one attach, detach or accepted input."""
+        self.activity_revision += 1
+        self.activity_at = time.time()
 
     def viewer_count(self):
         return len(self.viewers)
@@ -32,12 +44,14 @@ class RelaySession:
         self.backlog.clear()
         if initial:
             self.inbox += initial
+        self.touch()
 
     def drop_viewer(self, viewer_id):
         connection = self.viewers.pop(viewer_id, None)
         self.pending.pop(viewer_id, None)
         if connection is not None:
             _close(connection)
+            self.touch()
 
     def broadcast(self, data):
         """Fan out one chunk, dropping viewers that cannot keep up."""
@@ -58,8 +72,10 @@ class RelaySession:
 
     def feed(self, data):
         """Queue bytes for the PTY; False when no child can take them."""
-        if self.closing:
+        if self.closing or self.reap_claim is not None:
             return False
+        if data:
+            self.touch()
         self.inbox += data
         if len(self.inbox) > self.limit:
             excess = len(self.inbox) - self.limit

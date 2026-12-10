@@ -76,8 +76,9 @@ def read_bytes(path):
         return None
 
 
-def pi_rc(*args, timeout=30, cwd=None):
-    return subprocess.run([sys.executable, PI_RC, *args], env=ENV, cwd=cwd,
+def pi_rc(*args, timeout=30, cwd=None, env=None):
+    return subprocess.run([sys.executable, PI_RC, *args],
+                          env={**ENV, **(env or {})}, cwd=cwd,
                           capture_output=True, text=True, timeout=timeout)
 
 
@@ -430,11 +431,22 @@ def _main():
         fail("finish command removed", r.stdout + r.stderr)
     else:
         ok("finish command removed (use daemon_gc_reap instead)")
-    r = pi_rc("gc-reap-ack", "itest2")
-    if r.returncode != 0:
-        fail("gc-reap-ack", r.stderr)
+    # Only the run an offer names may answer it, and only from inside that
+    # hosted session: this caller has no offer and no run identity, so the
+    # daemon refuses rather than ending a session on a blanket answer.
+    run_env = {"PI_DAEMON_RUN_ID": "run-itest2",
+               "PI_DAEMON_RUN_GENERATION": "gen-itest2"}
+    r = pi_rc("gc-reap-ack", "itest2", "no-such-offer", env=run_env)
+    if r.returncode == 0 or "refused" not in r.stderr:
+        fail("gc-reap-ack refuses an offer it never made",
+             r.stdout + r.stderr)
     else:
-        ok("gc-reap-ack")
+        ok("gc-reap-ack refuses an offer it never made")
+    r = pi_rc("gc-reap-ack", "itest2")
+    if r.returncode == 0 or "request id" not in r.stderr:
+        fail("gc-reap-ack requires the offer id", r.stdout + r.stderr)
+    else:
+        ok("gc-reap-ack requires the offer id")
     r = pi_rc("daemon-purge")
     if r.returncode != 0:
         fail("daemon-purge", r.stderr)

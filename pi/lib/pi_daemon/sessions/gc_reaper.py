@@ -1,0 +1,199 @@
+"""The ask-only reaper: it offers an ending, and only the session accepts."""
+
+import json
+import os
+import time
+import uuid
+
+from ..atomic_state_file import AtomicStateFile
+
+REQUEST_DIR = "gc-reap"
+
+
+class GcReaper:
+    """It owns the per-session offer and nothing about the process.
+
+    A due session is told to reap itself through one request file, and the
+    daemon never signals it. Accepting the offer claims the run's relay
+    admission (no viewer may attach, no input may land), records the
+    voluntary ending, and leaves the session's own clean shutdown to end
+    it. A repeated sweep over the same idle episode writes nothing; any new
+    attach, input, or model turn renews the episode and earns a new offer.
+    """
+
+    def __init__(self, state_root, store, relay, config, clock=time.time):
+        self._directory = os.path.join(state_root, REQUEST_DIR)
+        self._store = store
+        self._relay = relay
+        self._config = config
+        self._clock = clock
+        self._offers = {}
+
+    def directory(self):
+        return self._directory
+
+    def request_path(self, name):
+        return os.path.join(self._directory, "%s.json" % name)
+
+    def sweep(self, now=None):
+        """Offer the request to every run that is due; return their names."""
+        now = self._clock() if now is None else now
+        window = self._config.session_reap_idle_hours
+        if window <= 0:
+            return []
+        offered = []
+        live = self._store.live()
+        names = {record.name for record in live}
+        # An offer lives only as long as the run it named: a reaped name is
+        # offered again after a revive, and a name that left the roster
+        # leaves no request behind.
+        for name in list(self._offers):
+            if name not in names:
+                self._forget(name)
+        for record in live:
+            if self._offer_due(record.name, now, window):
+                offered.append(record.name)
+        return offered
+
+    def acknowledge(self, name, request_id, run=None, generation=None):
+        """Consume the offer this session was given, or refuse it.
+
+        The identity, the request id and the relay's own activity revision
+        must all still match: a successor under the same name, a viewer
+        that attached meanwhile, or an older offer refuses. A refusal is an
+        answer, not an error, so a client can tell the daemon did not act.
+        """
+        offer = self._offers.get(name)
+        if offer is None or offer["requestId"] != request_id \
+                or (run is not None and offer["run"] != run) \
+                or (generation is not None and offer["generation"] != generation):
+            return {"acknowledged": False}
+        if offer.get("claimed"):
+            return {"acknowledged": True, "requestId": request_id}
+        if not self._relay.claim_reap(offer["run"], offer["generation"],
+                                      offer["revision"], request_id):
+            return {"acknowledged": False}
+        if not self._store.mark_reap(offer["run"], offer["generation"]):
+            self._relay.release_reap(offer["run"], offer["generation"],
+                                     request_id)
+            return {"acknowledged": False}
+        offer["claimed"] = True
+        self._remove(name)
+        return {"acknowledged": True, "requestId": request_id}
+
+    def release(self, name, request_id):
+        """Hand back a claim whose acknowledgement never reached it."""
+        offer = self._offers.get(name)
+        if offer is None or offer["requestId"] != request_id:
+            return False
+        released = self._relay.release_reap(offer["run"], offer["generation"],
+                                            request_id)
+        # A run that stays alive after a failed answer must not seal as
+        # settled by the reason of an ending that never happened.
+        self._store.clear_reap(offer["run"], offer["generation"])
+        self._offers.pop(name, None)
+        self._remove(name)
+        return released
+
+    def purge(self):
+        """Drop requests a previous run left: no stale offer may fire."""
+        try:
+            entries = os.listdir(self._directory)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.endswith(".json"):
+                self._discard(os.path.join(self._directory, entry))
+
+    # -- internals ---------------------------------------------------------
+
+    def _offer_due(self, name, now, window):
+        candidate = self._store.reap_candidate(name)
+        if candidate is None:
+            self._forget(name)
+            return False
+        current = self._offers.get(name)
+        if current is not None and current.get("claimed"):
+            return False
+        if current is not None and (current["run"] != candidate["run"]
+                                    or current["generation"]
+                                    != candidate["generation"]):
+            # A successor under the same name never saw this episode.
+            self._forget(name)
+            current = None
+        if candidate["phase"] != "running" \
+                or candidate["desired"] != "running" \
+                or candidate["state"] != "idle" \
+                or not candidate["published"]:
+            return False
+        activity = self._relay.reap_activity(candidate["run"],
+                                             candidate["generation"])
+        if activity is None or activity["viewers"] > 0:
+            return False
+        if candidate["since"] is None:
+            return False
+        if now - candidate["since"] < window * 3600 \
+                or now - activity["at"] < window * 3600:
+            return False
+        if current is not None and current["run"] == candidate["run"] \
+                and current["generation"] == candidate["generation"] \
+                and current["revision"] == activity["revision"] \
+                and current["turn"] == candidate["turn"]:
+            return False
+        return self._write(name, candidate, activity["revision"], now)
+
+    def _write(self, name, candidate, revision, now):
+        request_id = uuid.uuid4().hex
+        request = {
+            "id": name,
+            "ts": now,
+            "requestId": request_id,
+            "run": candidate["run"],
+            "generation": candidate["generation"],
+        }
+        try:
+            if not self._safe_name(name):
+                return False
+            AtomicStateFile(self.request_path(name), self._config.file_mode,
+                            self._config.write_retries,
+                            self._config.write_retry_delay).write_dict(request)
+        except OSError:
+            return False
+        self._offers[name] = {
+            "run": candidate["run"],
+            "generation": candidate["generation"],
+            "requestId": request_id,
+            "revision": revision,
+            "turn": candidate["turn"],
+            "claimed": False,
+        }
+        return True
+
+    def _forget(self, name):
+        if self._offers.pop(name, None) is not None:
+            self._remove(name)
+
+    @staticmethod
+    def _safe_name(name):
+        """A name with a separator is refused here, not by the filesystem."""
+        return bool(name) and name not in (".", "..") and os.sep not in name \
+            and not (os.altsep and os.altsep in name)
+
+    def _remove(self, name):
+        self._discard(self.request_path(name))
+
+    @staticmethod
+    def _discard(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def load_request(path):
+    """One request as its reader sees it, or None when it is not there."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None

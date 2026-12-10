@@ -164,6 +164,59 @@ class SessionStore:
             found.sort(key=lambda record: -int(record.child.get("clients") or 0))
             return [(record.name, record.state()) for record in found]
 
+    def reap_candidate(self, name):
+        """What the reaper needs to decide one run's offer, in one lock.
+
+        A model-idle age only counts once the run has published its state:
+        a session that never reported cannot be shown to be idle.
+        """
+        with self._lock:
+            record = self._sessions.get(name)
+            if record is None or not record.live():
+                return None
+            state = self._run_states.get(record.id) or {}
+            return {
+                "run": record.id,
+                "generation": record.generation,
+                "phase": record.phase,
+                "desired": record.desired,
+                "state": record.child.get("state"),
+                "published": bool(state.get("announced")),
+                "since": state.get("changed"),
+                "turn": int(state.get("run") or 0),
+            }
+
+    def mark_reap(self, key, generation):
+        """Record a consented reap without changing what the run wants.
+
+        The session ends through its own clean shutdown; this only names
+        why the run ended, so a stop the daemon asked for and a stop the
+        daemon forced stay distinguishable.
+        """
+        with self._lock:
+            record = self._by_id(key)
+            if record is None or record.generation != generation \
+                    or not record.live():
+                return False
+            state = self._run_states.get(key)
+            if state is None:
+                return False
+            state["stop_reason"] = "reap"
+            self._write_run_state(key, state)
+            return True
+
+    def clear_reap(self, key, generation):
+        """Forget a consented ending that never happened."""
+        with self._lock:
+            record = self._by_id(key)
+            state = self._run_states.get(key)
+            if record is None or record.generation != generation \
+                    or state is None or state.get("stop_reason") != "reap":
+                return False
+            state.pop("stop_reason", None)
+            self._write_run_state(key, state)
+            return True
+
     def stopped_holder(self, file):
         """The stopped name whose conversation this is, its newest run first."""
         with self._lock:
@@ -500,7 +553,9 @@ class SessionStore:
             return len(doomed)
 
     def _expired_locked(self, record, cutoff):
-        state = self._run_states.get(record.id)
+        # The in-memory run states are empty again after a restart; the run
+        # file is the authority on whether it is still open.
+        state = self._run_state_for(record.id)
         if state is not None and state.get("open"):
             return False
         stamp = _sealed_at(state) or record.created

@@ -83,6 +83,20 @@ class SessionRelay:
     def detach(self, key, viewer_id):
         self._call(lambda: self._detach(key, viewer_id))
 
+    def reap_activity(self, key, generation):
+        """The viewers and last moment of activity of one exact run."""
+        return self._call(lambda: self._activity(key, generation))
+
+    def claim_reap(self, key, generation, revision, request_id):
+        """Close a run's admission until the requested reap ends it."""
+        return bool(self._call(
+            lambda: self._claim(key, generation, revision, request_id)))
+
+    def release_reap(self, key, generation, request_id):
+        """Hand back a claim whose ending never happened."""
+        return bool(self._call(
+            lambda: self._release(key, generation, request_id)))
+
     def input(self, key, data):
         return self._call(lambda: self._input(key, data))
 
@@ -167,7 +181,7 @@ class SessionRelay:
                 size=None):
         session = self._sessions.get(key)
         if session is None or session.generation != generation \
-                or session.closing:
+                or session.closing or session.reap_claim is not None:
             _close(connection)
             return False
         # A repainting viewer starts from a cleared screen: the backlog was
@@ -182,6 +196,38 @@ class SessionRelay:
         session = self._sessions.get(key)
         if session is not None:
             session.drop_viewer(viewer_id)
+        return True
+
+    def _activity(self, key, generation):
+        session = self._sessions.get(key)
+        if session is None or session.closing \
+                or session.generation != generation:
+            return None
+        return {"viewers": session.viewer_count(),
+                "revision": session.activity_revision,
+                "at": session.activity_at}
+
+    def _claim(self, key, generation, revision, request_id):
+        """Admit one reap, only for the run and episode the offer named."""
+        session = self._sessions.get(key)
+        if session is None or session.closing \
+                or session.generation != generation:
+            return False
+        if session.reap_claim == request_id:
+            return True
+        if session.reap_claim is not None or session.viewer_count() \
+                or session.activity_revision != revision:
+            return False
+        session.reap_claim = request_id
+        return True
+
+    def _release(self, key, generation, request_id):
+        session = self._sessions.get(key)
+        if session is None or session.generation != generation \
+                or session.reap_claim != request_id:
+            return False
+        session.reap_claim = None
+        session.touch()
         return True
 
     def _input(self, key, data):
@@ -224,7 +270,8 @@ class SessionRelay:
                        target_generation, cols, rows):
         source = self._sessions.get(source_key)
         target = self._sessions.get(target_key)
-        if source is None or target is None or target.closing:
+        if source is None or target is None or target.closing \
+                or target.reap_claim is not None:
             return None
         if source.generation != source_generation \
                 or target.generation != target_generation:
@@ -237,6 +284,8 @@ class SessionRelay:
             target.pending[viewer_id] = bytearray(CLEAR_SEQ)
             moved += 1
         if moved:
+            source.touch()
+            target.touch()
             self._nudge(target_key, target, cols, rows)
         return {"moved": moved}
 

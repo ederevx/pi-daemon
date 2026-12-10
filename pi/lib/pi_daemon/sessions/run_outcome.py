@@ -53,6 +53,8 @@ class RunOutcome:
             return DAEMON_STOPPED, "daemon"
         if reason in ("stop", "purge"):
             return STOPPED, "daemon"
+        if reason == "reap":
+            return SETTLED, "reap"
         if reason == "reload":
             return RELOAD_DEATH, "reload"
         if reason == "lost":

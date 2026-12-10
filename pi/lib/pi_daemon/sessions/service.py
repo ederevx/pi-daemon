@@ -29,7 +29,7 @@ class SessionService:
     """Operations speak names; the runner owns processes and the relay owns IO."""
 
     def __init__(self, store, runner, relay, config, carry=None,
-                 handover=None, reload=None):
+                 handover=None, reload=None, reaper=None):
         self._store = store
         self._runner = runner
         self._relay = relay
@@ -37,6 +37,7 @@ class SessionService:
         self._carry = carry
         self._handover = handover
         self._reload = reload
+        self._reaper = reaper
         # One round at a time: two rounds would overwrite each other's
         # request and neither absence nor a token could tell them apart.
         self._reload_lock = threading.Lock()
@@ -335,9 +336,19 @@ class SessionService:
         """Remove the conversations no live run can use, under one lock."""
         return self._store.collect_unheld(files, remove)
 
-    def acknowledge_reap(self, name):
+    def acknowledge_reap(self, name, request_id, run=None, generation=None,
+                        release=False):
+        """Answer one reap offer: consume it, or hand its claim back."""
+        if self._reaper is None:
+            return {"acknowledged": False}
         record = self._record(name)
-        return {"name": record.name, "acknowledged": True}
+        if release:
+            return {"name": record.name,
+                    "released": self._reaper.release(record.name,
+                                                     request_id)}
+        return {"name": record.name,
+                **self._reaper.acknowledge(record.name, request_id, run,
+                                           generation)}
 
     def reload(self, names=None):
         """Ask hosted sessions to reload their resources in place, once.

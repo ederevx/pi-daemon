@@ -160,6 +160,19 @@ function ctx(): TestCtx {
 }
 
 /** Runs fn with a hosted-session env and awaits the body. */
+/** Leave one GC reap offer for this run, as the daemon writes it. */
+function writeReapRequest(
+  path: string,
+  requestId: string,
+  run: string = RUN_ID,
+  generation: string = RUN_GENERATION,
+): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({
+    id: "pi-gcq", ts: 1, requestId, run, generation,
+  }));
+}
+
 async function hosted(session: string, fn: () => Promise<void>): Promise<void> {
   // Point the endpoint at a scratch path so the handover hold never
   // reaches a real daemon running on the test host.
@@ -593,10 +606,17 @@ class MockPi {
     this.messageOptions.push(options ?? {});
   }
   async sendMessage(
-    text: string,
+    message: { customType?: string; content?: unknown; display?: boolean },
     options?: Record<string, unknown>,
   ): Promise<void> {
-    return this.sendUserMessage(text, options);
+    // pi takes an object here, and a string would reach the model as an
+    // empty turn: the mock refuses one the way pi's own typings do.
+    if (typeof message !== "object" || message === null
+        || typeof message.content !== "string") {
+      throw new Error("sendMessage takes {customType, content}");
+    }
+    this.messages.push(message.content);
+    this.messageOptions.push(options ?? {});
   }
 }
 
@@ -891,11 +911,8 @@ test("daemon: gc reap request steers the agent once per request", async () => {
       // session_start listeners: [reload watcher, gc reap watcher]
       await pi.sessionStarters[1]({ reason: "startup" });
       const dir = join(state, "pi-pty-host", "gc-reap");
-      mkdirSync(dir, { recursive: true });
       const sig = join(dir, "pi-gcq.json");
-      // the daemon asked: the agent is steered exactly once, naming the
-      // tool to call and the request file it backs
-      writeFileSync(sig, JSON.stringify({ id: "pi-gcq", ts: 1 }));
+      writeReapRequest(sig, "req-1");
       await waitFor(() => pi.messages.length === 1, "request surfaced");
       assertEq(pi.messageOptions[0].triggerTurn, true);
       assertEq(pi.messageOptions[0].deliverAs, "steer");
@@ -903,24 +920,34 @@ test("daemon: gc reap request steers the agent once per request", async () => {
         "the request names the tool to call");
       assert(pi.messages[0].includes(sig),
         "the request names the file");
-      // The message triggers a turn without a before_agent_start, so the
-      // watcher publishes busy itself or the run reads as idle while the
-      // agent is working on the request.
-      assert(pi.execCalls.some((c) => stateCommand(c.args)[0] === "state" &&
-        stateCommand(c.args)[2] === "busy"),
-        "the triggered turn is published as busy");
-      // re-arming the same watcher never re-asks an open request
+      // Re-arming the same watcher never re-asks one offer.
       await pi.sessionStarters[1]({ reason: "startup" });
       await new Promise((resolve) => setTimeout(resolve, 150));
-      assertEq(pi.messages.length, 1, "open request not re-asked");
-      // a new request (fresh ts) asks again
-      writeFileSync(sig, JSON.stringify({ id: "pi-gcq", ts: 2 }));
-      await waitFor(() => pi.messages.length === 2, "new request re-asked");
-      // session_shutdown stops the watcher: later requests never fire
+      assertEq(pi.messages.length, 1, "an open offer is not re-asked");
+      // A new offer (fresh requestId) asks again.
+      writeReapRequest(sig, "req-2");
+      await waitFor(() => pi.messages.length === 2, "new offer re-asked");
+      // session_shutdown stops the watcher: later offers never fire.
       await pi.shutdownHandlers[1]({ reason: "quit" });
-      writeFileSync(sig, JSON.stringify({ id: "pi-gcq", ts: 3 }));
+      writeReapRequest(sig, "req-3");
       await new Promise((resolve) => setTimeout(resolve, 150));
       assertEq(pi.messages.length, 2, "no watcher left after shutdown");
+    });
+  });
+});
+
+test("daemon: a reap offer for another run is ignored", async () => {
+  const state = join(scratchDir(), "gc-reap-foreign");
+  await hosted("pi-gcforeign", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "gc-reap", "pi-gcforeign.json");
+      writeReapRequest(sig, "req-x", "another-run", RUN_GENERATION);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assertEq(pi.messages.length, 0, "a successor must not answer it");
+      await pi.shutdownHandlers[1]({ reason: "quit" });
     });
   });
 });
@@ -934,9 +961,8 @@ test("daemon: a canceled hosted switch keeps the gc reap watcher", async () => {
       // session_start listeners: [reload watcher, gc reap watcher]
       await pi.sessionStarters[1]({ reason: "startup" });
       const dir = join(state, "pi-pty-host", "gc-reap");
-      mkdirSync(dir, { recursive: true });
       const sig = join(dir, "pi-gcsw.json");
-      writeFileSync(sig, JSON.stringify({ id: "pi-gcsw", ts: 1 }));
+      writeReapRequest(sig, "sw-1");
       await waitFor(() => pi.messages.length === 1, "request surfaced");
       // A hosted /resume (or /new) is canceled, not performed: canceling
       // it must not tear the reap watcher down, or a session that stays
@@ -947,7 +973,7 @@ test("daemon: a canceled hosted switch keeps the gc reap watcher", async () => {
         const result = await handler({ reason: "resume" }, undefined);
         assertEq(result?.cancel, true, "hosted switch canceled");
       }
-      writeFileSync(sig, JSON.stringify({ id: "pi-gcsw", ts: 2 }));
+      writeReapRequest(sig, "sw-2");
       await waitFor(() => pi.messages.length === 2,
         "watcher still steers after a canceled switch");
       // release the watcher so the test run's event loop can exit
@@ -962,6 +988,10 @@ test("daemon: daemon_gc_reap acknowledges and shuts the session down", async () 
     await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
       const pi = new MockPi();
       factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "gc-reap", "pi-gctool.json");
+      writeReapRequest(sig, "tool-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
       const tool = pi.tools.get("daemon_gc_reap");
       assert(tool !== undefined, "gc reap tool registered");
       const c = ctx();
@@ -969,9 +999,39 @@ test("daemon: daemon_gc_reap acknowledges and shuts the session down", async () 
       assertEq(c.shutdownCalled, true, "tool shuts the session down");
       const ack = pi.execCalls.find((call) =>
         call.args.includes("gc-reap-ack"));
-      assert(ack !== undefined, "tool acknowledged the daemon's request");
-      assertEq(ack.args[ack.args.length - 1], "gctool",
+      assert(ack !== undefined, "tool answered the daemon's offer");
+      assertEq(ack.args[1], "gctool",
         "ack uses the short hosted session name");
+      assertEq(ack.args[2], "tool-1", "ack echoes the offer id");
+    });
+  });
+});
+
+test("daemon: a refused reap offer keeps the session running", async () => {
+  const state = join(scratchDir(), "gc-reap-refused");
+  await hosted("pi-gcrefused", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      // The daemon refuses: a non-zero answer is never permission to end.
+      pi.exec = async (file: string, args: string[]) => {
+        pi.execCalls.push({ file, args });
+        return { code: 1, stdout: "", stderr: "refused", killed: false };
+      };
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "gc-reap",
+        "pi-gcrefused.json");
+      writeReapRequest(sig, "refused-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      const tool = pi.tools.get("daemon_gc_reap");
+      const c = ctx();
+      const result = await tool.execute(
+        "call-1", {}, undefined, undefined, c as never);
+      assertEq(c.shutdownCalled, undefined, "a refusal keeps the session");
+      assert(String(result.content[0].text).includes("did not accept"),
+        "the tool reports the refusal");
+      assert(pi.execCalls.some((call) => call.args.includes("--release")),
+        "the claim is handed back when the answer failed");
     });
   });
 });
@@ -988,8 +1048,9 @@ test("daemon: daemon_gc_reap never shuts an unhosted session down", async () => 
         "call-1", {}, undefined, undefined, c as never);
       assertEq(c.shutdownCalled, undefined,
         "unhosted session must not shut down");
-      assert(String(result.content[0].text).includes("not a hosted"),
-        "the tool reports nothing to reap");
+      assert(String(result.content[0].text).includes("no reap request"),
+        "the tool reports nothing to answer");
+      assertEq(pi.execCalls.length, 0, "nothing was asked of any daemon");
     });
   });
 });

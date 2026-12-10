@@ -236,7 +236,7 @@ class SessionRunner:
 
     def _reason(self, key):
         recorded = self._store.stop_reason(key)
-        if recorded in ("stop", "shutdown", "restart", "purge"):
+        if recorded in ("stop", "shutdown", "restart", "purge", "reap"):
             return recorded
         record = self._store.get(self._store.name_of(key))
         if record is not None and record.desired == "stopped":

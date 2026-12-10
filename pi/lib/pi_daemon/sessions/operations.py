@@ -215,7 +215,27 @@ class SessionOperations:
     # -- maintenance -------------------------------------------------------
 
     def gc_reap_ack(self, request):
-        return self._project(self._service.acknowledge_reap, _name(request))
+        """One offer's answer: consume it, or hand its claim back.
+
+        The request id is required and echoed by the service, so a client
+        cannot mistake the old blanket acknowledgement for a consumed offer
+        when it talks to a daemon that does not know this protocol.
+        """
+        request_id = request.get("requestId")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise ValueError("a requestId is required")
+        identity = []
+        for field in ("run", "generation"):
+            value = request.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError("%s must be text" % field)
+            identity.append(value)
+        release = request.get("release", False)
+        if not isinstance(release, bool):
+            raise ValueError("release must be a boolean")
+        return self._project(self._service.acknowledge_reap, _name(request),
+                             request_id.strip(), identity[0], identity[1],
+                             release)
 
     def daemon_purge(self, request):
         return {"ok": True, "purged": self._service.purge()}

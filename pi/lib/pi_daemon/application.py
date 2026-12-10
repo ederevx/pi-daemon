@@ -24,6 +24,7 @@ from .runtime_layout import RuntimeLayout
 from .sessions.identity import ProcessIdentity
 from .sessions.carry import SessionCarry
 from .sessions.handover import SessionHandover
+from .sessions.gc_reaper import GcReaper
 from .sessions.launcher import SessionLauncher
 from .sessions.maintenance import SessionMaintenance
 from .sessions.operations import SessionOperations
@@ -78,6 +79,7 @@ class DaemonApplication:
         self._relay = None
         self._transcripts = None
         self._maintenance = None
+        self._gcreaper = None
         self._endpoint = None
         self._comms = None
         self._comms_store = None
@@ -150,7 +152,7 @@ class DaemonApplication:
             # The sweep starts only once the endpoint can answer it, so an
             # offer it writes is always surfaceable to the session it names.
             self._maintenance = SessionMaintenance(
-                self._session_store, self._config,
+                self._session_store, self._config, self._gcreaper,
                 preserve_file=self._transcripts.owns)
             self._maintenance.start()
         except BaseException:
@@ -181,8 +183,13 @@ class DaemonApplication:
                                poll=self._config.reload_poll)
         # A request a previous run left behind names a session that is gone.
         reload.purge()
+        reaper = GcReaper(self._layout.state_root(), store, relay,
+                          self._config)
+        # A stale offer would ask a live run that never saw its episode.
+        reaper.purge()
+        self._gcreaper = reaper
         return SessionService(store, runner, relay, self._config, carry,
-                              handover, reload)
+                              handover, reload, reaper)
 
     def _compose_transcripts(self, sessions):
         """The conversation index reads pi's own store; the root was
@@ -367,6 +374,7 @@ class DaemonApplication:
         self._relay = None
         self._transcripts = None
         self._maintenance = None
+        self._gcreaper = None
         self._comms = None
         self._comms_store = None
         self._comms_listener = None

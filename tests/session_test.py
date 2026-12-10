@@ -32,6 +32,7 @@ from pi_daemon.sessions.error import SessionError
 from pi_daemon.sessions.handover import SessionHandover
 from pi_daemon.sessions.identity import ProcessIdentity
 from pi_daemon.sessions.maintenance import SessionMaintenance
+from pi_daemon.sessions.gc_reaper import GcReaper, load_request
 from pi_daemon.sessions.model import SessionRecord
 from pi_daemon.sessions.operations import SessionOperations
 from pi_daemon.sessions.pi_command import PiCommand
@@ -1541,6 +1542,216 @@ class FailingBackend:
 
     def spawn(self, argv, cwd, env, cols, rows):
         raise OSError("no terminal to spawn")
+
+
+class ReapTests(unittest.TestCase):
+    """The offer is due once, and only the run it names may accept it."""
+
+    WINDOW = 1.0
+
+    class Child:
+        """A relayed child whose PTY is not this test's subject."""
+
+        def output_handle(self):
+            return -1
+
+        def read_output(self, limit):
+            return b""
+
+        def write_input(self, data):
+            return len(data)
+
+        def set_winsize(self, cols, rows):
+            pass
+
+        def close(self):
+            pass
+
+    def setUp(self):
+        self.base = roots()
+        self.now = 1_000_000.0
+        self.store, _config = store_for(self.base)
+        self.config = ServiceConfig(session_reap_idle_hours=self.WINDOW)
+        self.relay = SessionRelay(ServiceConfig(relay_tick=0.01))
+        self.relay.start()
+        self.reaper = GcReaper(self.base[0], self.store, self.relay,
+                               self.config, clock=lambda: self.now)
+
+    def tearDown(self):
+        self.relay.stop()
+
+    def running(self, name="pi-a"):
+        record, _created = reserve(self.store, name=name)
+        self.store.mark_started(record.id, os.getpid(),
+                                ProcessIdentity.current(os.getpid()))
+        self.relay.register(record.id, record.generation, ReapTests.Child())
+        self.settle(record, "idle")
+        return record
+
+    def settle(self, record, state):
+        self.store.publish(record.name, state, seq=1, now=self.now)
+        self.relay._sessions[record.id].activity_at = self.now
+
+    def advance(self, hours):
+        self.now += hours * 3600
+
+    def test_a_detached_idle_run_past_the_window_is_offered_once(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), [record.name])
+        request = load_request(self.reaper.request_path(record.name))
+        self.assertEqual(request["run"], record.id)
+        self.assertEqual(request["generation"], record.generation)
+        self.assertTrue(request["requestId"])
+        self.assertEqual(self.reaper.sweep(), [],
+                         "one offer per idle episode")
+
+    def test_an_attached_run_is_never_offered(self):
+        record = self.running()
+        viewer, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(viewer.close)
+        self.relay._sessions[record.id].viewers["v"] = viewer
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), [])
+
+    def test_a_busy_run_is_never_offered(self):
+        record = self.running()
+        self.settle(record, "busy")
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), [])
+
+    def test_a_freshly_detached_run_is_not_offered(self):
+        self.running()
+        self.advance(self.WINDOW / 2)
+        self.assertEqual(self.reaper.sweep(), [])
+
+    def test_a_zero_window_offers_nothing(self):
+        self.running()
+        self.reaper._config = ServiceConfig(session_reap_idle_hours=0.0)
+        self.advance(100)
+        self.assertEqual(self.reaper.sweep(), [])
+
+    def test_accepting_the_offer_claims_the_run_and_names_the_ending(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation)
+        self.assertEqual(answer, {"acknowledged": True,
+                                  "requestId": request["requestId"]})
+        self.assertEqual(self.store.stop_reason(record.id), "reap")
+        self.assertTrue(self.relay.input(record.id, b"x") is False,
+                        "a claimed run takes no input")
+        self.assertFalse(os.path.exists(self.reaper.request_path(name)))
+        again = self.reaper.acknowledge(name, request["requestId"],
+                                        record.id, record.generation)
+        self.assertTrue(again["acknowledged"], "the answer is idempotent")
+
+    def test_an_attached_run_refuses_the_offer(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        viewer, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(viewer.close)
+        self.relay._sessions[record.id].viewers["v"] = viewer
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation)
+        self.assertFalse(answer["acknowledged"])
+        self.assertIsNone(self.store.stop_reason(record.id))
+
+    def test_a_stale_request_id_is_refused(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.reaper.sweep()
+        answer = self.reaper.acknowledge(record.name, "stale",
+                                         record.id, record.generation)
+        self.assertFalse(answer["acknowledged"])
+
+    def test_the_claim_can_be_handed_back(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.reaper.acknowledge(name, request["requestId"],
+                                record.id, record.generation)
+        self.assertTrue(self.reaper.release(name, request["requestId"]))
+        self.assertTrue(self.relay.input(record.id, b"x"))
+
+    def test_the_request_lives_under_the_daemons_own_state_root(self):
+        self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.reaper.sweep()
+        self.assertEqual(os.path.dirname(self.reaper.request_path("pi-a")),
+                         os.path.join(self.base[0], "gc-reap"))
+
+    def test_an_attach_after_the_claim_is_refused(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.reaper.acknowledge(name, request["requestId"],
+                                record.id, record.generation)
+        viewer, peer = socket.socketpair()
+        try:
+            accepted = self.relay.attach(record.id, record.generation, viewer)
+            self.assertFalse(accepted, "a claimed run admits no viewer")
+        finally:
+            peer.close()
+
+    def test_a_consented_reap_seals_as_settled(self):
+        state = {"state": "idle", "seq": 1, "announced": True}
+        verdict = RunOutcome.seal({"aborted": False}, "idle", True, "reap",
+                                  0, 1_000_000.0)
+        self.assertEqual(verdict["verdict"], "settled")
+        self.assertEqual(verdict["cause"], "reap")
+        self.assertEqual(state["state"], "idle")
+
+    def test_a_revived_name_is_offered_again(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.reaper.acknowledge(name, request["requestId"],
+                                record.id, record.generation)
+        self.store.finish(record.id, "exit", 0)
+        self.assertEqual(self.reaper.sweep(), [])
+        # The same conversation returns under the same name and a new run.
+        revived, _created = reserve(self.store, name="pi-a")
+        self.store.mark_started(revived.id, os.getpid(),
+                                ProcessIdentity.current(os.getpid()))
+        self.relay.register(revived.id, revived.generation, ReapTests.Child())
+        self.settle(revived, "idle")
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"],
+                         "a successor gets its own offer")
+        fresh = load_request(self.reaper.request_path("pi-a"))
+        self.assertNotEqual(fresh["requestId"], request["requestId"])
+
+    def test_releasing_the_claim_forgets_the_reason(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.reaper.acknowledge(name, request["requestId"],
+                                record.id, record.generation)
+        self.reaper.release(name, request["requestId"])
+        self.assertIsNone(self.store.stop_reason(record.id),
+                          "an ending that never happened names no reason")
+        self.assertEqual(self.reaper.sweep(), [],
+                         "the offer is not re-asked in this episode")
+
+    def test_expiry_outlives_a_store_reload(self):
+        record = self.running()
+        self.store.finish(record.id, "exit", 0)
+        # The run files are the authority: a fresh process starts with no
+        # in-memory run states and must still age the record out.
+        reopened, _config = store_for(self.base)
+        self.assertEqual(reopened.prune_expired(now=time.time() + 400 * 3600),
+                         1)
 
 
 class ResumeTests(unittest.TestCase):

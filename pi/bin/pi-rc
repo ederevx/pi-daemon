@@ -96,11 +96,12 @@
 #                                       reopened from; a record left open
 #                                       by a child that is gone answers
 #                                       `unsealed`
-#   pi-rc gc-reap-ack <name>            the daemon extension's answer to
-#                                       the daemon's GC reap request: clear
-#                                       the request and the registry entry
-#                                       before the session reaps itself
-#                                       through the daemon_gc_reap tool
+#   pi-rc gc-reap-ack <name> <id>       the daemon extension's answer to
+#                                       one GC reap offer: consume it (the
+#                                       daemon then records the voluntary
+#                                       ending) or, with --release, hand the
+#                                       claim back when the answer could not
+#                                       be delivered
 #   pi-rc daemon-purge                  the operator's manual force purge:
 #                                       stop every detached, model-idle
 #                                       session past the configured GC idle
@@ -1381,16 +1382,35 @@ def cmd_stop(args, client):
 
 
 def cmd_gc_reap_ack(args, client):
-	# Extension-only: the daemon_gc_reap tool acknowledges the daemon's GC
-	# reap request before shutting this session down. Best-effort from the
-	# caller's side: the daemon's child-exit cleanup drops an unacknowledged
-	# session anyway.
-	if len(args) != 1:
-		usage_error("gc-reap-ack takes exactly one session name")
-	session = session_name(args[0])
-	resp = client.control({"cmd": "gc-reap-ack", "name": session})
+	# Extension-only: the daemon_gc_reap tool answers the daemon's GC reap
+	# offer before shutting this session down. The answer is permission the
+	# daemon grants, never a formality: a refusal, a missing echo or a failed
+	# round-trip all leave the session running, and --release hands back the
+	# claim when the answer could not be delivered.
+	release = "--release" in args
+	rest = [arg for arg in args if arg != "--release"]
+	if len(rest) != 2:
+		usage_error("gc-reap-ack takes a session name and a request id")
+	session, request_id = session_name(rest[0]), rest[1]
+	run = os.environ.get("PI_DAEMON_RUN_ID")
+	generation = os.environ.get("PI_DAEMON_RUN_GENERATION")
+	if not run or not generation:
+		die("gc-reap-ack must run inside the hosted session it answers for")
+	req = {"cmd": "gc-reap-ack", "name": session,
+		   "requestId": request_id, "run": run, "generation": generation}
+	if release:
+		req["release"] = True
+	resp = client.control(req)
 	if not resp.get("ok"):
 		die("gc-reap-ack failed: %s" % resp.get("error"))
+	if release:
+		if not resp.get("released"):
+			die("gc-reap-ack: the claim was not released")
+		return
+	# The echo is what separates a consumed offer from the blanket answer an
+	# older daemon gave, which never validated anything.
+	if not resp.get("acknowledged") or resp.get("requestId") != request_id:
+		die("gc-reap-ack: the daemon refused this reap request")
 
 
 def cmd_daemon_purge(_args, client):
