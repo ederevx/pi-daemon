@@ -1743,6 +1743,20 @@ class ReapTests(unittest.TestCase):
             load_request(self.reaper.request_path("pi-a"))["requestId"],
             first["requestId"])
 
+    def test_purge_clears_the_retired_offer_directory(self):
+        retired = os.path.join(self.base[0], "gc-reap")
+        os.makedirs(retired)
+        with open(os.path.join(retired, "pi-a.json"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("{}")
+        self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.reaper.sweep()
+        self.reaper.purge()
+        self.assertEqual(os.listdir(retired), [],
+                         "a predecessor's offer must not survive")
+        self.assertFalse(os.path.exists(self.reaper.request_path("pi-a")))
+
     def test_a_consented_reap_seals_as_settled(self):
         state = {"state": "idle", "seq": 1, "announced": True}
         verdict = RunOutcome.seal({"aborted": False}, "idle", True, "reap",

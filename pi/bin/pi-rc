@@ -104,10 +104,9 @@
 #                                       be delivered
 #   pi-rc daemon-purge                  the operator's manual force purge:
 #                                       stop every detached, model-idle
-#                                       session past the configured GC idle
-#                                       window immediately (attached and
-#                                       busy sessions stay; the automatic
-#                                       reaper only ever asks)
+#                                       session immediately, whatever its age
+#                                       (attached and busy sessions stay; the
+#                                       automatic reaper only ever asks)
 #   pi-rc transcript-gc                 what the retention window would
 #                                       delete now, one JSON object per
 #                                       line (nothing is removed)
@@ -1429,7 +1428,7 @@ def cmd_daemon_purge(_args, client):
 	if purged:
 		print("pi-daemon: purged %d idle session(s)" % len(purged))
 	else:
-		print("pi-daemon: no idle sessions past the configured GC window")
+		print("pi-daemon: no idle sessions to purge")
 
 
 def apply_request(candidates):

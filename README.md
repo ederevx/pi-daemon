@@ -205,9 +205,9 @@ with the built-in default as the fallback.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours, and that no live hosted session announces or names, is deleted together with its index sidecar and any stopped record it backed. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
+| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it, together with its index sidecar and those records; a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
 | `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
-| `transcriptGcAutomatic` | `false` | Sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`. |
+| `transcriptGcAutomatic` | `false` | With `transcriptGcExclusive`, sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`; alone it does nothing. |
 | `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates: one no stopped record backs is left to its owner. |
 | `reloadSignalGraceSeconds` | `2.0` | Wait for an in-session reload signal before typing `/reload`. |
 | `transcriptIndex` | `true` | Keep a positional `.jsonl.idx` sidecar beside each cold conversation so a reader can resolve entry metadata without a full parse. |
@@ -271,11 +271,14 @@ eventually reclaims conversations: it sweeps pi's conversation store
 and discards `.jsonl` files untouched past `gcIdleHours` that no live
 hosted session backs, so pi-daemon remains the owner of cleanup; a
 conversation a live session holds is left to the ask-only reaper. The
-sweep is off by default (`PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC`) and takes
+sweep is off by default (`PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC` together with
+`PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE`, both of which the timer needs) and takes
 bounded, oldest-first batches; it only ever considers a conversation a
 stopped record still backs, so one this daemon never hosted is left to
 its owner, and `transcriptGcExclusive` is what lets the timer rather
-than a review delete those candidates. `pi-rc transcript-gc` prints what the
+than a review delete those candidates. A platform without descriptor-relative
+removal never deletes at all, and a file the sweep refuses to take keeps its
+newest backing record past the window. `pi-rc transcript-gc` prints what the
 window would take and `pi-rc transcript-gc --apply <file>` deletes
 exactly those, rechecking each file at its removal.
 `/daemon-purge` (and `pi-rc daemon-purge`) is the operator's manual

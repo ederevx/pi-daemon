@@ -12,6 +12,11 @@ from ..atomic_state_file import AtomicStateFile
 # on any answer at all.
 REQUEST_DIR = "reap-offers"
 
+# Directories this daemon wrote offers to before, and must still clear: a
+# request left there by a killed predecessor is readable by an extension
+# that outlived it, and such an extension ends its session on any answer.
+RETIRED_REQUEST_DIRS = ("gc-reap",)
+
 
 class GcReaper:
     """It owns the per-session offer and nothing about the process.
@@ -104,15 +109,22 @@ class GcReaper:
 
     def purge(self):
         """Drop requests a previous run left: no stale offer may fire."""
+        self._discard_directory(self._directory)
+        parent = os.path.dirname(self._directory)
+        for name in RETIRED_REQUEST_DIRS:
+            self._discard_directory(os.path.join(parent, name))
+
+    # -- internals ---------------------------------------------------------
+
+    @staticmethod
+    def _discard_directory(directory):
         try:
-            entries = os.listdir(self._directory)
+            entries = os.listdir(directory)
         except OSError:
             return
         for entry in entries:
             if entry.endswith(".json"):
-                self._discard(os.path.join(self._directory, entry))
-
-    # -- internals ---------------------------------------------------------
+                GcReaper._discard(os.path.join(directory, entry))
 
     def _offer_due(self, name, now, window):
         candidate = self._store.reap_candidate(name)

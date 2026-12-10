@@ -63,10 +63,10 @@
  * crash-revive safety net and the state display.
  *
  * /daemon-purge is the operator's manual force purge: it stops every
- * hosted session that is detached and model-idle past the configured
- * GC window (`piDaemon.gcIdleHours`) immediately. The automatic GC
- * reaper only asks such sessions to reap themselves through the
- * `daemon_gc_reap` tool; this command is the explicit forceful
+ * hosted session that is detached and model-idle immediately, whatever
+ * its age. The automatic GC reaper only asks such sessions to reap
+ * themselves through the `daemon_gc_reap` tool, after the reaper window
+ * (`piDaemon.sessionReapIdleHours`); this command is the explicit forceful
  * counterpart, and it spares attached and busy sessions. Separately,
  * an automatic session-store sweep discards aged conversations no live
  * session backs.
