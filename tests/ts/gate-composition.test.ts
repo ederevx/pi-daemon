@@ -43,10 +43,16 @@ import {
 import { CommsMessageLog } from "../../pi/extensions/comms/message-log.ts";
 import { CommsTools } from "../../pi/extensions/comms/tools.ts";
 import { PreDaemonTool } from "../../pi/extensions/pre-daemon.ts";
+import { DelegationContract } from "../../pi/extensions/delegation/contract.ts";
+import { DelegationGate } from "../../pi/extensions/delegation/gate.ts";
+import { DelegationLedger } from "../../pi/extensions/delegation/ledger.ts";
+import { ReuseGate } from "../../pi/extensions/delegation/reuse-gate.ts";
+import { TaskSizer } from "../../pi/extensions/delegation/task-size.ts";
+import { PreDelegationTool } from "../../pi/extensions/delegation/tool.ts";
 import { ToolGateEscapes } from "../../pi/extensions/guards/tool-gate-escapes.ts";
 
 /** The four owners, in the names the assertions and failure labels use. */
-type OwnerName = "comms" | "daemon" | "memory" | "consult";
+type OwnerName = "comms" | "daemon" | "delegation" | "memory" | "consult";
 
 interface Roots {
 	daemon: string;
@@ -103,6 +109,11 @@ interface Owners {
 	contract: any;
 }
 
+/** The four owners whose order the walk enumerates; the delegation gate
+ *  joins each of them at a rotating position. A call passes only if every
+ *  handler admits it, so reachability does not depend on handler order -
+ *  order picks which denial appears first - and the full 5-factorial set
+ *  would rebuild the same git fixtures 120 times for the same answer. */
 const PERMUTATIONS: OwnerName[][] = (() => {
 	const items: OwnerName[] = ["comms", "daemon", "memory", "consult"];
 	const result: OwnerName[][] = [];
@@ -119,7 +130,11 @@ const PERMUTATIONS: OwnerName[][] = (() => {
 		}
 	};
 	walk([], items);
-	return result;
+	return result.map((order, at) => {
+		const placed = [...order];
+		placed.splice(at % 5, 0, "delegation");
+		return placed;
+	});
 })();
 
 /** The host pi hands an extension: registration points, the live tool
@@ -387,6 +402,22 @@ async function registerOwners(
 				daemon.register(host as any);
 				break;
 			}
+			case "delegation": {
+				// The real tool and both gates; the policy is injected so the
+				// composition case owns the band and needs no settings file.
+				const policy = {
+					enabled: () => true,
+					spawned: () => false,
+					bandPercent: () => 10,
+				};
+				const ledger = new DelegationLedger();
+				const sizer = new TaskSizer(policy);
+				const delegation = new DelegationContract();
+				new PreDelegationTool(ledger, sizer, delegation).register(host as any);
+				new DelegationGate(policy, ledger, sizer, delegation).register(host as any);
+				new ReuseGate(policy, delegation).register(host as any);
+				break;
+			}
 			case "memory": {
 				memory.createRootMemoryBridge(host, {
 					python: "python3",
@@ -438,6 +469,9 @@ function gateOf(reason: string, contract: any, tool: string): OwnerName | null {
 	if (reason === contract.gateDenial(tool) || /pi-consult contract/i.test(reason)) {
 		return "consult";
 	}
+	if (/has not assessed delegation|outgrown its last delegation assessment/.test(reason)) {
+		return "delegation";
+	}
 	if (/pre_memory|agent-mem-struct|convention/i.test(reason)) return "memory";
 	return null;
 }
@@ -476,7 +510,7 @@ test("every handler order admits each owner's declared escape", async () => {
 		// Every prerequisite is armed, whatever the order: this is the state
 		// the reported session deadlocked in. The first gate the order puts
 		// in front is the one that refuses ordinary work.
-		const armed = new Set<OwnerName>(["comms", "daemon", "memory", "consult"]);
+		const armed = new Set<OwnerName>(["comms", "daemon", "delegation", "memory", "consult"]);
 		await expectBlocked(
 			host,
 			owners,
@@ -485,7 +519,7 @@ test("every handler order admits each owner's declared escape", async () => {
 			{ path: join(fixture.home, "memory", "local", "MEMORY.md") },
 			label,
 		);
-		for (const escapeTool of ["pre_memory", "comms_ack"]) {
+		for (const escapeTool of ["pre_memory", "comms_ack", "pre_consult", "pre_delegation"]) {
 			const result = await host.dispatch(escapeTool);
 			assert(
 				!result.blocked,
@@ -497,15 +531,15 @@ test("every handler order admits each owner's declared escape", async () => {
 
 test("a session walks acknowledgement first to ordinary work", async () => {
 	await walkToOrdinaryWork(
-		["comms", "daemon", "memory", "consult"],
-		["comms", "daemon", "memory", "consult"],
+		["comms", "daemon", "delegation", "memory", "consult"],
+		["comms", "delegation", "daemon", "memory", "consult"],
 	);
 });
 
 test("a session walks acquisition first to ordinary work", async () => {
 	await walkToOrdinaryWork(
-		["consult", "memory", "daemon", "comms"],
-		["memory", "comms", "consult", "daemon"],
+		["consult", "memory", "daemon", "delegation", "comms"],
+		["memory", "comms", "consult", "daemon", "delegation"],
 	);
 });
 
@@ -530,7 +564,7 @@ async function walkToOrdinaryWork(
 	const owners = await registerOwners(order, host, roots, fixture, () => armedIds);
 	armedIds.push(id);
 	armComms(owners, host, id);
-	const armed = new Set<OwnerName>(["comms", "daemon", "memory", "consult"]);
+	const armed = new Set<OwnerName>(["comms", "daemon", "delegation", "memory", "consult"]);
 	const listerCommand =
 		`python3 "${join(roots.memory, "hooks", "rm_tree.py")}" --list "${fixture.shared}"`;
 
@@ -608,6 +642,37 @@ async function walkToOrdinaryWork(
 				);
 				break;
 			}
+			case "delegation": {
+				const gate = await host.dispatch("pre_delegation");
+				assert(!gate.blocked, `${label}: pre_delegation must reach execution — ${gate.reason}`);
+				const result = (await host
+					.tool("pre_delegation")
+					.execute("composition-delegation", {
+						acknowledge: true,
+						decision: "split",
+						units: [
+							{ id: "one", work: "first unit" },
+							{ id: "two", work: "second unit" },
+						],
+						reason: "two bounded units",
+					}, undefined, undefined, host.context())) as any;
+				assert(
+					!result?.isError,
+					`${label}: pre_delegation must record the assessment — ` +
+						JSON.stringify(result?.content ?? result),
+				);
+				host.entries.push({
+					type: "message",
+					message: {
+						...result,
+						role: "toolResult",
+						toolCallId: "composition-delegation",
+						toolName: "pre_delegation",
+						isError: false,
+					},
+				});
+				break;
+			}
 			case "daemon": {
 				const gate = await host.dispatch("pre_daemon");
 				assert(!gate.blocked, `${label}: pre_daemon must reach execution — ${gate.reason}`);
@@ -668,7 +733,13 @@ async function walkToOrdinaryWork(
 				mutation.blocked,
 				`${label}: a memory edit must stay blocked until the conventions are acknowledged`,
 			);
-			assertEq(gateOf(mutation.reason, owners.contract, "edit"), "memory", label);
+			// The gate the order puts first among those still armed refuses it,
+			// and with the memory gate armed that is a live prerequisite.
+			assertEq(
+				gateOf(mutation.reason, owners.contract, "edit"),
+				firstDenier(order, armed, "edit"),
+				label,
+			);
 		} else {
 			// Another gate may still refuse ordinary work; the memory gate
 			// itself must no longer be the one refusing it.
@@ -706,6 +777,7 @@ test("production entries preserve gate escape declarations", async () => {
 	const entries = [
 		join(roots.daemon, "pi", "extensions", "daemon.ts"),
 		join(roots.daemon, "pi", "extensions", "pre-daemon.ts"),
+		join(roots.daemon, "pi", "extensions", "pre-delegation.ts"),
 		join(roots.memory, "extensions", "agent-mem-struct.ts"),
 		join(roots.consult, "src", "index.ts"),
 	];
@@ -715,6 +787,12 @@ test("production entries preserve gate escape declarations", async () => {
 			admits: ["pre_daemon"],
 			readOnly: true,
 			entry: join(roots.daemon, "pi", "extensions", "pre-daemon.ts"),
+		},
+		{
+			tool: "pre_delegation",
+			admits: ["pre_delegation"],
+			readOnly: true,
+			entry: join(roots.daemon, "pi", "extensions", "pre-delegation.ts"),
 		},
 		{
 			tool: "comms_ack",
@@ -775,7 +853,7 @@ test("production entries preserve gate escape declarations", async () => {
 					(loaded.warnings ?? []).map((one) => `${one.path}: ${one.warning}`).join(" | "),
 			);
 			const loadedPaths = loaded.extensions.map((extension) => realpathSync(extension.resolvedPath));
-			assertEq(loadedPaths.length, entries.length, "registration smoke: four entries load");
+			assertEq(loadedPaths.length, entries.length, "registration smoke: every entry loads");
 			assertEq(
 				new Set(loadedPaths).size,
 				entries.length,
