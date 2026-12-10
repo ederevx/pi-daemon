@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat as statlib
 import threading
 import time
 import uuid
@@ -130,12 +131,23 @@ class SessionStore:
 
         The holder check and the removal are a single locked step, so a
         reservation published meanwhile keeps its conversation; the caller
-        holds the conversation's index lock around this call.
+        holds the conversation's index lock around this call. A launch that
+        resumed by selector has not named its file yet, so nothing is
+        collected until it announces: the file it is about to hold is exactly
+        the one this check cannot see.
         """
         with self._lock:
-            live = self._live_files_locked()
-            return list(remove([file for file in files if file not in live])
-                        or ())
+            if self._pending_selection_locked():
+                return []
+            live = {_canonical(file) for file in self._live_files_locked()}
+            return list(remove([file for file in files
+                                if _canonical(file) not in live]) or ())
+
+    def _pending_selection_locked(self):
+        """Whether a live launch has not yet named the file it resumed."""
+        return any(record.live() and not record.file
+                   and _selects_conversation(record.argv)
+                   for record in self._sessions.values())
 
     def file_of(self, name):
         with self._lock:
@@ -452,16 +464,127 @@ class SessionStore:
                       if not record.live()
                       and self.file_of(name) in gone
                       and not os.path.isfile(self.file_of(name))]
-            for name, record in doomed:
+            if not doomed:
+                return 0
+            return self._drop_locked(
+                [name for name, _record in doomed],
+                [record.id for _name, record in doomed])
+
+    def prune_expired(self, now=None, preserve_file=None):
+        """Drop stopped records and closed run states past the store window.
+
+        A stopped record is evidence as well as state: the transcript sweep
+        proves a conversation is the daemon's with one, so the newest backing
+        of a conversation this store still serves outlives the window until
+        that conversation itself is gone. An unsealed run state is protected
+        for the same reason a recovery leaves it alone. Returns how many
+        records went.
+        """
+        hours = self._config.gc_idle_hours
+        if hours <= 0:
+            return 0
+        now = time.time() if now is None else now
+        cutoff = now - hours * 3600
+        with self._lock:
+            displaced = self._displaced_ids_locked()
+            stopped = [record for record in self._sessions.values()
+                       if not record.live()]
+            doomed = [record for record in stopped
+                      if self._expired_locked(record, cutoff)
+                      and record.id not in displaced]
+            doomed = _without_last_backing(doomed, stopped, preserve_file)
+            if doomed:
+                self._drop_locked([record.name for record in doomed],
+                                  [record.id for record in doomed])
+            self._reclaim_run_files_locked(cutoff)
+            return len(doomed)
+
+    def _expired_locked(self, record, cutoff):
+        state = self._run_states.get(record.id)
+        if state is not None and state.get("open"):
+            return False
+        stamp = _sealed_at(state) or record.created
+        return bool(stamp) and float(stamp) <= cutoff
+
+    def _displaced_ids_locked(self):
+        ids = set()
+        for old, key, _handoff in self._displaced.values():
+            if old is not None:
+                ids.add(old.id)
+            if key is not None:
+                ids.add(key)
+        return ids
+
+    def _reclaim_run_files_locked(self, cutoff):
+        """Delete closed, unreferenced run files older than the window."""
+        referenced = set(self._run_states)
+        referenced.update(record.id for record in self._sessions.values())
+        referenced.update(self._displaced_ids_locked())
+        try:
+            entries = os.listdir(self._run_dir)
+        except OSError:
+            return 0
+        removed = 0
+        for entry in entries:
+            if not entry.endswith(".json"):
+                continue
+            key = entry[:-len(".json")]
+            if key in referenced:
+                continue
+            path = os.path.join(self._run_dir, entry)
+            try:
+                stamp = os.lstat(path)
+            except OSError:
+                continue
+            if not statlib.S_ISREG(stamp.st_mode) or stamp.st_mtime > cutoff:
+                continue
+            try:
+                os.unlink(path)
+            except OSError:
+                continue
+            removed += 1
+        return removed
+
+    def _drop_locked(self, names, ids):
+        """Remove records and their run states in one registry write.
+
+        The registry write lands before any run-state file goes: until it
+        does, a rollback still needs them.
+        """
+        sessions = {name: self._sessions.get(name) for name in names}
+        files = {name: self._files.get(name) for name in names}
+        run_keys = {name: self._run_keys.get(name) for name in names}
+        states = {key: self._run_states.get(key) for key in ids}
+        handoffs = dict(self._handoffs)
+        try:
+            for name in names:
                 self._sessions.pop(name, None)
                 self._files.pop(name, None)
                 self._run_keys.pop(name, None)
-                self._handoffs.pop(name, None)
-                self._run_states.pop(record.id, None)
-                self._remove_run_state(record.id)
-            if doomed:
-                self._write_document()
-            return len(doomed)
+            gone = set(names)
+            for source in list(self._handoffs):
+                if source in gone \
+                        or (self._handoffs[source] or {}).get("name") in gone:
+                    self._handoffs.pop(source, None)
+            for key in ids:
+                self._run_states.pop(key, None)
+            self._write_document()
+        except BaseException:
+            self._handoffs = handoffs
+            for name in names:
+                if sessions[name] is not None:
+                    self._sessions[name] = sessions[name]
+                if files[name] is not None:
+                    self._files[name] = files[name]
+                if run_keys[name] is not None:
+                    self._run_keys[name] = run_keys[name]
+            for key in ids:
+                if states[key] is not None:
+                    self._run_states[key] = states[key]
+            raise
+        for key in ids:
+            self._remove_run_state(key)
+        return len(names)
 
     def attachable(self, name):
         with self._lock:
@@ -605,6 +728,56 @@ class SessionStore:
 
 def _announced(state):
     return bool(state.get("announced")) or int(state.get("seq") or 0) > 0
+
+
+def _canonical(file):
+    """A conversation's real path, so two spellings protect one file."""
+    try:
+        return os.path.realpath(file)
+    except (OSError, ValueError):
+        return file
+
+
+def _selects_conversation(argv):
+    """Whether a launch resumes a conversation by a selector pi resolves."""
+    for arg in argv or ():
+        if arg == "--":
+            return False
+        if arg in ("--resume", "-r", "--continue", "-c"):
+            return True
+    return False
+
+
+def _sealed_at(state):
+    """When a closed run state was sealed: its verdict, else its last move."""
+    state = state or {}
+    ended = state.get("ended")
+    if isinstance(ended, dict) and isinstance(ended.get("at"), (int, float)) \
+            and ended["at"] > 0:
+        return float(ended["at"])
+    changed = state.get("changed")
+    if isinstance(changed, (int, float)) and changed > 0:
+        return float(changed)
+    return None
+
+
+def _without_last_backing(doomed, stopped, preserve_file):
+    """Keep the newest backing of a conversation this store still serves."""
+    if preserve_file is None:
+        return doomed
+    backings = {}
+    for record in stopped:
+        if record.file:
+            backings.setdefault(record.file, []).append(record)
+    doomed_ids = {record.id for record in doomed}
+    keep = set()
+    for file, records in backings.items():
+        if not preserve_file(file) or not os.path.isfile(file):
+            continue
+        if not all(record.id in doomed_ids for record in records):
+            continue
+        keep.add(max(records, key=lambda record: record.created or 0).id)
+    return [record for record in doomed if record.id not in keep]
 
 
 def _named_file(argv, dir_=None):

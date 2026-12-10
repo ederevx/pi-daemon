@@ -25,6 +25,7 @@ from .sessions.identity import ProcessIdentity
 from .sessions.carry import SessionCarry
 from .sessions.handover import SessionHandover
 from .sessions.launcher import SessionLauncher
+from .sessions.maintenance import SessionMaintenance
 from .sessions.operations import SessionOperations
 from .sessions.pi_command import PiCommand
 from .sessions.reload import SessionReload
@@ -76,6 +77,7 @@ class DaemonApplication:
         self._session_runner = None
         self._relay = None
         self._transcripts = None
+        self._maintenance = None
         self._endpoint = None
         self._comms = None
         self._comms_store = None
@@ -145,6 +147,12 @@ class DaemonApplication:
             self._endpoint = endpoint
             endpoint.start()
             self._publish_control()
+            # The sweep starts only once the endpoint can answer it, so an
+            # offer it writes is always surfaceable to the session it names.
+            self._maintenance = SessionMaintenance(
+                self._session_store, self._config,
+                preserve_file=self._transcripts.owns)
+            self._maintenance.start()
         except BaseException:
             self._unwind()
             raise
@@ -179,17 +187,12 @@ class DaemonApplication:
     def _compose_transcripts(self, sessions):
         """The conversation index reads pi's own store; the root was
         resolved once, from the environment this application was given."""
-        # The root pi itself writes, resolved from the environment this
-        # application was given: automatic retention never sweeps it.
-        shared = os.path.join(
-            pi_platform.RuntimeLayout(self._environment).agent_home(),
-            "sessions")
         service = TranscriptService(self._config, self._session_store_root,
                                     sessions.live_files,
                                     sessions.recorded_file,
                                     sessions.holders, sessions.revivable,
                                     sessions.collect_unheld,
-                                    sessions.prune_records, shared)
+                                    sessions.prune_records)
         service.start()
         return service
 
@@ -325,6 +328,9 @@ class DaemonApplication:
             pass
 
     def stop(self):
+        if self._maintenance is not None:
+            self._maintenance.stop()
+            self._maintenance = None
         self._unpublish()
         if self._tasks is not None:
             self._tasks.begin_shutdown()
@@ -360,6 +366,7 @@ class DaemonApplication:
         self._session_runner = None
         self._relay = None
         self._transcripts = None
+        self._maintenance = None
         self._comms = None
         self._comms_store = None
         self._comms_listener = None

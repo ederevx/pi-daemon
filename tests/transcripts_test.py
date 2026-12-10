@@ -460,6 +460,23 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(reply["deleted"], [])
         self.assertTrue(os.path.isfile(outside))
 
+    def test_automatic_sweeping_needs_both_declarations(self):
+        both = self.serve(transcript_gc_automatic=True,
+                          transcript_gc_exclusive=True)
+        try:
+            self.assertGreater(both.retention()._interval, 0,
+                               "an exclusive declaration arms the sweep")
+        finally:
+            both.stop()
+        for overrides in ({"transcript_gc_automatic": True},
+                          {"transcript_gc_exclusive": True}):
+            single = self.serve(**overrides)
+            try:
+                self.assertEqual(single.retention()._interval, 0,
+                                 "one flag alone leaves the store alone")
+            finally:
+                single.stop()
+
     def test_a_sweep_takes_one_bounded_oldest_first_batch(self):
         self.require_removal()
         names = ["a", "b", "c"]

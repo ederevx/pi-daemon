@@ -31,6 +31,7 @@ from pi_daemon.sessions.carry import SessionCarry
 from pi_daemon.sessions.error import SessionError
 from pi_daemon.sessions.handover import SessionHandover
 from pi_daemon.sessions.identity import ProcessIdentity
+from pi_daemon.sessions.maintenance import SessionMaintenance
 from pi_daemon.sessions.model import SessionRecord
 from pi_daemon.sessions.operations import SessionOperations
 from pi_daemon.sessions.pi_command import PiCommand
@@ -213,6 +214,113 @@ class StoreTests(unittest.TestCase):
         # daemon that emitted it (v2.9.161's defect).
         record, _ = reserve(self.store)
         self.assertIsInstance(record.generation, str)
+
+    # -- the store window --------------------------------------------------
+
+    def test_a_stopped_record_past_the_window_goes_with_its_run_state(self):
+        old = 1_000_000.0
+        record, _ = reserve(self.store)
+        self.store.finish(record.id, "exit", 0, now=old)
+        later = old + (self.config.gc_idle_hours + 1) * 3600
+        self.assertEqual(self.store.prune_expired(now=later), 1)
+        self.assertIsNone(self.store.get("pi-a"))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.base[0], "runs", record.id + ".json")))
+
+    def test_a_stopped_record_inside_the_window_stays(self):
+        old = 1_000_000.0
+        record, _ = reserve(self.store)
+        self.store.finish(record.id, "exit", 0, now=old)
+        later = old + (self.config.gc_idle_hours - 1) * 3600
+        self.assertEqual(self.store.prune_expired(now=later), 0)
+        self.assertIsNotNone(self.store.get("pi-a"))
+
+    def test_a_zero_window_prunes_nothing(self):
+        store, _config = store_for(self.base)
+        store._config = ServiceConfig(gc_idle_hours=0.0)
+        record, _ = reserve(store)
+        store.finish(record.id, "exit", 0, now=1.0)
+        self.assertEqual(store.prune_expired(now=9e9), 0)
+
+    def test_an_unsealed_run_state_survives_the_window(self):
+        old = 1_000_000.0
+        record, _ = reserve(self.store)
+        self.store.finish(record.id, "exit", 0, now=old)
+        self.store._run_states[record.id]["open"] = True
+        later = old + (self.config.gc_idle_hours + 1) * 3600
+        self.assertEqual(self.store.prune_expired(now=later), 0)
+
+    def test_a_displaced_record_survives_until_its_spawn_lands(self):
+        old = 1_000_000.0
+        first, _ = reserve(self.store)
+        self.store.finish(first.id, "exit", 0, now=old)
+        second, created = reserve(self.store)
+        self.assertTrue(created)
+        later = old + (self.config.gc_idle_hours + 1) * 3600
+        self.assertEqual(self.store.prune_expired(now=later), 0)
+        self.assertIsNotNone(self.store.get("pi-a"))
+
+    def test_the_newest_backing_of_a_present_conversation_stays(self):
+        conversation = os.path.join(self.base[0], "wire.jsonl")
+        with open(conversation, "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        old = 1_000_000.0
+        first, _ = reserve(self.store, name="pi-a", file=conversation)
+        self.store.finish(first.id, "exit", 0, now=old)
+        second, _ = reserve(self.store, name="pi-b", file=conversation)
+        self.store.finish(second.id, "exit", 0, now=old + 60)
+        later = old + (self.config.gc_idle_hours + 2) * 3600
+        self.assertEqual(
+            self.store.prune_expired(now=later,
+                                     preserve_file=os.path.isfile), 1)
+        self.assertIsNone(self.store.get("pi-a"))
+        self.assertIsNotNone(self.store.get("pi-b"),
+                             "the newest backing still proves ownership")
+
+    def test_a_failed_registry_write_rolls_a_prune_back(self):
+        old = 1_000_000.0
+        record, _ = reserve(self.store)
+        self.store.finish(record.id, "exit", 0, now=old)
+        later = old + (self.config.gc_idle_hours + 1) * 3600
+        with mock.patch.object(self.store, "_write_document",
+                               side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.store.prune_expired(now=later)
+        self.assertIsNotNone(self.store.get("pi-a"))
+        self.assertIn(record.id, self.store._run_states)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.base[0], "runs", record.id + ".json")))
+
+    def test_an_orphaned_closed_run_file_is_reclaimed(self):
+        runs = os.path.join(self.base[0], "runs")
+        stray = os.path.join(runs, "orphan.json")
+        with open(stray, "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        old = time.time() - (self.config.gc_idle_hours + 1) * 3600
+        os.utime(stray, (old, old))
+        self.store.prune_expired()
+        self.assertFalse(os.path.exists(stray))
+
+    def test_a_selector_launch_defers_collection_until_it_names_its_file(self):
+        record, _ = reserve(self.store)
+        self.store._sessions[record.name].argv = ["pi", "--resume"]
+        self.store._sessions[record.name].file = None
+        removed = self.store.collect_unheld(
+            [os.path.join(self.base[0], "wire.jsonl")], lambda files: files)
+        self.assertEqual(removed, [],
+                         "nothing is collected for a file it may be holding")
+
+    def test_a_canonical_alias_of_a_held_file_is_protected(self):
+        held = os.path.join(self.base[0], "wire.jsonl")
+        with open(held, "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        record, _ = reserve(self.store, file=held)
+        alias = os.path.join(self.base[0], "..", os.path.basename(
+            self.base[0]), "wire.jsonl")
+        removed = self.store.collect_unheld([alias], lambda files: files)
+        self.assertEqual(removed, [],
+                         "the same file under another spelling stays")
+        self.assertIsNotNone(record)
         self.assertTrue(record.generation)
 
     def test_a_publish_needs_a_live_session(self):
@@ -368,6 +476,42 @@ class ViewerRelay:
     def carry_viewers(self, *arguments):
         self.calls.append(arguments)
         return {"moved": 1}
+
+
+class MaintenanceTests(unittest.TestCase):
+    """The periodic pass owns the cadence; the store owns the mutation."""
+
+    def setUp(self):
+        self.base = roots()
+
+    def test_a_pass_expires_a_record_past_the_window(self):
+        store, config = store_for(self.base)
+        old = 1_000_000.0
+        record, _ = reserve(store)
+        store.finish(record.id, "exit", 0, now=old)
+        maintenance = SessionMaintenance(store, config)
+        later = old + (config.gc_idle_hours + 1) * 3600
+        self.assertEqual(maintenance.sweep(now=later), 1)
+        self.assertIsNone(store.get("pi-a"))
+
+    def test_a_zero_cadence_starts_no_worker(self):
+        store, _config = store_for(self.base)
+        config = ServiceConfig(session_maintenance_interval=0.0)
+        maintenance = SessionMaintenance(store, config)
+        maintenance.start()
+        try:
+            self.assertIsNone(maintenance._thread)
+        finally:
+            maintenance.stop()
+
+    def test_the_worker_stops_within_its_bound(self):
+        store, _config = store_for(self.base)
+        config = ServiceConfig(session_maintenance_interval=0.02)
+        maintenance = SessionMaintenance(store, config)
+        maintenance.start()
+        self.assertIsNotNone(maintenance._thread)
+        maintenance.stop()
+        self.assertIsNone(maintenance._thread)
 
 
 class ListingTests(unittest.TestCase):

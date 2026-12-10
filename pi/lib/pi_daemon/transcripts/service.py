@@ -15,7 +15,7 @@ class TranscriptService:
 
     def __init__(self, config, store_root, live_files, recorded_file,
                  holders=None, revivable=None, collect=None,
-                 prune_records=None, shared_root=None):
+                 prune_records=None):
         self._config = config
         self._root = os.path.abspath(store_root) if store_root else store_root
         self._live_files = live_files
@@ -24,7 +24,6 @@ class TranscriptService:
         self._revivable = revivable
         self._collect = collect or (lambda _files, _remove: [])
         self._prune_records = prune_records or (lambda _files: 0)
-        self._shared_root = shared_root
         self._stopping = threading.Event()
         self._index = None
         self._handles = None
@@ -80,24 +79,15 @@ class TranscriptService:
                    - self._config.comms_frame_margin)
 
     def _automatic(self):
-        """Automatic deletion needs a store the daemon owns outright.
+        """Whether this service was declared the store's exclusive writer.
 
-        pi's own conversation root is also written by standalone pi, which
-        takes no part in the retention protocol, so it is never swept
-        automatically; any other root must be declared exclusive.
+        Automatic deletion is a statement about the store, not a guess: both
+        flags say the operator runs this daemon as the only writer of that
+        root, so a file the index serves and no live run holds may be aged
+        out even when it sits in pi's own conversation tree.
         """
-        if not (self._config.transcript_gc_automatic
-                and self._config.transcript_gc_exclusive
-                and self._config.session_store_root):
-            return False
-        return not self._is_shared()
-
-    def _is_shared(self):
-        """Whether this store is pi's own, resolved by the application."""
-        if not self._shared_root:
-            return False
-        return os.path.realpath(self._root or "") \
-            == os.path.realpath(self._shared_root)
+        return bool(self._root and self._config.transcript_gc_automatic
+                    and self._config.transcript_gc_exclusive)
 
     def owns(self, file):
         """The daemon never serves a path outside the conversation store."""
