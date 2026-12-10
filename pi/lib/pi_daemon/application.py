@@ -153,7 +153,7 @@ class DaemonApplication:
             # offer it writes is always surfaceable to the session it names.
             self._maintenance = SessionMaintenance(
                 self._session_store, self._config, self._gcreaper,
-                preserve_file=self._transcripts.needs_backing)
+                preserve_file=self._transcripts.owns)
             self._maintenance.start()
         except BaseException:
             self._unwind()

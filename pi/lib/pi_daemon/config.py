@@ -145,10 +145,9 @@ class ServiceConfig:
     # window disables deletion rather than expiring everything at once.
     gc_idle_hours: float = 168.0
     transcript_gc_automatic: bool = False
-    # The operator's declaration that retention for this root is this
-    # daemon's to decide: a week-old conversation is taken by the sweep
-    # even when interactive pi also writes the same tree. Undeclared, only
-    # a conversation a stopped record still backs is collectable.
+    # The operator's acceptance that the timer, not a review, deletes the
+    # aged conversations this daemon hosted. It never widens which ones:
+    # a conversation no stopped record backs stays untouched.
     transcript_gc_exclusive: bool = False
     transcript_gc_interval: float = 3600.0
     transcript_gc_batch: int = 32

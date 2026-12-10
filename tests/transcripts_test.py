@@ -411,21 +411,26 @@ class RetentionTest(unittest.TestCase):
 
     # -- the declared root -------------------------------------------------
 
-    def test_a_declared_root_needs_no_backing_record(self):
+    def test_a_declared_root_keeps_an_unbacked_conversation(self):
         self.require_removal()
         self.aged(1000)
-        os.unlink(os.path.join(self.root, "registry.json"))
-        store = SessionStore(os.path.join(self.root, "registry.json"),
-                             os.path.join(self.root, "runs"),
+        review = self.review()
+        store = SessionStore(os.path.join(self.root, "empty.json"),
+                             os.path.join(self.root, "empty-runs"),
                              self.settings).load()
-        service = self.serve(gc_idle_hours=168.0,
-                             transcript_gc_exclusive=True)
-        try:
-            self.assertEqual(
-                self.paths(service.retention().preview(self.NOW)),
-                [os.path.join("--home-wire--", "wire.jsonl")])
-        finally:
-            service.stop()
+        service = TranscriptService(
+            ServiceConfig(transcript_index_interval=0.0,
+                          transcript_gc_automatic=True,
+                          transcript_gc_exclusive=True),
+            self.root, store.live_files, lambda name: None, None,
+            store.stopped_holder, store.collect_unheld, store.prune_records)
+        service.start()
+        self.addCleanup(service.stop)
+        retention = service.retention()
+        self.assertEqual(retention.preview(self.NOW), [])
+        self.assertEqual(retention.apply(review, self.NOW)["deleted"], [])
+        self.assertEqual(retention.sweep(self.NOW)["deleted"], [])
+        self.assertTrue(os.path.isfile(self.file))
 
     def test_a_declared_root_still_keeps_a_live_conversation(self):
         self.aged(1000)
@@ -442,14 +447,18 @@ class RetentionTest(unittest.TestCase):
         finally:
             service.stop()
 
-    def test_only_an_undeclared_root_waits_for_a_backing_record(self):
-        self.assertTrue(self.service.needs_backing(self.file))
-        declared = self.serve(transcript_gc_exclusive=True)
-        try:
-            self.assertFalse(declared.needs_backing(self.file))
-        finally:
-            declared.stop()
-        self.assertTrue(self.service.needs_backing(self.file))
+    def test_a_declared_root_still_collects_a_backed_conversation(self):
+        self.require_removal()
+        self.aged(168)
+        service = self.serve(gc_idle_hours=168.0,
+                             transcript_gc_exclusive=True)
+        self.addCleanup(service.stop)
+        self.assertEqual(self.paths(service.retention().preview(self.NOW)),
+                         [os.path.join("--home-wire--", "wire.jsonl")])
+        self.assertEqual(service.retention().sweep(self.NOW)["deleted"],
+                         [os.path.join("--home-wire--", "wire.jsonl")])
+        self.assertFalse(os.path.isfile(self.file))
+
     # -- the removal -------------------------------------------------------
 
     def test_preview_keeps_everything_and_apply_takes_file_sidecar_and_record(self):
