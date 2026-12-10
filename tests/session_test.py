@@ -3,6 +3,7 @@
 hosted session end to end. Zero dependencies (stdlib only)."""
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -513,6 +514,30 @@ class MaintenanceTests(unittest.TestCase):
         self.assertIsNotNone(maintenance._thread)
         maintenance.stop()
         self.assertIsNone(maintenance._thread)
+
+    def test_a_failed_pass_is_reported_and_the_next_one_still_runs(self):
+        store, _config = store_for(self.base)
+        config = ServiceConfig(session_maintenance_interval=0.01)
+        passes = []
+
+        class FailingReaper:
+            def sweep(self, now=None):
+                passes.append(now)
+                if len(passes) == 1:
+                    raise RuntimeError("pass failed")
+
+        output = io.StringIO()
+        maintenance = SessionMaintenance(store, config, FailingReaper())
+        with mock.patch("sys.stderr", output):
+            maintenance.start()
+            try:
+                deadline = time.monotonic() + 5.0
+                while len(passes) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            finally:
+                maintenance.stop()
+        self.assertGreaterEqual(len(passes), 2)
+        self.assertIn("RuntimeError", output.getvalue())
 
 
 class ListingTests(unittest.TestCase):

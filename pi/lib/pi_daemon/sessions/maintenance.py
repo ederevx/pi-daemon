@@ -1,7 +1,9 @@
 """The periodic maintenance pass: durable state expiry and the idle offers."""
 
+import sys
 import threading
 import time
+import traceback
 
 
 class SessionMaintenance:
@@ -45,11 +47,13 @@ class SessionMaintenance:
 
     def _loop(self):
         # The first pass is already due: a daemon that just started may have
-        # inherited a store no previous run swept.
+        # inherited a store no previous run swept. A pass that fails is named
+        # on stderr and the cadence continues, so one bad artifact cannot keep
+        # every later artifact from being reclaimed.
         while not self._stopping.is_set():
             try:
                 self.sweep()
-            except OSError:
-                pass
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
             if self._stopping.wait(self._config.session_maintenance_interval):
                 return
