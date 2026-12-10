@@ -113,14 +113,15 @@ class GcReaper:
             self._forget(name)
             return False
         current = self._offers.get(name)
-        if current is not None and current.get("claimed"):
-            return False
         if current is not None and (current["run"] != candidate["run"]
                                     or current["generation"]
                                     != candidate["generation"]):
-            # A successor under the same name never saw this episode.
+            # A successor under the same name never saw this episode, and
+            # the claim it would inherit belongs to the run that ended.
             self._forget(name)
             current = None
+        if current is not None and current.get("claimed"):
+            return False
         if candidate["phase"] != "running" \
                 or candidate["desired"] != "running" \
                 or candidate["state"] != "idle" \

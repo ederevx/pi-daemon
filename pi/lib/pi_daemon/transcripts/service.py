@@ -85,10 +85,8 @@ class TranscriptService:
         Sweeping automatically is a statement about the store, not a guess:
         both flags say retention for this root is this daemon's to decide,
         so a file the index serves and no live run holds may be aged out
-        even when it sits in pi's own conversation tree. Declaring the
-        window is not the same as being its only writer: interactive pi
-        still writes conversations the daemon must not take unasked, and a
-        sweep only ever removes what has passed the window.
+        even when it sits in pi's own conversation tree: a sweep only ever
+        removes what has passed the window.
         """
         return bool(self._root and self._config.transcript_gc_automatic
                     and self._config.transcript_gc_exclusive)

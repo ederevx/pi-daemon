@@ -1717,9 +1717,9 @@ class ReapTests(unittest.TestCase):
         request = load_request(self.reaper.request_path(name))
         self.reaper.acknowledge(name, request["requestId"],
                                 record.id, record.generation)
+        # The same conversation returns under the same name and a new run
+        # before the next sweep: the claim belonged to the run that ended.
         self.store.finish(record.id, "exit", 0)
-        self.assertEqual(self.reaper.sweep(), [])
-        # The same conversation returns under the same name and a new run.
         revived, _created = reserve(self.store, name="pi-a")
         self.store.mark_started(revived.id, os.getpid(),
                                 ProcessIdentity.current(os.getpid()))
@@ -1730,6 +1730,7 @@ class ReapTests(unittest.TestCase):
                          "a successor gets its own offer")
         fresh = load_request(self.reaper.request_path("pi-a"))
         self.assertNotEqual(fresh["requestId"], request["requestId"])
+        self.assertEqual(fresh["run"], revived.id)
 
     def test_releasing_the_claim_forgets_the_reason(self):
         record = self.running()
@@ -1744,14 +1745,18 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(self.reaper.sweep(), [],
                          "the offer is not re-asked in this episode")
 
-    def test_expiry_outlives_a_store_reload(self):
-        record = self.running()
-        self.store.finish(record.id, "exit", 0)
+    def test_expiry_reads_the_seal_after_a_store_reload(self):
+        now = time.time()
+        record, _created = self.store.reserve(
+            "pi-a", "/tmp", ["sh"], 80, 24, None, None, ["sh"], owner(),
+            now=now - 400 * 3600)
+        self.store.finish(record.id, "exit", 0, now=now)
         # The run files are the authority: a fresh process starts with no
-        # in-memory run states and must still age the record out.
+        # in-memory run states, so a run that started long ago and just
+        # ended must not be aged out by its start.
         reopened, _config = store_for(self.base)
-        self.assertEqual(reopened.prune_expired(now=time.time() + 400 * 3600),
-                         1)
+        self.assertEqual(reopened.prune_expired(now=now), 0,
+                         "a run that just ended is not aged by its start")
 
 
 class ResumeTests(unittest.TestCase):
