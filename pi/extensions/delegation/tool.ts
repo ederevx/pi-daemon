@@ -30,13 +30,7 @@ export interface DelegationDetails {
 }
 
 /** The parameters the model supplies for one assessment. */
-interface DelegationParams {
-	acknowledge: true;
-	decision: "split" | "keep";
-	units: DelegationUnitRequest[];
-	exemption?: string;
-	reason: string;
-}
+type DelegationParams = DelegationRequest & { acknowledge: true };
 
 export class PreDelegationTool {
 	constructor(
@@ -53,10 +47,12 @@ export class PreDelegationTool {
 			description:
 				"Call before implementation work to state whether the task is " +
 				"split across spawned agents or kept here. List every " +
-				"independently bounded unit; two or more are split with " +
-				"comms_spawn unless an exemption applies. The first call " +
-				"returns the delegation contract; call again when the gate " +
-				"asks or the task changes.",
+				"independently bounded unit; a large task with two or more " +
+				"units that can run at the same time is split with comms_spawn " +
+				"unless an exemption applies; anything else is kept. The first " +
+				"call returns the delegation contract; call again when the gate " +
+				"asks or the task changes. Call it after the session's other " +
+				"prerequisites, whose reading otherwise counts as growth.",
 			parameters: Type.Object({
 				acknowledge: Type.Literal(true, {
 					description:
@@ -75,6 +71,10 @@ export class PreDelegationTool {
 						description: "A short name; keep it for the same work later.",
 					}),
 					work: Type.String({ minLength: 1, description: "One line." }),
+					after: Type.Array(Type.String({ minLength: 1 }), {
+						description:
+							"What this unit must wait for; empty when it can start now.",
+					}),
 					fresh: Type.Optional(Type.String({
 						minLength: 1,
 						description:
@@ -83,17 +83,15 @@ export class PreDelegationTool {
 					})),
 				}), {
 					minItems: 1,
-					description: "Every independently bounded unit of the task.",
+					description: "Every bounded unit of the task.",
 				}),
-				exemption: Type.Optional(Type.Union([
-					Type.Literal("explicit-instructions"),
-					Type.Literal("sensitive"),
-					Type.Literal("integration"),
-					Type.Literal("unavailable"),
-				], {
-					description:
-						"Why several units, or work past the size band, stay here.",
-				})),
+				exemption: Type.Optional(Type.Union(
+					DelegationContract.EXEMPTIONS.map((name) => Type.Literal(name)),
+					{
+						description:
+							"Why a large task stays here.",
+					},
+				)),
 				reason: Type.String({ minLength: 1, description: "One line." }),
 			}),
 			annotations: {
@@ -130,6 +128,7 @@ export class PreDelegationTool {
 				.map((unit) => ({
 					id: unit.id.trim(),
 					work: unit.work.trim(),
+					after: unit.after.map((id) => id.trim()),
 					...(unit.fresh ? { fresh: unit.fresh } : {}),
 				}))
 				.filter((unit) => unit.work !== ""),
@@ -162,7 +161,8 @@ export class PreDelegationTool {
 		const text = [
 			this.contract.recorded(receipt, size),
 			this.contract.routes(receipt, snapshot.receipt, registry),
-			...(snapshot.receipt ? [] : [this.contract.catalog()]),
+			...(snapshot.receipt && !snapshot.compacted
+				? [] : [this.contract.catalog()]),
 		].filter(Boolean).join("\n\n");
 		return {
 			content: [{ type: "text", text }],

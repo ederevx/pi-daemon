@@ -404,11 +404,12 @@ async function registerOwners(
 			}
 			case "delegation": {
 				// The real tool and both gates; the policy is injected so the
-				// composition case owns the band and needs no settings file.
+				// composition case owns the thresholds and needs no settings file.
 				const policy = {
 					enabled: () => true,
 					spawned: () => false,
 					bandPercent: () => 10,
+					largePercent: () => 0,
 				};
 				const ledger = new DelegationLedger();
 				const sizer = new TaskSizer(policy);
@@ -651,8 +652,8 @@ async function walkToOrdinaryWork(
 						acknowledge: true,
 						decision: "split",
 						units: [
-							{ id: "one", work: "first unit" },
-							{ id: "two", work: "second unit" },
+							{ id: "one", work: "first unit", after: [] },
+							{ id: "two", work: "second unit", after: [] },
 						],
 						reason: "two bounded units",
 					}, undefined, undefined, host.context())) as any;

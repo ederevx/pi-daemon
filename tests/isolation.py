@@ -30,6 +30,7 @@ CLEARED_VARIABLES = (
     "PI_DAEMON_RUN_ID", "PI_DAEMON_RUN_GENERATION",
     "PI_COMMS_AGENT_ID", "PI_COMMS_SPAWN_ID",
     "PI_DELEGATION_GATE", "PI_DELEGATION_BAND_PERCENT",
+    "PI_DELEGATION_LARGE_PERCENT",
 )
 
 # The tree layout the environment names, keyed by the root it serves.

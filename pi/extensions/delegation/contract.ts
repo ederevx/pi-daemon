@@ -11,14 +11,17 @@ import type { DelegationReceipt, DelegationUnit } from "./ledger.ts";
 import type { DelegatedSession, DelegationRegistry } from "./registry.ts";
 import type { TaskSize } from "./task-size.ts";
 
-/** What one assessment declares. */
+/** What one unit of an assessment declares. */
 export interface DelegationUnitRequest extends DelegationUnit {
+	/** The unit ids this one must wait for; empty when it can start now. */
+	after: string[];
 	/** Why this unit's recorded session cannot serve. */
 	fresh?: string;
 }
 
 /** What one assessment declares. */
 export interface DelegationRequest {
+	acknowledge?: true;
 	decision: "split" | "keep";
 	units: DelegationUnitRequest[];
 	exemption?: string;
@@ -27,15 +30,18 @@ export interface DelegationRequest {
 
 export class DelegationContract {
 	/** Bump when the terms change; receipts of an older version stop counting. */
-	static readonly VERSION = 1;
+	static readonly VERSION = 3;
 	/** The one tool that records an assessment. */
 	static readonly TOOL = "pre_delegation";
-	/** Why several units, or work past the band, stay in this session. */
+	/** The fewest agents a split runs at the same time. */
+	static readonly PARALLEL = 2;
+	/** Why a large task stays in this session. */
 	static readonly EXEMPTIONS = [
 		"explicit-instructions",
 		"sensitive",
 		"integration",
 		"unavailable",
+		"indivisible",
 	] as const;
 
 	/** The catalogue a branch reads on its first assessment. */
@@ -50,12 +56,15 @@ export class DelegationContract {
 			"",
 			"- A unit is a bounded piece of substantive work (analysis, ",
 			"  investigation, comparison, design, implementation, review, ",
-			"  verification) that can finish without waiting on another. ",
-			"  Break one large piece into units first.",
-			"- Split when there are two or more: start one session per unit ",
-			"  with comms_spawn, run independent ones at the same time within ",
-			"  what the host can carry, and give each its directory, its task ",
-			"  and where to report.",
+			"  verification). List in its after what it must wait for; leave it ",
+			"  empty when it can start now.",
+			"- Split only when the task is large and two or more units can run at ",
+			"  the same time. Large means the context in use has reached the ",
+			"  configured share of the model's window, or the conversation was ",
+			"  compacted. Start one session per unit with comms_spawn, all at ",
+			"  once, and give each its directory, its task and where to report.",
+			"- Keep every other task here. Spawn no agent outside an accepted ",
+			"  split unless the user asks for that agent.",
 			"- Keep planning, integration, conflict resolution and final ",
 			"  validation here. Read a worker's artifacts before using them.",
 			"- Reuse before spawning. A unit keeps its id, and its id keeps one ",
@@ -69,19 +78,22 @@ export class DelegationContract {
 			"       pre_delegation gives.",
 			"  A session launched moments ago may have no file to open yet: ",
 			"  send to it.",
-			"- A launch that failed or went unanswered is retried with the same ",
-			"  ids and the same task. One refused as request-conflict or ",
+			"- A launch that went unanswered is retried with the same ids and ",
+			"  the same task. After a failed one, call pre_delegation again and ",
+			"  use the ids it gives. One refused as request-conflict or ",
 			"  name-taken already exists: reuse it.",
 			"- Give a unit fresh, with the reason, only when its session is gone ",
-			"  or the work must be independent of it. An independent audit is ",
-			"  always fresh.",
+			"  or the work must be independent of it. An independent audit that ",
+			"  is delegated is always fresh.",
 			"- Stopping an idle session at the end of a task is fine: its ",
 			"  conversation stays, and reaching it again resumes it.",
-			"- Keep several units only under an exemption:",
+			"- Keep a large task that has parallel units, or has outgrown its ",
+			"  last assessment, only under an exemption:",
 			"    explicit-instructions - the request fully determines every step",
 			"    sensitive - the work touches secrets that must not leave this session",
 			"    integration - what remains combines units already delegated",
 			"    unavailable - sessions cannot be spawned; tell the user so",
+			"    indivisible - one unit that cannot be broken into two that run at once",
 			"",
 			"Before each new task's first implementation call, call " +
 				"pre_delegation again",
@@ -94,7 +106,7 @@ export class DelegationContract {
 			"  the first assessment in a conversation.",
 			"- They wait again once the work has grown past the configured ",
 			"  share of the model's window since the last assessment, or the ",
-			"  conversation was compacted. Keeping the work then needs an ",
+			"  conversation was compacted. Keeping a large task then needs an ",
 			"  exemption.",
 			"- comms_spawn is refused only for an agent id this conversation " +
 				"already launched. Nothing else is blocked, and a session " +
@@ -116,22 +128,43 @@ export class DelegationContract {
 			return "pre_delegation: name at least one unit of the task.";
 		}
 		const held = request.units.filter((unit) => registry.running(unit.id));
+		if (request.units.some((unit) => !Array.isArray(unit.after))) {
+			return "pre_delegation: each unit says in after what it waits for, an " +
+				"empty list when it can start now.";
+		}
+		const ready = request.units.filter((unit) => unit.after.length === 0);
+		const parallel = ready.length >= DelegationContract.PARALLEL;
 		if (request.decision === "split") {
-			return request.units.length < 2 && held.length === 0
-				? "pre_delegation: a split names two or more units, or one that " +
-					"already has a session. List them, or declare keep."
+			// Only sessions that already exist: nothing new is delegated.
+			if (request.units.every((unit) => held.includes(unit)
+				&& !unit.fresh)) return undefined;
+			if (!parallel || ready.length < request.units.length) {
+				return "pre_delegation: a split names two or more units that can " +
+					"all run at the same time, or only units that already have a " +
+					"session. Leave out a unit that waits on another until its " +
+					"input exists, or declare keep.";
+			}
+			return size.large === false
+				? "pre_delegation: this task is too small to split: " +
+					`${this.figure(size)}; a split starts at ` +
+					`${size.largePercent}% of the window. Declare keep.`
 				: undefined;
 		}
-		if (request.exemption || (held.length === 0
-			&& request.units.length < 2 && !size.large)) return undefined;
+		const covered = request.exemption === "indivisible"
+			? request.units.length === 1 && held.length === 0
+			: request.exemption !== undefined;
+		const contradicts = held.length > 0
+			|| (size.large === true && (parallel || size.outgrown));
+		if (covered || !contradicts) return undefined;
 		const why = held.length > 0
 			? `${held.map((unit) => unit.id).join(", ")} already has a session`
-			: request.units.length >= 2
-				? `you named ${request.units.length} independent units`
+			: parallel
+				? `you named ${ready.length} independent units`
 				: this.figure(size);
 		return `pre_delegation: keep contradicts the task's size: ${why}. ` +
-			"Declare split with two or more units, or repeat keep with the " +
-			`exemption that applies: ${DelegationContract.EXEMPTIONS.join(", ")}.`;
+			"Declare split if two or more units can run at the same time; " +
+			"otherwise merge dependent units into one and repeat keep with " +
+			`the exemption that applies: ${DelegationContract.EXEMPTIONS.join(", ")}.`;
 	}
 
 	/** The measurement, stated so the model can judge it. */

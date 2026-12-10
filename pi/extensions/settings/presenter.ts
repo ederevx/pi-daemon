@@ -123,6 +123,10 @@ export class DaemonSettingsPresenter {
 				"Ask again after the work grows by this share of the model's window; 0 asks once",
 				"PI_DELEGATION_BAND_PERCENT", DelegationPolicy.BAND_PERCENT,
 				DelegationPolicy.MAX_PERCENT),
+			this.boundedNumber("delegation.largePercent", "Delegation size (%)",
+				"Split a task only once the context in use reaches this share of the model's window; 0 counts every task as large",
+				"PI_DELEGATION_LARGE_PERCENT", DelegationPolicy.LARGE_PERCENT,
+				DelegationPolicy.MAX_PERCENT),
 		];
 	}
 

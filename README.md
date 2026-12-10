@@ -167,7 +167,7 @@ pi/
   extensions/tickets/    # multi-ticket stream cursor, feed, wait loop, view
   extensions/pre-daemon.ts # pre_daemon onboarding: catalog + first-call gate
   extensions/pre-delegation.ts # pre_delegation: delegation contract + gate
-  extensions/delegation/ # assessment tool, receipt ledger, size band, gate
+  extensions/delegation/ # assessment tool, receipt ledger, size band, gate, session registry, reuse gate
   extensions/provision.ts # session-start provisioning reconciliation
   extensions/transcript.ts # transcript_read: index-backed conversation reads
   extensions/transcript/ # transcript_read implementation
@@ -217,15 +217,17 @@ with the built-in default as the fallback.
 | `transcriptIndexMaxMb` | `4` | Reject and rebuild an index larger than this. |
 | `transcriptIndexMaxLineMb` | `16` | Longest conversation line the index will cover. |
 | `offload.enabled` | `true` | Enable bash offloading; every command is still handed to the daemon immediately when on. |
-| `delegation.enabled` | `true` | Require a delegation assessment before `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`, and again once the work grows past `delegation.bandPercent` of the model's window or the conversation is compacted. A session started by `comms_spawn` is exempt. |
+| `delegation.enabled` | `true` | Require a delegation assessment before `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`, and again once the work grows past `delegation.bandPercent` of the model's window or the conversation is compacted. A session started by `comms_spawn` is exempt until it is reopened. |
 | `delegation.bandPercent` | `10` | The share of the model's context window one assessment covers before the gate asks again; `0` asks once per conversation. |
+| `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; an unavailable reading refuses nothing. |
 
 Environment overrides: the canonical `PI_DAEMON_<FIELD>` name of any
 field above, and the alias each row documents beside it
 (`PI_PTYD_RELOAD_SIGNAL_GRACE`, `PI_PTYD_TRANSCRIPT_INDEX`,
 `PI_PTYD_TRANSCRIPT_INDEX_INTERVAL`, `PI_PTYD_TRANSCRIPT_INDEX_MAX_MB`,
 `PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB`), plus `PI_OFFLOAD`,
-`PI_DELEGATION_GATE` and `PI_DELEGATION_BAND_PERCENT`. A row's alias
+`PI_DELEGATION_GATE`, `PI_DELEGATION_BAND_PERCENT` and
+`PI_DELEGATION_LARGE_PERCENT`. A row's alias
 wins over its agent-settings value, never over the canonical variable.
 
 The remote-work guard keeps `ssh` for file transfer only: a remote
@@ -296,11 +298,13 @@ sessions are never purged. Deleting a conversation is the GC's job.
 - **`pre_daemon`** - call once before `bash` when offloading is on; it
   returns the daemon catalogue and gates the offload tool.
 - **`pre_delegation`** - states whether a task is split across spawned
-  agents or kept in the session; `edit`, `write`, `bash`, `powershell`
-  and `daemon_tasks submit` wait for it, and wait again once the work
+  agents or kept in the session; a split needs a large task and two or
+  more units that can run at the same time, and `edit`, `write`, `bash`,
+  `powershell` and `daemon_tasks submit` wait for the assessment, and wait
+  again once the work
   grows by `delegation.bandPercent` of the model's window or the
   conversation is compacted. A session started by `comms_spawn` is
-  exempt; `piDaemon.delegation.enabled=false` or
+  exempt until it is reopened; `piDaemon.delegation.enabled=false` or
   `PI_DELEGATION_GATE=off` disables it. It also tracks the sessions a
   conversation launches: each unit keeps one agent id, and launching
   that id again is refused in favour of reopening its session.

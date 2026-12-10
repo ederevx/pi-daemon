@@ -54,7 +54,7 @@ export class DelegationGate {
 		if (!DeclaredTool.offered(pi, DelegationContract.TOOL)) return undefined;
 		const snapshot = this.ledger.snapshot(ctx);
 		const size = this.sizer.measure(ctx, snapshot);
-		if (snapshot.receipt && !size.large) return undefined;
+		if (snapshot.receipt && !size.outgrown) return undefined;
 		return {
 			block: true,
 			reason: this.contract.gateDenial(

@@ -122,6 +122,7 @@ class Session {
 
 interface Options {
   band?: number;
+  large?: number;
   enabled?: boolean;
 }
 
@@ -133,6 +134,7 @@ function owner(options: Options = {}) {
       delegation: {
         enabled: options.enabled ?? true,
         bandPercent: options.band ?? 10,
+        largePercent: options.large ?? 0,
       },
     }),
   };
@@ -173,7 +175,10 @@ async function assessed(
 const SPLIT = {
   acknowledge: true,
   decision: "split",
-  units: [{ id: "one", work: "first unit" }, { id: "two", work: "second unit" }],
+  units: [
+    { id: "one", work: "first unit", after: [] },
+    { id: "two", work: "second unit", after: [] },
+  ],
   reason: "two bounded units",
 };
 
@@ -226,7 +231,8 @@ test("a receipt on the branch opens the gate; a stale one does not", async () =>
   assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx()), undefined, "assessed");
 
   const errored = new Session();
-  errored.result(DelegationContract.TOOL, { receipt: { ...SPLIT, version: 1 } }, true);
+  errored.result(DelegationContract.TOOL,
+    { receipt: { ...SPLIT, version: DelegationContract.VERSION } }, true);
   assertEq(pi.gate({ toolName: "edit", input: {} }, errored.ctx())?.block, true,
     "an errored result records nothing");
 
@@ -236,7 +242,7 @@ test("a receipt on the branch opens the gate; a stale one does not", async () =>
     "an older version stops counting");
 
   const other = new Session();
-  other.receipt({ ...SPLIT, version: 1 });
+  other.receipt({ ...SPLIT, version: DelegationContract.VERSION });
   other.branch.length = 0; // Another branch: the receipt is not on this one.
   assertEq(pi.gate({ toolName: "edit", input: {} }, other.ctx())?.block, true,
     "a receipt off the branch does not count");
@@ -317,6 +323,7 @@ test("an unknown measurement never blocks an assessed session, and band 0 never 
 test("an assessment contradicting itself or the measurement is refused", async () => {
   const { pi } = owner();
   const session = new Session();
+  session.size(1000);
 
   const one = await assess(pi, session.ctx(), { ...SPLIT, units: [SPLIT.units[0]] });
   assertEq(one.isError, true, "a split of one unit is refused");
@@ -324,7 +331,10 @@ test("an assessment contradicting itself or the measurement is refused", async (
 
   const repeated = await assess(pi, session.ctx(), {
     ...SPLIT,
-    units: [{ id: "one", work: "a" }, { id: "one", work: "b" }],
+    units: [
+      { id: "one", work: "a", after: [] },
+      { id: "one", work: "b", after: [] },
+    ],
   });
   assertEq(repeated.isError, true, "ids must be distinct");
   assertMatches(repeated.content[0].text, /each unit needs its own id/);
@@ -370,9 +380,9 @@ test("a nested call is refused, and the contract is returned once per branch", a
   assertMatches(threw, /must be called directly/);
 
   const first = await assessed(pi, session, SPLIT);
-  assertMatches(first.content[0].text, /delegation contract v1/);
+  assertMatches(first.content[0].text, /delegation contract v\d+/);
   const second = await assessed(pi, session, SPLIT);
-  assert(!/delegation contract v1/.test(second.content[0].text),
+  assert(!/delegation contract v\d+/.test(second.content[0].text),
     "the contract is returned on the first assessment only");
 });
 
@@ -495,7 +505,10 @@ test("fresh assigns a new id for a session that is gone", async () => {
   });
   const answer = await assessed(pi, session, {
     ...SPLIT,
-    units: [{ id: "one", work: "first unit", fresh: "the session is gone" }, SPLIT.units[1]],
+    units: [
+      { id: "one", work: "first unit", after: [], fresh: "the session is gone" },
+      SPLIT.units[1],
+    ],
   });
   const fresh = agentIds(answer)[0];
   assert(fresh !== ids[0], "a fresh unit gets a new id");
@@ -580,6 +593,59 @@ test("a remote launch names its node, and the unstarted and unlabelled are repor
   assertMatches(text, /- also yours: ad-hoc/, "an unlabelled session is offered");
 });
 
+test("a compaction after a receipt carries the catalogue again", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  session.size(1000);
+  const first = await assessed(pi, session, SPLIT);
+  assertMatches(first.content[0].text, /delegation contract v/, "the first call explains");
+  const again = await assessed(pi, session, SPLIT);
+  assert(!/delegation contract v/.test(again.content[0].text),
+    "a second call on the same terms stays short");
+  session.compaction();
+  const after = await assessed(pi, session, SPLIT);
+  assertMatches(after.content[0].text, /delegation contract v/,
+    "a compaction makes the terms worth reading again");
+});
+
+test("indivisible covers one unit past the band, and never two or a session", async () => {
+  const { pi } = owner({ band: 10 });
+  const session = new Session();
+  session.size(1000);
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.size(11000); // Grown the whole band since the receipt.
+
+  const one = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    decision: "keep",
+    units: [SPLIT.units[0]],
+    exemption: "indivisible",
+  });
+  assertEq(one.isError, undefined, "one unit that cannot be split may be kept");
+
+  const two = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    decision: "keep",
+    exemption: "indivisible",
+  });
+  assertEq(two.isError, true, "two independent units are split, not kept");
+  assertMatches(two.content[0].text, /you named 2 independent units/);
+
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  const held = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    decision: "keep",
+    units: [SPLIT.units[0]],
+    exemption: "indivisible",
+  });
+  assertEq(held.isError, true, "a unit that already has a session is reused");
+  assertMatches(held.content[0].text, /one already has a session/);
+});
+
 test("the off switch and the worker marker disable the reuse gate", async () => {
   const { pi } = owner();
   const session = new Session();
@@ -599,4 +665,153 @@ test("the off switch and the worker marker disable the reuse gate", async () => 
   pi.active = ["bash"];
   assertEq(pi.gate(call, session.ctx()), undefined,
     "an undeclared assessment tool cannot be reached, so nothing is refused");
+});
+
+test("a small task may not split, and may be kept", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(24999);
+  const split = await assess(pi, session.ctx(), SPLIT);
+  assertEq(split.isError, true, "a small task is not split");
+  assertMatches(split.content[0].text, /too small to split/);
+  assertMatches(split.content[0].text, /25% of the window/);
+  assertEq(session.branch.length, 0, "a refused assessment records nothing");
+
+  const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
+  assertEq(kept.isError, undefined, "the same units may be kept");
+});
+
+test("a first assessment at the threshold may split", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(25000);
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  assertEq(ids.length, 2, "two agents start");
+});
+
+test("an unavailable reading refuses neither decision", async () => {
+  const { pi } = owner({ large: 25 });
+  for (const unreadable of [
+    (session: Session) => { session.usage = undefined; },
+    (session: Session) => { session.usage = { tokens: null, contextWindow: 100000, percent: null }; },
+    (session: Session) => { session.throwing = true; },
+  ]) {
+    const session = new Session();
+    unreadable(session);
+    const split = await assess(pi, session.ctx(), SPLIT);
+    assertEq(split.isError, undefined, "an unknown size never refuses a split");
+    const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
+    assertEq(kept.isError, undefined, "and never refuses keep");
+  }
+});
+
+test("a split of dependent units is refused", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(50000);
+  const dependent = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    units: [SPLIT.units[0], { id: "two", work: "second unit", after: ["one"] }],
+  });
+  assertEq(dependent.isError, true, "a unit that waits is not parallel work");
+  assertMatches(dependent.content[0].text, /run at the same time/);
+
+  const mixed = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    units: [
+      SPLIT.units[0],
+      SPLIT.units[1],
+      { id: "three", work: "third unit", after: ["one"] },
+    ],
+  });
+  assertEq(mixed.isError, true, "one waiting unit spoils the whole split");
+
+  const ready = await assess(pi, session.ctx(), SPLIT);
+  assertEq(ready.isError, undefined, "the units that can start now are a split");
+});
+
+test("a large task with parallel units is not kept", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(50000);
+  const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
+  assertEq(kept.isError, true, "a large parallel task is split");
+  assertMatches(kept.content[0].text, /you named 2 independent units/);
+  const exempt = await assess(pi, session.ctx(), {
+    ...SPLIT, decision: "keep", exemption: "integration",
+  });
+  assertEq(exempt.isError, undefined, "unless an exemption applies");
+});
+
+test("growth short of large re-arms the gate but keeps freely", async () => {
+  const { pi } = owner({ band: 10, large: 25 });
+  const session = new Session();
+  session.size(1000);
+  await assessed(pi, session, { ...SPLIT, decision: "keep", units: [SPLIT.units[0]] });
+  session.size(15000);
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx())?.block, true,
+    "past the band the gate asks again");
+  const kept = await assess(pi, session.ctx(), {
+    ...SPLIT, decision: "keep", units: [SPLIT.units[0]],
+  });
+  assertEq(kept.isError, undefined, "a task short of large is kept without an exemption");
+  const split = await assess(pi, session.ctx(), SPLIT);
+  assertEq(split.isError, true, "and is still too small to split");
+});
+
+test("a large outgrown task with one unit needs an exemption", async () => {
+  const { pi } = owner({ band: 10, large: 25 });
+  const session = new Session();
+  session.size(1000);
+  await assessed(pi, session, { ...SPLIT, decision: "keep", units: [SPLIT.units[0]] });
+  session.size(50000);
+  const kept = await assess(pi, session.ctx(), {
+    ...SPLIT, decision: "keep", units: [SPLIT.units[0]],
+  });
+  assertEq(kept.isError, true, "a large task that outgrew its assessment is not kept");
+  const exempt = await assess(pi, session.ctx(), {
+    ...SPLIT, decision: "keep", units: [SPLIT.units[0]], exemption: "indivisible",
+  });
+  assertEq(exempt.isError, undefined, "one unit that cannot be split is exempt");
+});
+
+test("a compacted task counts as large", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(50000);
+  await assessed(pi, session, SPLIT);
+  session.compaction();
+  session.size(5000);
+  const split = await assess(pi, session.ctx(), SPLIT);
+  assertEq(split.isError, undefined, "a compacted task is large whatever the reading");
+  const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
+  assertEq(kept.isError, true, "so its parallel units are split");
+});
+
+test("the size threshold resolves the environment, then the setting, then the default", async () => {
+  const { policy } = owner({ large: 30 });
+  assertEq(policy.largePercent(), 30, "the setting");
+  await withEnv({ PI_DELEGATION_LARGE_PERCENT: "40" }, () => {
+    assertEq(policy.largePercent(), 40, "the environment wins");
+  });
+  for (const value of ["", "abc", "-1", "101", "true"]) {
+    const { policy: checked } = owner({ large: 30 });
+    await withEnv({ PI_DELEGATION_LARGE_PERCENT: value }, () => {
+      assertEq(checked.largePercent(), 30, `${JSON.stringify(value)} falls through`);
+    });
+  }
+  const bare = new DelegationPolicy({ section: () => ({}) });
+  await withEnv({ PI_DELEGATION_LARGE_PERCENT: "" }, () => {
+    assertEq(bare.largePercent(), DelegationPolicy.LARGE_PERCENT, "the default");
+  });
+});
+
+test("a size threshold of 0 counts every measured task as large", async () => {
+  const { pi } = owner({ large: 0 });
+  const session = new Session();
+  session.size(1);
+  const split = await assess(pi, session.ctx(), SPLIT);
+  assertEq(split.isError, undefined, "even one token is large enough");
+  const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
+  assertEq(kept.isError, true, "so two parallel units are split");
 });

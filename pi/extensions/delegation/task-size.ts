@@ -3,9 +3,10 @@
  *
  * One responsibility: read the session's context usage, compare it with the
  * reading the last assessment recorded, and say whether the work has grown
- * past the band. A figure that cannot be read (no model, no window, or the
- * gap between a compaction and the next response) is unknown, never zero:
- * an assessed session is not blocked on a measurement nobody has.
+ * past the band, and whether it is large enough to split at all. A figure
+ * that cannot be read (no model, no window, or the gap between a compaction
+ * and the next response) is unknown, never zero: an assessed session is not
+ * blocked on a measurement nobody has.
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -26,12 +27,16 @@ export interface TaskSize {
 	grownPercent?: number;
 	compacted: boolean;
 	/** Past the band: the last assessment no longer covers the work. */
-	large: boolean;
+	outgrown: boolean;
+	/** At or past the split threshold; unknown when nothing can be read. */
+	large?: boolean;
+	/** The threshold `large` was judged against, for the refusal's words. */
+	largePercent: number;
 }
 
 export class TaskSizer {
 	constructor(
-		private readonly policy: Pick<DelegationPolicy, "bandPercent">,
+		private readonly policy: Pick<DelegationPolicy, "bandPercent" | "largePercent">,
 	) {}
 
 	measure(
@@ -44,10 +49,22 @@ export class TaskSizer {
 			? Math.max(0, (reading.tokens - from.tokens) / reading.window * 100)
 			: undefined;
 		const band = this.policy.bandPercent();
-		const large = band > 0 && snapshot.receipt !== undefined
+		const outgrown = band > 0 && snapshot.receipt !== undefined
 			&& (snapshot.compacted
 				|| (grownPercent !== undefined && grownPercent >= band));
-		return { reading, grownPercent, compacted: snapshot.compacted, large };
+		const largePercent = this.policy.largePercent();
+		const large = snapshot.compacted ? true
+			: reading
+				? reading.tokens / reading.window * 100 >= largePercent
+				: undefined;
+		return {
+			reading,
+			grownPercent,
+			compacted: snapshot.compacted,
+			outgrown,
+			large,
+			largePercent,
+		};
 	}
 
 	/** Any failure reads as unknown: a missing figure never blocks. */

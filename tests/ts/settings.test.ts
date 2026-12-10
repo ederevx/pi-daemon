@@ -43,6 +43,7 @@ const ROW_IDS = [
 	"offload.enabled",
 	"delegation.enabled",
 	"delegation.bandPercent",
+	"delegation.largePercent",
 	"restoreDefaults",
 ];
 
@@ -62,6 +63,7 @@ const ALL_ENV = {
 	PI_PTYD_TRANSCRIPT_INDEX_INTERVAL: undefined,
 	PI_DELEGATION_GATE: undefined,
 	PI_DELEGATION_BAND_PERCENT: undefined,
+	PI_DELEGATION_LARGE_PERCENT: undefined,
 	PI_COMMS_SPAWN_ID: undefined,
 	PI_PTYD_TRANSCRIPT_INDEX_MAX_MB: undefined,
 	PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB: undefined,
