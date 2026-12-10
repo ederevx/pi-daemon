@@ -165,6 +165,37 @@ class ConfigTests(unittest.TestCase):
             "PI_DAEMON_GC_IDLE_HOURS": "-1"})
         self.assertEqual(refused.gc_idle_hours, 12.0)
 
+    def test_the_two_windows_resolve_independently(self):
+        """One hour reaps a session; one week expires its record and store."""
+        base = tempfile.mkdtemp(dir=SCRATCH)
+        agent = os.path.join(base, "agent")
+        os.makedirs(agent)
+        defaults = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
+        self.assertEqual(defaults.session_reap_idle_hours, 1.0)
+        self.assertEqual(defaults.gc_idle_hours, 7 * 24.0)
+        self.assertGreater(defaults.session_maintenance_interval, 0)
+        with open(os.path.join(agent, "settings.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"piDaemon": {"sessionReapIdleHours": 2,
+                                    "gcIdleHours": 24}}, handle)
+        loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
+        self.assertEqual(loaded.session_reap_idle_hours, 2.0)
+        self.assertEqual(loaded.gc_idle_hours, 24.0)
+        # A longer store window is refused, and the next source applies.
+        past = ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_GC_IDLE_HOURS": "336"})
+        self.assertEqual(past.gc_idle_hours, 24.0)
+        self.assertEqual(ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_SESSION_REAP_IDLE_HOURS": "0"}
+        ).session_reap_idle_hours, 0.0)
+        self.assertEqual(ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_SESSION_MAINTENANCE_INTERVAL": "0"}
+        ).session_maintenance_interval,
+            ServiceConfig().session_maintenance_interval)
+
     def test_an_unwritten_size_row_keeps_its_byte_default(self) -> None:
         """The default is already bytes; a missing row must not scale it."""
         base = tempfile.mkdtemp(dir=SCRATCH)

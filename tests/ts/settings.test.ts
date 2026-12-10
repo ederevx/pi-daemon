@@ -33,6 +33,7 @@ import type { DaemonSettingsView } from "../../pi/extensions/settings/view.ts";
 import { default as factory } from "../../pi/extensions/daemon.ts";
 
 const ROW_IDS = [
+	"sessionReapIdleHours",
 	"gcIdleHours",
 	"reloadSignalGraceSeconds",
 	"transcriptIndex",
@@ -46,6 +47,7 @@ const ROW_IDS = [
 /** The daemon-owned and extension-owned env vars, cleared for hermetic
  *  default-value assertions. */
 const ALL_ENV = {
+	PI_DAEMON_SESSION_REAP_IDLE_HOURS: undefined,
 	PI_DAEMON_GC_IDLE_HOURS: undefined,
 	PI_DAEMON_IDLE_TIMEOUT_HOURS: undefined,
 	PI_PTYD_MIN_REVIVE_LIFE: undefined,
@@ -95,9 +97,11 @@ test("settings: rows cover every piDaemon setting in order", async () => {
 		assertEq((offload.values ?? []).join(","), "off,on",
 			"flag cycles off/on");
 		assertEq(offload.value, "on", "offload default is on");
-		const reap = rows.find((row) => row.id === "gcIdleHours")!;
-		assert(reap.submenu !== undefined, "number row opens an editor");
-		assertEq(reap.value, "168", "gc idle default");
+		const reap = rows.find((row) => row.id === "sessionReapIdleHours")!;
+		assertEq(reap.value, "1", "session reap default is one hour");
+		const store = rows.find((row) => row.id === "gcIdleHours")!;
+		assert(store.submenu !== undefined, "number row opens an editor");
+		assertEq(store.value, "168", "store retention default is one week");
 		const restore = rows.find((row) => row.id === "restoreDefaults");
 		assert(restore !== undefined, "restore action row appended");
 		assertEq(restore.label, "Restore default configuration", "restore label");
@@ -116,7 +120,7 @@ test("settings: env vars pin rows and win the effective value", async () => {
 	}, () => {
 		const rows = new DaemonSettingsPresenter().rows();
 		const reap = rows.find((row) => row.id === "gcIdleHours")!;
-		assertEq(reap.label, "GC idle (h) (env-pinned)");
+		assertEq(reap.label, "Store retention (h) (env-pinned)");
 		assertEq(reap.value, "99");
 		const offload = rows.find((row) => row.id === "offload.enabled")!;
 		assertEq(offload.label, "Offload enabled (env-pinned)");
@@ -140,7 +144,8 @@ test("settings: non-TUI present lists the rows on stderr", async () => {
 	}
 	const text = lines.join("\n");
 	assertMatches(text, /pi-daemon-settings:/);
-	assertMatches(text, /GC idle \(h\): .*current: 168/);
+	assertMatches(text, /Session reap idle \(h\): .*current: 1/);
+	assertMatches(text, /Store retention \(h\): .*current: 168/);
 	assertMatches(text, /Offload enabled: .*current: on/);
 });
 
@@ -162,7 +167,8 @@ test("settings: TUI present renders the rows through ui.custom", async () => {
 		await new DaemonSettingsPresenter().present(ui as never, "tui", () => {});
 		assertEq(customCalls, 1, "ui.custom used once");
 		const text = rendered.join("\n");
-		assertMatches(text, /GC idle/);
+		assertMatches(text, /Session reap idle/);
+		assertMatches(text, /Store retention/);
 		assertMatches(text, /Offload enabled/);
 		assertMatches(text, /\bon\b/);
 	});
@@ -298,7 +304,26 @@ test("settings: invalid input is rejected without persisting", async () => {
 		assert("error" in outcome, "negative number rejected");
 		const bad = presenter.apply("gcIdleHours", "nan");
 		assert("error" in bad, "non-finite number rejected");
+		const past = presenter.apply("gcIdleHours", "200");
+		assert("error" in past, "a window past one week is refused");
 		assert(!existsSync(join(dir, "settings.json")), "nothing persisted");
+	});
+});
+
+test("settings: a value past the ceiling never wins the effective one", async () => {
+	const dir = join(scratchDir(), "ceiling-agent");
+	await withEnv({
+		...ALL_ENV,
+		PI_CODING_AGENT_DIR: dir,
+		PI_DAEMON_GC_IDLE_HOURS: "9999",
+	}, () => {
+		const presenter = new DaemonSettingsPresenter();
+		const store = presenter.rows().find((row) => row.id === "gcIdleHours")!;
+		assertEq(store.value, "168", "the invalid pin falls through");
+		assert(!store.label.includes("env-pinned"),
+			"an invalid pin is not reported as pinned");
+		const accepted = presenter.apply("sessionReapIdleHours", "0");
+		assert("label" in accepted, "zero disables without a bound error");
 	});
 });
 

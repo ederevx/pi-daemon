@@ -7,6 +7,10 @@ from dataclasses import dataclass
 
 ENV_PREFIX = "PI_DAEMON_"
 
+# The store's own ceiling: no artifact this daemon owns may outlive a week,
+# whatever a settings source asks for.
+STORE_RETENTION_MAX_HOURS = 7 * 24
+
 # Comms fields whose zero would stop mail rather than disable a feature;
 # every other value keeps its own semantics, including zero.
 RANGES = {
@@ -46,6 +50,7 @@ RANGES = {
     "comms_feed_text_chars": 0,
     "comms_session_page": 0,
     "transcript_gc_interval": 0.0,
+    "session_maintenance_interval": 0.0,
     "transcript_gc_batch": 0,
     "transcript_index_interval": 0.0,
     "transcript_index_max_bytes": 0,
@@ -56,6 +61,13 @@ RANGES = {
 # zero is the documented "disabled" spelling, never a bound to refuse.
 FLOORS = {
     "gc_idle_hours": 0.0,
+    "session_reap_idle_hours": 0.0,
+}
+
+# Fields with a hard upper bound: a longer window is a mistake, not a
+# preference, because it would keep an artifact past the store's ceiling.
+CEILINGS = {
+    "gc_idle_hours": STORE_RETENTION_MAX_HOURS,
 }
 
 MEGABYTE = 1048576
@@ -64,6 +76,8 @@ MEGABYTE = 1048576
 # alias the daemon documents for it. Each resolves through the agent's own
 # `piDaemon` namespace, so a value written there is honoured.
 AGENT_ALIASES = (
+    ("sessionReapIdleHours", "PI_DAEMON_SESSION_REAP_IDLE_HOURS",
+     "session_reap_idle_hours", None),
     ("gcIdleHours", "PI_DAEMON_GC_IDLE_HOURS", "gc_idle_hours", None),
     ("reloadSignalGraceSeconds", "PI_PTYD_RELOAD_SIGNAL_GRACE", "reload_grace", None),
     ("transcriptIndex", "PI_PTYD_TRANSCRIPT_INDEX", "transcript_index", None),
@@ -119,6 +133,10 @@ class ServiceConfig:
     transcript_index_interval: float = 3.0
     transcript_index_max_bytes: int = 4194304
     transcript_index_max_line: int = 16777216
+    # A detached, model-idle session is asked to reap itself after this
+    # long; a zero window disables the request, never the session.
+    session_reap_idle_hours: float = 1.0
+    session_maintenance_interval: float = 60.0
     # A conversation nobody has touched for this long is deleted; a zero
     # window disables deletion rather than expiring everything at once.
     gc_idle_hours: float = 168.0
@@ -296,6 +314,9 @@ def _ranged(name, value):
     floor = FLOORS.get(name)
     if floor is not None and value < floor:
         raise ValueError(f"{name}: must not be below {floor}")
+    ceiling = CEILINGS.get(name)
+    if ceiling is not None and value > ceiling:
+        raise ValueError(f"{name}: must not exceed {ceiling}")
     return value
 
 

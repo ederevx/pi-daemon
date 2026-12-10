@@ -34,6 +34,8 @@ export interface SettingSpec {
 	defaultValue: unknown;
 	env: string;
 	legacyEnv?: string;
+	/** A numeric row's hard upper bound: a longer window is a mistake. */
+	max?: number;
 	/** "off-word": any non-empty env value wins and only "off" disables
 	 *  (the offload extension's PI_OFFLOAD contract). */
 	envMode?: "off-word";
@@ -79,9 +81,12 @@ export class DaemonSettingsPresenter {
 	/** Every piDaemon setting, in dock order. */
 	specs(): SettingSpec[] {
 		return [
-			this.number("gcIdleHours", "GC idle (h)",
-				"Reap detached model-idle sessions and age-unheld conversations after this many hours; 0 disables",
-				"PI_DAEMON_GC_IDLE_HOURS", 168),
+			this.number("sessionReapIdleHours", "Session reap idle (h)",
+				"Ask detached model-idle hosted sessions to exit after this many hours; 0 disables",
+				"PI_DAEMON_SESSION_REAP_IDLE_HOURS", 1),
+			this.boundedNumber("gcIdleHours", "Store retention (h)",
+				"Age limit for stopped records and unheld conversations; 0 disables",
+				"PI_DAEMON_GC_IDLE_HOURS", 168, 168),
 			this.number("reloadSignalGraceSeconds", "Reload signal grace",
 				"Wait for an in-session reload signal before typing /reload",
 				"PI_PTYD_RELOAD_SIGNAL_GRACE", 2),
@@ -135,6 +140,9 @@ export class DaemonSettingsPresenter {
 		const parsed = DaemonSettingsPresenter.parse(spec.kind, value);
 		if (parsed === null) {
 			return { error: `${spec.label}: ${DaemonSettingsPresenter.hint(spec.kind)}` };
+		}
+		if (!DaemonSettingsPresenter.within(spec, parsed)) {
+			return { error: `${spec.label}: ${DaemonSettingsPresenter.bound(spec)}` };
 		}
 		try {
 			this.store.set(spec.key, parsed);
@@ -233,6 +241,11 @@ export class DaemonSettingsPresenter {
 					"error");
 				return;
 			}
+			if (!DaemonSettingsPresenter.within(spec, parsed)) {
+				notify(`${spec.label}: ${DaemonSettingsPresenter.bound(spec)}`,
+					"error");
+				return;
+			}
 			done(DaemonSettingsPresenter.display(spec.kind, parsed));
 		};
 		return new ExtensionInputComponent(spec.label, spec.description, submit,
@@ -245,18 +258,21 @@ export class DaemonSettingsPresenter {
 		const envRaw = this.envValue(spec);
 		if (envRaw !== undefined) {
 			if (spec.envMode === "off-word") return envRaw !== "off";
-			const parsed = DaemonSettingsPresenter.parse(spec.kind, envRaw);
+			const parsed = DaemonSettingsPresenter.valid(spec,
+				DaemonSettingsPresenter.parse(spec.kind, envRaw));
 			if (parsed !== null) return parsed;
 		}
 		const stored = DaemonSettingsPresenter.lookup(this.store.section(),
 			spec.key);
 		if (stored !== undefined && stored !== "") {
-			const parsed = DaemonSettingsPresenter.parse(spec.kind, stored);
+			const parsed = DaemonSettingsPresenter.valid(spec,
+				DaemonSettingsPresenter.parse(spec.kind, stored));
 			if (parsed !== null) return parsed;
 		}
 		const legacyRaw = this.legacyValue(spec);
 		if (legacyRaw !== undefined) {
-			const parsed = DaemonSettingsPresenter.parse(spec.kind, legacyRaw);
+			const parsed = DaemonSettingsPresenter.valid(spec,
+				DaemonSettingsPresenter.parse(spec.kind, legacyRaw));
 			if (parsed !== null) return parsed;
 		}
 		return spec.defaultValue;
@@ -267,7 +283,8 @@ export class DaemonSettingsPresenter {
 		for (const raw of [this.envValue(spec), this.legacyValue(spec)]) {
 			if (raw === undefined) continue;
 			if (spec.envMode === "off-word") return true;
-			if (DaemonSettingsPresenter.parse(spec.kind, raw) !== null) {
+			if (DaemonSettingsPresenter.valid(spec,
+				DaemonSettingsPresenter.parse(spec.kind, raw)) !== null) {
 				return true;
 			}
 		}
@@ -313,6 +330,35 @@ export class DaemonSettingsPresenter {
 			id, label, description, key, kind: "number",
 			defaultValue, env, legacyEnv,
 		};
+	}
+
+	/** A numeric row with a hard upper bound. */
+	private boundedNumber(
+		id: string,
+		label: string,
+		description: string,
+		env: string,
+		defaultValue: number,
+		max: number,
+	): SettingSpec {
+		return { ...this.number(id, label, description, env, defaultValue), max };
+	}
+
+	/** A parsed value the spec accepts, or null when it breaks a bound. */
+	private static valid(spec: SettingSpec, parsed: unknown): unknown {
+		if (parsed === null) return null;
+		return DaemonSettingsPresenter.within(spec, parsed) ? parsed : null;
+	}
+
+	/** Whether a parsed value sits inside every bound the spec declares. */
+	private static within(spec: SettingSpec, parsed: unknown): boolean {
+		if (spec.max === undefined || typeof parsed !== "number") return true;
+		return parsed <= spec.max;
+	}
+
+	/** The message for a value past the row's upper bound. */
+	private static bound(spec: SettingSpec): string {
+		return `enter a value no greater than ${spec.max}`;
 	}
 
 	/** Parse a submitted or stored value, null when invalid. Numbers
