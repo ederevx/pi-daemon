@@ -1413,9 +1413,9 @@ def cmd_gc_reap_ack(args, client):
 
 
 def cmd_daemon_purge(_args, client):
-	# Operator-only: force-stop every detached, model-idle session past
-	# the configured GC idle window. The automatic reaper only asks a
-	# session to reap itself; this is the explicit manual purge. Prints
+	# Operator-only: force-stop every detached, model-idle session,
+	# whatever its age. The automatic reaper only asks a session to reap
+	# itself after its own window; this is the explicit manual purge. Prints
 	# one tab-delimited line per purged session (the daemon extension
 	# reads them) plus a human summary.
 	resp = client.control({"cmd": "daemon-purge"})
