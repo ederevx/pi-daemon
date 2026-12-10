@@ -24,11 +24,14 @@
 import ctypes
 import ctypes.wintypes as wintypes
 import os
+import select
 import socket
 import subprocess
 import sys
 import threading
 import time
+
+from pi_platform import TERMINAL_WRITE_SECONDS
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -938,7 +941,8 @@ class WindowsConsole:
         lib.SetConsoleCP(_CONSOLE_CP_UTF8)
         lib.SetConsoleOutputCP(_CONSOLE_CP_UTF8)
 
-    def restore(self):
+    def restore(self, presentation=b""):
+        self._present(presentation)
         self._stop_pump()
         if not self._stop_output_pump():
             # A writer still parked in a console write: restoring the
@@ -1117,6 +1121,35 @@ class WindowsConsole:
                 except OSError:
                     pass
                 setattr(self, name, None)
+
+    def _present(self, data):
+        """Queue the bridge's terminal restore sequence for the writer.
+
+        The bytes ride the same pump as the child's output, so they land
+        after everything the child wrote and before the saved console
+        modes are restored.
+        """
+        view = memoryview(data or b"")
+        deadline = time.monotonic() + TERMINAL_WRITE_SECONDS
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            sock = self._output_sock
+            if sock is None:
+                return
+            try:
+                written = sock.send(view)
+                view = view[written:]
+                continue
+            except (BlockingIOError, InterruptedError):
+                pass
+            except OSError:
+                return
+            try:
+                select.select([], [sock], [], remaining)
+            except (OSError, ValueError):
+                return
 
     def _stop_output_pump(self):
         """Stop the writer and return only once it is confirmed gone.

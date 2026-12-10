@@ -302,6 +302,18 @@ class WindowsConsoleOutputPumpTest(unittest.TestCase):
             self.console._out_handle = None
         self.assertIsNone(self.console.writable_fd())
 
+    def test_the_bridge_reset_follows_the_child_output_before_restore(self):
+        writes = []
+        self._stub_writer(writes)
+        self.console._start_output_pump()
+        try:
+            self.assertEqual(self.console.write_output(b"child"), 5)
+            self.console.restore(b"RESET")
+        finally:
+            self.console._out_handle = None
+        self.assertEqual(b"".join(writes), b"childRESET",
+                         "the reset lands after the child's last frame")
+
     def test_a_pending_burst_drains_when_the_bridge_stops(self):
         writes = []
         self._stub_writer(writes)

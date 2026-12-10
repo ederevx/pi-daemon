@@ -256,6 +256,26 @@ USAGE_LINE = ("usage: pi-rc [--endpoint PATH] <command> [args]; "
 
 DETACH_KEY = b"\x1c"  # Ctrl-\: pop out of an attached session without exiting pi
 
+# What the bridge leaves behind before the shell prompt appears. A hosted
+# TUI enables the alternate screen, hides the cursor, captures the mouse and
+# wraps pastes; restoring termios does not undo any of that, so a shell that
+# inherits those modes shows the TUI's escape output as literal characters and
+# wraps typed input in it. Clear the TUI frame first, then hand back a normal
+# shell baseline: end a partial control string, end synchronized output, leave
+# the alternate screen, release every mouse/focus/paste mode, reset the
+# keyboard enhancement flags, and restore the cursor, margins, SGR and
+# autowrap.
+BRIDGE_TERMINAL_RESET = (
+	b"\x1b[H\x1b[2J"
+	b"\x1b\\\x1b[?2026l"
+	b"\x1b[?1049l"
+	b"\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l"
+	b"\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1007l"
+	b"\x1b[?1015l\x1b[?1016l\x1b[?2004l"
+	b"\x1b[>4;0m\x1b[=0u"
+	b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?25h"
+)
+
 # Commands served by main(); ls has a list alias.
 _COMMANDS = ("which", "whichall", "owned", "state", "run-state",
 			 "carry", "resume", "start",
@@ -579,12 +599,14 @@ class Bridge:
 
 	def run(self):
 		prev = {}
+		entered = False
 		try:
 			# signal handlers and the terminal are inside the guard: a run
 			# that dies halfway (handlers half-installed, raw mode taken) is
 			# still unwound to its entry state.
 			self._install_exit_handlers(prev)
 			self.terminal.enter()
+			entered = True
 			self.sock.setblocking(False)
 			self._relay()
 		finally:
@@ -592,7 +614,11 @@ class Bridge:
 				self.resizer.close()
 			finally:
 				try:
-					self.terminal.restore()
+					# The reset is this terminal's own cleanup, so it goes
+					# to the local tty, never into the session's socket. A
+					# bridge that never took the terminal owes it nothing.
+					self.terminal.restore(
+						BRIDGE_TERMINAL_RESET if entered else b"")
 				finally:
 					try:
 						self._restore_exit_handlers(prev)
@@ -934,10 +960,9 @@ class AttachFlow:
 		attempts = 0
 		while True:
 			status = Bridge(self.client, sock, self.session, rest).run()
-			# Make the drop unmistakable: wipe the frozen TUI frame and
-			# state where the session went — this is the exact gap that
-			# made a detached session look like a stuck TUI.
-			print("\x1b[H\x1b[2J\x1b[m", end="")
+			# The bridge's own exit reset already cleared the frozen frame
+			# and left the alternate screen, so the shell below starts from
+			# its normal baseline instead of the TUI's last modes.
 			attempts += 1
 			handoff = (self._query_handoff()
 					   if status == "closed" and attempts < 4 else None)

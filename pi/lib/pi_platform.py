@@ -21,6 +21,7 @@ platform.
 
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -1206,6 +1207,12 @@ class PtyChild:
     def close(self):
         """Close this child's own I/O; it never signals the process."""
 
+SELECT_BOUND = 0.25
+# A bridge's own terminal restore sequence is bounded: a flow-controlled
+# or vanished terminal must not hold the exiting client.
+TERMINAL_WRITE_SECONDS = 2.0
+
+
 class TerminalMode:
     """Raw terminal + resize seam for the pi-rc attach bridge.
 
@@ -1224,7 +1231,7 @@ class TerminalMode:
     def enter(self):
         raise NotImplementedError
 
-    def restore(self):
+    def restore(self, presentation=b""):
         pass
 
     def size(self):
@@ -1311,14 +1318,58 @@ class PosixTerminal(TerminalMode):
         attrs[6][termios.VTIME] = 0
         termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
 
-    def restore(self):
-        if self.saved is not None:
-            import termios
+    def restore(self, presentation=b""):
+        try:
+            if self.saved is not None:
+                import termios
+                try:
+                    termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+                except termios.error:
+                    pass
+                self.saved = None
+            # After the OS mode is back, the terminal still carries the
+            # modes the child enabled. The bridge's own reset goes out here,
+            # while this seam still owns the local tty.
+            self._present(presentation)
+        finally:
+            self._restore_flags()
+
+    def _present(self, data):
+        """Write the bridge's terminal restore sequence, bounded and local.
+
+        The bytes go to the terminal, never to the daemon socket: a shell
+        that inherits a TUI's DEC modes renders escape output as literal
+        characters and wraps typed input in them.
+        """
+        view = memoryview(data or b"")
+        if not view or os.environ.get("TERM") == "dumb":
+            return
+        try:
+            if not os.isatty(self.out_fd):
+                return
+        except OSError:
+            return
+        deadline = time.monotonic() + TERMINAL_WRITE_SECONDS
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
             try:
-                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
-            except termios.error:
-                pass
-            self.saved = None
+                _, writable, _ = select.select([], [self.out_fd], [],
+                                               remaining)
+            except (OSError, ValueError):
+                return
+            if not writable:
+                return
+            try:
+                written = os.write(self.out_fd, view)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                return
+            view = view[written:]
+
+    def _restore_flags(self):
         if self.saved_blocking is not None:
             try:
                 os.set_blocking(self.fd, self.saved_blocking)

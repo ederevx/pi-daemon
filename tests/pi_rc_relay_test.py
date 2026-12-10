@@ -270,12 +270,148 @@ class BridgeResizeTest(unittest.TestCase):
         self.assertEqual(self.controls[1][0]["cols"], 102)
 
 
+class TerminalPresentationTest(unittest.TestCase):
+    """The bridge hands the local terminal back on a shell baseline."""
+
+    class FakeTerminal:
+        def __init__(self, fail=False):
+            self.presentations = []
+            self.entered = False
+            self.fail = fail
+
+        def enter(self):
+            if self.fail:
+                raise OSError("no terminal")
+            self.entered = True
+
+        def restore(self, presentation=b""):
+            self.presentations.append(bytes(presentation))
+
+        def size(self):
+            return (100, 40)
+
+        def input_fd(self):
+            return None
+
+        def wake_fd(self):
+            return None
+
+        def writable_fd(self):
+            return None
+
+        def read_input(self, limit):
+            return None
+
+        def write_output(self, data):
+            return len(data)
+
+        def take_resize(self):
+            return False
+
+    def setUp(self):
+        self.relay, self.peer = socket.socketpair()
+
+    def tearDown(self):
+        for sock in (self.relay, self.peer):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _run(self, terminal):
+        bridge = pi_rc.Bridge(mock.Mock(), self.relay, "name",
+                              terminal=terminal)
+        self.addCleanup(bridge.resizer.close)
+        self.peer.close()
+        return bridge.run()
+
+    def test_the_exit_reset_reaches_the_terminal_and_never_the_socket(self):
+        terminal = TerminalPresentationTest.FakeTerminal()
+        self.assertEqual(self._run(terminal), "closed")
+        self.assertEqual(terminal.presentations,
+                         [pi_rc.BRIDGE_TERMINAL_RESET],
+                         "the exact reset, once, after the bridge ended")
+        self.assertIn(b"\x1b[?1049l", terminal.presentations[0],
+                      "the alternate screen is left")
+        self.assertIn(b"\x1b[?25h", terminal.presentations[0],
+                      "the cursor is shown")
+
+    def test_a_bridge_that_never_took_the_terminal_owes_no_reset(self):
+        terminal = TerminalPresentationTest.FakeTerminal(fail=True)
+        with self.assertRaises(OSError):
+            self._run(terminal)
+        self.assertEqual(terminal.presentations, [b""],
+                         "a failed enter restores without the reset")
+
+
+class PosixTerminalPresentationTest(unittest.TestCase):
+    """The POSIX seam writes the presentation to the local tty, bounded."""
+
+    def setUp(self):
+        if not hasattr(os, "openpty"):
+            self.skipTest("blocked: the platform has no pty")
+        self.master, self.slave = os.openpty()
+
+    def tearDown(self):
+        for fd in (self.master, self.slave):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _terminal(self):
+        import pi_platform
+        terminal = pi_platform.PosixTerminal(fd=self.slave, out_fd=self.slave)
+        terminal.enter()
+        return terminal
+
+    def test_the_reset_is_written_to_the_terminal(self):
+        terminal = self._terminal()
+        try:
+            terminal.restore(b"RESET-BYTES")
+            self.assertEqual(os.read(self.master, 64), b"RESET-BYTES")
+        finally:
+            terminal.close()
+
+    def test_no_presentation_writes_nothing(self):
+        terminal = self._terminal()
+        try:
+            terminal.restore()
+            self.assertFalse(select.select([self.master], [], [], 0.1)[0])
+        finally:
+            terminal.close()
+
+    def test_a_dumb_terminal_is_left_alone(self):
+        terminal = self._terminal()
+        try:
+            with mock.patch.dict(os.environ, {"TERM": "dumb"}):
+                terminal.restore(b"RESET-BYTES")
+            self.assertFalse(select.select([self.master], [], [], 0.1)[0])
+        finally:
+            terminal.close()
+
+    def test_a_non_tty_output_takes_no_bytes(self):
+        import pi_platform
+        read_fd, write_fd = os.pipe()
+        terminal = pi_platform.PosixTerminal(fd=self.slave, out_fd=write_fd)
+        terminal.enter()
+        try:
+            terminal.restore(b"RESET-BYTES")
+            self.assertFalse(select.select([read_fd], [], [], 0.1)[0])
+        finally:
+            terminal.close()
+            os.close(read_fd)
+            os.close(write_fd)
+
+
 def main():
     loader = unittest.TestLoader()
     suite = unittest.TestSuite([
         loader.loadTestsFromTestCase(DaemonClientControlTest),
         loader.loadTestsFromTestCase(BridgePumpSocketTest),
         loader.loadTestsFromTestCase(BridgeResizeTest),
+        loader.loadTestsFromTestCase(TerminalPresentationTest),
+        loader.loadTestsFromTestCase(PosixTerminalPresentationTest),
     ])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() else 1
