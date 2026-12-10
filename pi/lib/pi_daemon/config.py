@@ -79,6 +79,10 @@ AGENT_ALIASES = (
     ("sessionReapIdleHours", "PI_DAEMON_SESSION_REAP_IDLE_HOURS",
      "session_reap_idle_hours", None),
     ("gcIdleHours", "PI_DAEMON_GC_IDLE_HOURS", "gc_idle_hours", None),
+    ("transcriptGcAutomatic", "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC",
+     "transcript_gc_automatic", None),
+    ("transcriptGcExclusive", "PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE",
+     "transcript_gc_exclusive", None),
     ("reloadSignalGraceSeconds", "PI_PTYD_RELOAD_SIGNAL_GRACE", "reload_grace", None),
     ("transcriptIndex", "PI_PTYD_TRANSCRIPT_INDEX", "transcript_index", None),
     ("transcriptIndexIntervalSeconds", "PI_PTYD_TRANSCRIPT_INDEX_INTERVAL",
@@ -141,8 +145,10 @@ class ServiceConfig:
     # window disables deletion rather than expiring everything at once.
     gc_idle_hours: float = 168.0
     transcript_gc_automatic: bool = False
-    # Sweeping automatically is only safe on a store whose every writer is
-    # this daemon; a shared root declares nothing and is swept by hand.
+    # The operator's declaration that retention for this root is this
+    # daemon's to decide: a week-old conversation is taken by the sweep
+    # even when interactive pi also writes the same tree. Undeclared, only
+    # a conversation a stopped record still backs is collectable.
     transcript_gc_exclusive: bool = False
     transcript_gc_interval: float = 3600.0
     transcript_gc_batch: int = 32

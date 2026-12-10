@@ -49,7 +49,7 @@ class TranscriptService:
         self._retention = TranscriptRetention(
             self._index, self._catalog, self._root, self._live_files,
             self._collect, self._prune_records,
-            self._revivable or (lambda _file: None),
+            self._retention_owner(),
             self._config.gc_idle_hours,
             batch=self._config.transcript_gc_batch,
             interval=self._config.transcript_gc_interval
@@ -79,15 +79,39 @@ class TranscriptService:
                    - self._config.comms_frame_margin)
 
     def _automatic(self):
-        """Whether this service was declared the store's exclusive writer.
+        """Whether the operator declared this daemon the root's retention
+        owner.
 
-        Automatic deletion is a statement about the store, not a guess: both
-        flags say the operator runs this daemon as the only writer of that
-        root, so a file the index serves and no live run holds may be aged
-        out even when it sits in pi's own conversation tree.
+        Sweeping automatically is a statement about the store, not a guess:
+        both flags say retention for this root is this daemon's to decide,
+        so a file the index serves and no live run holds may be aged out
+        even when it sits in pi's own conversation tree. Declaring the
+        window is not the same as being its only writer: interactive pi
+        still writes conversations the daemon must not take unasked, and a
+        sweep only ever removes what has passed the window.
         """
         return bool(self._root and self._config.transcript_gc_automatic
                     and self._config.transcript_gc_exclusive)
+
+    def _retention_owner(self):
+        """What proves a conversation is the daemon's to delete.
+
+        A declared root needs no per-file proof, because no record has to
+        survive the window for its file to stay collectable: the last
+        backing of a served conversation is kept, so requiring one would
+        strand both. Any other store keeps the backing as its only proof.
+        """
+        if self._config.transcript_gc_exclusive:
+            return lambda _file: True
+        return self._revivable or (lambda _file: None)
+
+    def needs_backing(self, file):
+        """Whether a stopped record is still this file's only proof.
+
+        On a declared root nothing needs one, so the store may expire the
+        last record of a conversation whose file the sweep will take.
+        """
+        return not self._config.transcript_gc_exclusive and self.owns(file)
 
     def owns(self, file):
         """The daemon never serves a path outside the conversation store."""

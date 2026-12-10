@@ -409,6 +409,47 @@ class RetentionTest(unittest.TestCase):
         finally:
             service.stop()
 
+    # -- the declared root -------------------------------------------------
+
+    def test_a_declared_root_needs_no_backing_record(self):
+        self.require_removal()
+        self.aged(1000)
+        os.unlink(os.path.join(self.root, "registry.json"))
+        store = SessionStore(os.path.join(self.root, "registry.json"),
+                             os.path.join(self.root, "runs"),
+                             self.settings).load()
+        service = self.serve(gc_idle_hours=168.0,
+                             transcript_gc_exclusive=True)
+        try:
+            self.assertEqual(
+                self.paths(service.retention().preview(self.NOW)),
+                [os.path.join("--home-wire--", "wire.jsonl")])
+        finally:
+            service.stop()
+
+    def test_a_declared_root_still_keeps_a_live_conversation(self):
+        self.aged(1000)
+        held = {self.file}
+        service = TranscriptService(
+            ServiceConfig(transcript_index_interval=0.0,
+                          transcript_gc_exclusive=True),
+            self.root, lambda: held, lambda name: None, None,
+            self.store.stopped_holder, self.store.collect_unheld,
+            self.store.prune_records)
+        service.start()
+        try:
+            self.assertEqual(service.retention().preview(self.NOW), [])
+        finally:
+            service.stop()
+
+    def test_only_an_undeclared_root_waits_for_a_backing_record(self):
+        self.assertTrue(self.service.needs_backing(self.file))
+        declared = self.serve(transcript_gc_exclusive=True)
+        try:
+            self.assertFalse(declared.needs_backing(self.file))
+        finally:
+            declared.stop()
+        self.assertTrue(self.service.needs_backing(self.file))
     # -- the removal -------------------------------------------------------
 
     def test_preview_keeps_everything_and_apply_takes_file_sidecar_and_record(self):

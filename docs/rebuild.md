@@ -743,7 +743,7 @@ other's lock, registry or descriptor:
 | | `sessions.json` | `sessions/sessions.json` |
 | | `session-files.json` (a transcript-file index) | none: dropped |
 | | `run-state/<name>.json` | `sessions/runs/<key>.json` |
-| | `gc-reap/<name>.json` (a reap request) | none: the new side asks nothing of a session |
+| | `gc-reap/<name>.json` (a reap request) | `gc-reap/<name>.json`: the same ask-only offer, now carrying the run and the request id it answers |
 | | the `piDaemon` keys of the agent home's `settings.json` | not translated; configure new-service fields explicitly |
 | | | `<state>/settings.json`, an optional `daemon` section |
 | | | `PI_DAEMON_<FIELD>`, which overrides a field |

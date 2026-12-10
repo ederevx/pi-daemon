@@ -205,7 +205,10 @@ with the built-in default as the fallback.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours, and that no live hosted session announces or names, is deleted together with its index sidecar and any stopped record it backed. `0` disables it. |
+| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours, and that no live hosted session announces or names, is deleted together with its index sidecar and any stopped record it backed. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
+| `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
+| `transcriptGcAutomatic` | `false` | Sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`. |
+| `transcriptGcExclusive` | `false` | The operator's declaration that retention for this root is this daemon's to decide: a conversation past `gcIdleHours` is taken even when no stopped record backs it. Undeclared, only a conversation a stopped record still backs is collectable. |
 | `reloadSignalGraceSeconds` | `2.0` | Wait for an in-session reload signal before typing `/reload`. |
 | `transcriptIndex` | `true` | Keep a positional `.jsonl.idx` sidecar beside each cold conversation so a reader can resolve entry metadata without a full parse. |
 | `transcriptIndexIntervalSeconds` | `3.0` | Conversation-index poll cadence. |
@@ -246,7 +249,8 @@ After changing resources, use `/reload` in a session, or
 `pi-rc extensions-reload` for eligible idle hosted sessions: busy
 sessions are skipped, so repeat the request when they are idle.
 
-The GC reaper window (`gcIdleHours`) is configured in hours; the daemon
+The GC reaper window (`sessionReapIdleHours`, default one hour) is configured
+in hours; the daemon
 converts it to seconds internally. A non-finite or negative number is
 rejected and the next source applies, so a hand-written `Infinity` or
 `nan` cannot make a session un-reapable.
@@ -268,7 +272,10 @@ and discards `.jsonl` files untouched past `gcIdleHours` that no live
 hosted session backs, so pi-daemon remains the owner of cleanup; a
 conversation a live session holds is left to the ask-only reaper. The
 sweep is off by default (`PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC`) and takes
-bounded, oldest-first batches; `pi-rc transcript-gc` prints what the
+bounded, oldest-first batches; it only considers a conversation a
+stopped record still backs until the operator declares the root the
+daemon's own with `transcriptGcExclusive`, after which age alone decides
+and the oldest backing records expire with it. `pi-rc transcript-gc` prints what the
 window would take and `pi-rc transcript-gc --apply <file>` deletes
 exactly those, rechecking each file at its removal.
 `/daemon-purge` (and `pi-rc daemon-purge`) is the operator's manual
