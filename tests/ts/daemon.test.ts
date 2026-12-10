@@ -910,7 +910,7 @@ test("daemon: gc reap request steers the agent once per request", async () => {
       factory(pi as never);
       // session_start listeners: [reload watcher, gc reap watcher]
       await pi.sessionStarters[1]({ reason: "startup" });
-      const dir = join(state, "pi-pty-host", "gc-reap");
+      const dir = join(state, "pi-pty-host", "reap-offers");
       const sig = join(dir, "pi-gcq.json");
       writeReapRequest(sig, "req-1");
       await waitFor(() => pi.messages.length === 1, "request surfaced");
@@ -943,7 +943,7 @@ test("daemon: a reap offer for another run is ignored", async () => {
       const pi = new MockPi();
       factory(pi as never);
       await pi.sessionStarters[1]({ reason: "startup" });
-      const sig = join(state, "pi-pty-host", "gc-reap", "pi-gcforeign.json");
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcforeign.json");
       writeReapRequest(sig, "req-x", "another-run", RUN_GENERATION);
       await new Promise((resolve) => setTimeout(resolve, 200));
       assertEq(pi.messages.length, 0, "a successor must not answer it");
@@ -960,7 +960,7 @@ test("daemon: a canceled hosted switch keeps the gc reap watcher", async () => {
       factory(pi as never);
       // session_start listeners: [reload watcher, gc reap watcher]
       await pi.sessionStarters[1]({ reason: "startup" });
-      const dir = join(state, "pi-pty-host", "gc-reap");
+      const dir = join(state, "pi-pty-host", "reap-offers");
       const sig = join(dir, "pi-gcsw.json");
       writeReapRequest(sig, "sw-1");
       await waitFor(() => pi.messages.length === 1, "request surfaced");
@@ -989,7 +989,7 @@ test("daemon: daemon_gc_reap acknowledges and shuts the session down", async () 
       const pi = new MockPi();
       factory(pi as never);
       await pi.sessionStarters[1]({ reason: "startup" });
-      const sig = join(state, "pi-pty-host", "gc-reap", "pi-gctool.json");
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gctool.json");
       writeReapRequest(sig, "tool-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
       const tool = pi.tools.get("daemon_gc_reap");
@@ -1019,7 +1019,7 @@ test("daemon: a refused reap offer keeps the session running", async () => {
       };
       factory(pi as never);
       await pi.sessionStarters[1]({ reason: "startup" });
-      const sig = join(state, "pi-pty-host", "gc-reap",
+      const sig = join(state, "pi-pty-host", "reap-offers",
         "pi-gcrefused.json");
       writeReapRequest(sig, "refused-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");

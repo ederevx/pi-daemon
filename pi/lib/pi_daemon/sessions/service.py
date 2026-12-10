@@ -345,7 +345,8 @@ class SessionService:
         if release:
             return {"name": record.name,
                     "released": self._reaper.release(record.name,
-                                                     request_id)}
+                                                     request_id, run,
+                                                     generation)}
         return {"name": record.name,
                 **self._reaper.acknowledge(record.name, request_id, run,
                                            generation)}

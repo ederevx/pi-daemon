@@ -174,7 +174,7 @@ export function gcReapRequestPath(
 	platform: string = process.platform,
 ): string {
 	if (!session) return "";
-	return join(daemonStateDir(platform), "gc-reap", `${session}.json`);
+	return join(daemonStateDir(platform), "reap-offers", `${session}.json`);
 }
 
 /** Resolve a Python interpreter without a platform branch. */
@@ -643,7 +643,7 @@ interface GcReapRequest {
  *  agent to reap itself.
  *
  *  When a hosted session has been detached and model-idle past its reap
- *  window, the daemon writes <state>/gc-reap/<session>.json naming the run,
+ *  window, the daemon writes <state>/reap-offers/<session>.json naming the run,
  *  its generation and the offer. This class watches the directory: on a
  *  request for its own run it steers one message telling the agent to call
  *  the daemon_gc_reap tool. Each offer fires once (per requestId): a watcher

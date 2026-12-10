@@ -227,9 +227,9 @@ class SessionOperations:
         identity = []
         for field in ("run", "generation"):
             value = request.get(field)
-            if value is not None and not isinstance(value, str):
-                raise ValueError("%s must be text" % field)
-            identity.append(value)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("%s is required" % field)
+            identity.append(value.strip())
         release = request.get("release", False)
         if not isinstance(release, bool):
             raise ValueError("release must be a boolean")

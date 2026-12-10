@@ -1686,7 +1686,7 @@ class ReapTests(unittest.TestCase):
         self.advance(self.WINDOW + 0.1)
         self.reaper.sweep()
         self.assertEqual(os.path.dirname(self.reaper.request_path("pi-a")),
-                         os.path.join(self.base[0], "gc-reap"))
+                         os.path.join(self.base[0], "reap-offers"))
 
     def test_an_attach_after_the_claim_is_refused(self):
         record = self.running()
@@ -1701,6 +1701,47 @@ class ReapTests(unittest.TestCase):
             self.assertFalse(accepted, "a claimed run admits no viewer")
         finally:
             peer.close()
+
+    def test_an_ignored_offer_survives_the_turn_that_answered_it(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"])
+        first = load_request(self.reaper.request_path("pi-a"))
+        # The offer starts one turn. It ends idle again with no input and no
+        # attach, so the offer still stands rather than being repeated.
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        self.advance(1)
+        self.assertEqual(self.reaper.sweep(), [])
+        # A second turn is work the episode did not account for: the run
+        # earned a fresh offer.
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        self.advance(1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"])
+        self.assertNotEqual(
+            load_request(self.reaper.request_path("pi-a"))["requestId"],
+            first["requestId"])
+
+    def test_a_new_episode_earns_a_new_offer(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"])
+        first = load_request(self.reaper.request_path("pi-a"))
+        session = self.relay._sessions[record.id]
+        viewer, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(viewer.close)
+        session.viewers["v"] = viewer
+        session.touch()
+        session.viewers.clear()
+        session.touch()
+        session.activity_at = self.now
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"])
+        self.assertNotEqual(
+            load_request(self.reaper.request_path("pi-a"))["requestId"],
+            first["requestId"])
 
     def test_a_consented_reap_seals_as_settled(self):
         state = {"state": "idle", "seq": 1, "announced": True}

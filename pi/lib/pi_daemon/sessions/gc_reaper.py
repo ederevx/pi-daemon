@@ -7,7 +7,10 @@ import uuid
 
 from ..atomic_state_file import AtomicStateFile
 
-REQUEST_DIR = "gc-reap"
+# The offer lives where only this protocol reads: an extension from before
+# the offer existed watches the older directory, and its tool ends a session
+# on any answer at all.
+REQUEST_DIR = "reap-offers"
 
 
 class GcReaper:
@@ -17,8 +20,9 @@ class GcReaper:
     daemon never signals it. Accepting the offer claims the run's relay
     admission (no viewer may attach, no input may land), records the
     voluntary ending, and leaves the session's own clean shutdown to end
-    it. A repeated sweep over the same idle episode writes nothing; any new
-    attach, input, or model turn renews the episode and earns a new offer.
+    it. One offer stands per idle episode: it is written again only after a
+    new attachment, a detach or real input starts another, so a declined
+    offer is not repeated and the turn that answers it is not an episode.
     """
 
     def __init__(self, state_root, store, relay, config, clock=time.time):
@@ -81,10 +85,13 @@ class GcReaper:
         self._remove(name)
         return {"acknowledged": True, "requestId": request_id}
 
-    def release(self, name, request_id):
+    def release(self, name, request_id, run=None, generation=None):
         """Hand back a claim whose acknowledgement never reached it."""
         offer = self._offers.get(name)
-        if offer is None or offer["requestId"] != request_id:
+        if offer is None or offer["requestId"] != request_id \
+                or (run is not None and offer["run"] != run) \
+                or (generation is not None
+                    and offer["generation"] != generation):
             return False
         released = self._relay.release_reap(offer["run"], offer["generation"],
                                             request_id)
@@ -136,10 +143,12 @@ class GcReaper:
         if now - candidate["since"] < window * 3600 \
                 or now - activity["at"] < window * 3600:
             return False
-        if current is not None and current["run"] == candidate["run"] \
-                and current["generation"] == candidate["generation"] \
+        # One offer per idle episode: it stands until real activity renews
+        # the episode, and the single turn that answers it does not, so an
+        # ignored offer is not repeated sweep after sweep.
+        if current is not None \
                 and current["revision"] == activity["revision"] \
-                and current["turn"] == candidate["turn"]:
+                and candidate["turn"] <= current["turn"] + 1:
             return False
         return self._write(name, candidate, activity["revision"], now)
 
