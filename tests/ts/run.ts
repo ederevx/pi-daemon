@@ -32,6 +32,7 @@ if (missing.length > 0) {
   await import("./offload.test.ts");
   await import("./offload-policy.test.ts");
   await import("./pre-daemon.test.ts");
+  await import("./delegation.test.ts");
   await import("./remote-guard.test.ts");
   await import("./settings.test.ts");
   await import("./provisioning.test.ts");

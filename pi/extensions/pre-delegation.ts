@@ -1,0 +1,24 @@
+/**
+ * pi-daemon — the delegation gate entry.
+ *
+ * The thin entry: one policy, one ledger, one sizer and one contract,
+ * composed into the assessment tool and the gate that reads its receipts.
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+import { DelegationContract } from "./delegation/contract.ts";
+import { DelegationGate } from "./delegation/gate.ts";
+import { DelegationLedger } from "./delegation/ledger.ts";
+import { TaskSizer } from "./delegation/task-size.ts";
+import { PreDelegationTool } from "./delegation/tool.ts";
+import { DelegationPolicy } from "./settings/delegation-policy.ts";
+
+export default function (pi: ExtensionAPI) {
+	const policy = new DelegationPolicy();
+	const ledger = new DelegationLedger();
+	const sizer = new TaskSizer(policy);
+	const contract = new DelegationContract();
+	new PreDelegationTool(ledger, sizer, contract).register(pi);
+	new DelegationGate(policy, ledger, sizer, contract).register(pi);
+}

@@ -30,6 +30,7 @@ import type {
 import { Type } from "typebox";
 
 import { OffloadPolicy } from "./settings/offload-policy.ts";
+import { DeclaredTool } from "./guards/declared-tool.ts";
 import { ToolGateEscapes } from "./guards/tool-gate-escapes.ts";
 
 /** The name of this extension's onboarding tool. */
@@ -111,6 +112,7 @@ export class PreDaemonTool {
 			"- transcript_read: read this conversation from the daemon index (stat/path/entries/tree/range) instead of loading the whole session file.",
 			"- comms_send, comms_wait, comms_replay, comms_ack: mail another agent identity on this node (or a peer's), wait for mail, replay from a cursor, and acknowledge what you were given.",
 			"- comms_spawn: start another agent as a daemon-hosted session from a directory and the argv to run there, under an explicit agent id.",
+			"- pre_delegation: state whether the task is split across spawned agents or kept here; required before implementation tools, and again when the work outgrows it.",
 			"- peers: list the peer links this node reaches out over.",
 			"",
 			"Conventions:",
@@ -124,6 +126,7 @@ export class PreDaemonTool {
 			"",
 			"Delegation:",
 			"- When a task splits into two or more independently bounded units, spawn one session per unit with comms_spawn instead of working them in series; give each its own directory, the argv to run there, and the agent id it binds, and name the parent agent id it reports back to.",
+			"- Record that decision with pre_delegation before implementation work; it returns the delegation contract.",
 			"- Keep integration, verification, and every write to shared state in the spawning session; a spawned agent works its own directory and reports by mail (comms_send), and never writes memory.",
 			"- Follow a worker with comms_wait, comms_replay and comms_send: a unit that has not reported is followed up, never assumed finished, and its artifacts are read and verified before they are used.",
 			"- comms_spawn is the daemon's stand-in for the in-session child-agent tool, and the more flexible and independent one: a spawned session has its own conversation, terminal, model and working directory, keeps running after the spawning turn ends, can be messaged again or revived later, and is listed by the sessions tools, while a child run shares its parent's conversation, returns one bounded answer inside that turn, and cannot be reached afterwards.",
@@ -151,14 +154,7 @@ export class PreDaemonTool {
 	 *  recorded it removed keeps it registered but inactive, so it cannot be
 	 *  called; an unreadable active set reads as declared. */
 	private declared(pi: Pick<ExtensionAPI, "getActiveTools">): boolean {
-		try {
-			const read = pi?.getActiveTools;
-			if (typeof read !== "function") return true;
-			const active = read.call(pi);
-			return !Array.isArray(active) || active.includes(TOOL_NAME);
-		} catch {
-			return true;
-		}
+		return DeclaredTool.offered(pi, TOOL_NAME);
 	}
 
 	/** Block this extension's tools until `pre_daemon` has been called;

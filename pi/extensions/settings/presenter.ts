@@ -20,6 +20,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { DaemonSettingsView } from "./view.ts";
 import { SettingsStore } from "./store.ts";
+import { DelegationPolicy } from "./delegation-policy.ts";
 
 /** The value shape a row edits, and how a submitted string is parsed. */
 export type SettingKind = "flag" | "number" | "text" | "list";
@@ -112,6 +113,16 @@ export class DaemonSettingsPresenter {
 				key: "offload.enabled", kind: "flag", defaultValue: true,
 				env: "PI_OFFLOAD", envMode: "off-word",
 			},
+			{
+				id: "delegation.enabled", label: "Delegation gate",
+				description: "Require a delegation assessment before implementation tools",
+				key: "delegation.enabled", kind: "flag", defaultValue: true,
+				env: "PI_DELEGATION_GATE", envMode: "off-word",
+			},
+			this.boundedNumber("delegation.bandPercent", "Delegation band (%)",
+				"Ask again after the work grows by this share of the model's window; 0 asks once",
+				"PI_DELEGATION_BAND_PERCENT", DelegationPolicy.BAND_PERCENT,
+				DelegationPolicy.MAX_PERCENT),
 		];
 	}
 
