@@ -225,18 +225,19 @@ export class CommsTools {
 			description:
 				"Launch another agent through the pi-daemon's comms launcher: " +
 				"a directory and either the argv to run there or one `task` for " +
-				"a fresh `pi`, optionally under an explicit agent id and a " +
-				"caller-chosen request id so a lost answer retries instead of " +
-				"launching twice. Use it to run the independently bounded " +
-				"units of one task in parallel sessions, coordinated by " +
+				"a fresh `pi`, under the agent id that names the session it " +
+				"launches, and a caller-chosen request id so a lost answer " +
+				"retries instead of launching twice. Use it to run the " +
+				"independently bounded units of one task in parallel sessions, " +
 				"comms_send, comms_wait and comms_replay. It is the stand-in " +
 				"for the in-session child-agent tool, and the more independent " +
 				"one: a spawned session keeps its own conversation and can be " +
 				"reached again after it answers.",
 			parameters: Type.Object({
-				agentId: Type.Optional(Type.String({
-					description: "The identity the launched agent binds.",
-				})),
+				agentId: Type.String({
+					minLength: 1,
+					description: "The name the launched session and its agent bind.",
+				}),
 				requestId: Type.Optional(Type.String({
 					description: "Reuse this id to retry one launch safely.",
 				})),
@@ -575,6 +576,11 @@ export class CommsTools {
 		signal: AbortSignal | undefined,
 		ctx: ExtensionToolContext | undefined,
 	): Promise<CommsToolResult> {
+		if (!params.agentId.trim()) {
+			return CommsTools.refusal(
+				"comms_spawn names the session it launches: pass the agent id " +
+				"the unit was given.");
+		}
 		// One task means one of them: an empty argv is not a command, so it
 		// leaves `task` alone rather than reaching the CLI as a conflict.
 		const argv = params.argv && params.argv.length > 0

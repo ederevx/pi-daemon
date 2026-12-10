@@ -88,7 +88,8 @@ export interface CommsAckParams {
 /** `comms_spawn`: launch another agent through the daemon's launcher, on
  *  an explicit argv or on one task inside a fresh `pi`. */
 export interface CommsSpawnParams {
-	agentId?: string;
+	/** The name the launched session and its agent bind. */
+	agentId: string;
 	requestId?: string;
 	dir: string;
 	argv?: string[];
@@ -217,7 +218,7 @@ export class CommsArgv {
 
 	static spawn(params: CommsSpawnParams): string[] {
 		const argv = [...CommsArgv.at(params.node), "spawn"];
-		if (params.agentId) argv.push(`--agent-id=${params.agentId}`);
+		argv.push(`--agent-id=${params.agentId}`);
 		if (params.requestId) argv.push(`--request-id=${params.requestId}`);
 		if (params.task !== undefined) argv.push(`--task=${params.task}`);
 		argv.push(params.dir);
