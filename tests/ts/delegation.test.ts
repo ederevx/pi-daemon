@@ -19,6 +19,7 @@ import {
 import { DelegationContract } from "../../pi/extensions/delegation/contract.ts";
 import { DelegationGate } from "../../pi/extensions/delegation/gate.ts";
 import { DelegationLedger } from "../../pi/extensions/delegation/ledger.ts";
+import { ReuseGate } from "../../pi/extensions/delegation/reuse-gate.ts";
 import { TaskSizer } from "../../pi/extensions/delegation/task-size.ts";
 import { PreDelegationTool } from "../../pi/extensions/delegation/tool.ts";
 import { DelegationPolicy } from "../../pi/extensions/settings/delegation-policy.ts";
@@ -53,21 +54,22 @@ class MockPi {
     return this.active;
   }
 
-  /** The one gate decision this extension registered. */
+  /** Every gate decision this extension registered, first refusal wins. */
   gate(event: { toolName: string; input?: Record<string, unknown> }, ctx: unknown) {
     const handlers = this.handlers.get("tool_call") ?? [];
-    assertEq(handlers.length, 1, "one tool_call handler");
-    let decision: any;
+    assert(handlers.length > 0, "the gates are registered");
+    let decision: { block?: boolean; reason?: string } | undefined;
     for (const handler of handlers) {
-      const answer = handler(event, ctx) as any;
-      if (answer) decision ??= answer;
+      const answer = handler(event, ctx) as { block?: boolean; reason?: string } | undefined;
+      if (answer?.block) decision ??= answer;
     }
-    return decision as { block?: boolean; reason?: string } | undefined;
+    return decision;
   }
 }
 
-/** A branch, and the context usage a test controls. */
+/** A session file: every entry, and the branch a gate reads. */
 class Session {
+  readonly entries: any[] = [];
   readonly branch: any[] = [];
   usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
   throwing = false;
@@ -77,7 +79,7 @@ class Session {
       sessionManager: {
         getSessionId: () => "session-a",
         getBranch: () => this.branch,
-        getEntries: () => this.branch,
+        getEntries: () => this.entries,
       },
       getContextUsage: () => {
         if (this.throwing) throw new Error("no model");
@@ -91,12 +93,14 @@ class Session {
     this.usage = { tokens, contextWindow: window, percent: null };
   }
 
-  /** One tool result on the branch. */
+  /** One tool result, on the file and on the branch. */
   result(toolName: string, details: unknown, isError = false): void {
-    this.branch.push({
+    const entry = {
       type: "message",
       message: { role: "toolResult", toolName, isError, details },
-    });
+    };
+    this.entries.push(entry);
+    this.branch.push(entry);
   }
 
   /** A receipt as the assessment tool records it. */
@@ -104,8 +108,15 @@ class Session {
     this.result(DelegationContract.TOOL, { receipt });
   }
 
+  /** A launch answer as the comms tool records it. */
+  spawn(answer: Record<string, unknown>, argv: string[] = ["spawn"]): void {
+    this.result("comms_spawn", { answer, argv });
+  }
+
   compaction(): void {
-    this.branch.push({ type: "compaction" });
+    const entry = { type: "compaction" };
+    this.entries.push(entry);
+    this.branch.push(entry);
   }
 }
 
@@ -131,6 +142,7 @@ function owner(options: Options = {}) {
   const contract = new DelegationContract();
   new PreDelegationTool(ledger, sizer, contract).register(pi);
   new DelegationGate(policy, ledger, sizer, contract).register(pi);
+  new ReuseGate(policy, contract).register(pi);
   return { pi, ledger, sizer, contract, policy };
 }
 
@@ -165,7 +177,12 @@ const SPLIT = {
   reason: "two bounded units",
 };
 
-test("the assessment tool declares its escape and one gate handler", () => {
+/** The agent ids a receipt assigned. */
+function agentIds(answer: any): string[] {
+  return answer.details.receipt.units.map((unit: any) => unit.agentId);
+}
+
+test("the assessment tool declares its escape and registers both gates", () => {
   const { pi } = owner();
   const tool = pi.tools.get(DelegationContract.TOOL);
   assert(tool, "the tool is registered");
@@ -173,7 +190,7 @@ test("the assessment tool declares its escape and one gate handler", () => {
   const escape = tool.annotations?.piGateEscape;
   assertEq(escape?.version, 1, "escape version");
   assertEq(escape?.admits?.join(","), DelegationContract.TOOL, "admits its own tool");
-  assertEq(pi.handlers.get("tool_call")?.length, 1, "one gate handler");
+  assertEq(pi.handlers.get("tool_call")?.length, 2, "the gate and the reuse gate");
   assert(!pi.handlers.get("session_start"), "the gate keeps no session state");
 });
 
@@ -393,4 +410,193 @@ test("the band resolves the environment, then the setting, then the default", as
   }
   const { policy: fresh } = owner();
   assertEq(fresh.bandPercent(), DelegationPolicy.BAND_PERCENT, "the default");
+});
+
+test("a unit keeps one agent id, and an uncertain launch keeps it too", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const first = agentIds(await assessed(pi, session, SPLIT));
+  assertEq(first.length, 2, "both units are named");
+  assertMatches(first[0], /^one-[0-9a-f]{8}$/, "the id carries the unit and the session");
+
+  // An answer that settled as nothing is not a record: the retry replays it.
+  session.spawn({ status: "launching" });
+  const again = agentIds(await assessed(pi, session, SPLIT));
+  assertEq(again[0], first[0], "the same unit keeps its id");
+  assertEq(again[1], first[1], "the same unit keeps its id");
+
+  const other = new Session();
+  other.ctx = () => ({ ...(Session.prototype.ctx.call(other) as object),
+    sessionManager: { getSessionId: () => "session-b", getBranch: () => other.branch,
+      getEntries: () => other.entries } }) as unknown as () => unknown;
+  const elsewhere = agentIds(await assessed(pi, other, SPLIT));
+  assert(elsewhere[0] !== first[0], "another session mints another id");
+});
+
+test("a settled launch makes its unit a reuse, with both calls named", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+    created: true,
+  });
+
+  const answer = await assessed(pi, session, SPLIT);
+  const text = answer.content[0].text as string;
+  assertMatches(text, new RegExp(`- one: reuse\\. comms_reach action "open", name "one-session"`),
+    "the reuse route names the reach call");
+  assertMatches(text, new RegExp(`then comms_send to "${ids[0]}"`), "and the send");
+  assertMatches(text, /- two: spawn\./, "a unit with no session is still spawned");
+  assertEq(agentIds(answer)[0], ids[0], "a reused unit keeps its id");
+});
+
+test("a duplicate launch is refused; a new, unlabelled or failed id passes", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+
+  const duplicate = pi.gate({ toolName: "comms_spawn", input: { agentId: ids[0] } },
+    session.ctx());
+  assertEq(duplicate?.block, true, "the id already has a session");
+  assertMatches(duplicate?.reason ?? "", /already launched by this conversation/);
+  assertMatches(duplicate?.reason ?? "", /comms_reach/);
+  assertMatches(duplicate?.reason ?? "", /Nothing was launched/);
+
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: "unheard-of" } },
+    session.ctx()), undefined, "a new id launches");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: {} }, session.ctx()), undefined,
+    "an unlabelled launch launches");
+  const failed = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({ status: "failed", agent: { agentId: failed[1], nodeId: "node" } });
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: failed[1] } },
+    session.ctx()), undefined, "a failed launch left no session");
+  const retried = agentIds(await assessed(pi, session, SPLIT));
+  assertMatches(retried[1], /-2$/, "a failed id is replaced");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: retried[1] } },
+    session.ctx()), undefined, "the replacement launches");
+});
+
+test("fresh assigns a new id for a session that is gone", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  const answer = await assessed(pi, session, {
+    ...SPLIT,
+    units: [{ id: "one", work: "first unit", fresh: "the session is gone" }, SPLIT.units[1]],
+  });
+  const fresh = agentIds(answer)[0];
+  assert(fresh !== ids[0], "a fresh unit gets a new id");
+  assertMatches(fresh, /-2$/, "numbered after the one it replaces");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: fresh } }, session.ctx()),
+    undefined, "the new id launches");
+});
+
+test("launches survive a compaction and a branch moved back", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  session.compaction();
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx())?.block, true,
+    "the compaction re-arms the assessment");
+
+  // `/tree` to before the assessment: the receipt is off the branch, the
+  // worker it launched is still a process in the world.
+  session.branch.length = 0;
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx())?.block, true,
+    "the assessment is owed again");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: ids[0] } },
+    session.ctx())?.block, true, "and the launch is still a duplicate");
+});
+
+test("keep on a delegated unit needs an exemption, and one unit splits into its session", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+
+  const kept = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    decision: "keep",
+    units: [SPLIT.units[0]],
+  });
+  assertEq(kept.isError, true, "work already delegated cannot be kept");
+  assertMatches(kept.content[0].text, /one already has a session/);
+  const exempt = await assess(pi, session.ctx(), {
+    ...SPLIT,
+    decision: "keep",
+    units: [SPLIT.units[0]],
+    exemption: "integration",
+  });
+  assertEq(exempt.isError, undefined, "an integration exemption stands");
+
+  const one = await assess(pi, session.ctx(), { ...SPLIT, units: [SPLIT.units[0]] });
+  assertEq(one.isError, undefined, "one unit splits when it already has a session");
+});
+
+test("a remote launch names its node, and the unstarted and unlabelled are reported", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "peer" },
+    session: { name: "one-session" },
+  }, ["spawn", "--at=peer", "dir"]);
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: "ad-hoc", nodeId: "node" },
+    session: { name: "ad-hoc-session" },
+  });
+
+  const answer = await assessed(pi, session, {
+    ...SPLIT,
+    units: [SPLIT.units[0]],
+  });
+  const text = answer.content[0].text as string;
+  assertMatches(text, /node "peer"/, "a remote session is reached on its node");
+  assertMatches(text, /- never started: two\./, "a unit that never launched is named");
+  assertMatches(text, /- also yours: ad-hoc/, "an unlabelled session is offered");
+});
+
+test("the off switch and the worker marker disable the reuse gate", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  const call = { toolName: "comms_spawn", input: { agentId: ids[0] } };
+  assertEq(pi.gate(call, session.ctx())?.block, true, "refused while enabled");
+  await withEnv({ PI_COMMS_SPAWN_ID: "spawn-1" }, () => {
+    assertEq(pi.gate(call, session.ctx()), undefined, "a worker launches its own units");
+  });
+  const off = owner({ enabled: false });
+  assertEq(off.pi.gate(call, session.ctx()), undefined, "the setting disables it");
+  pi.active = ["bash"];
+  assertEq(pi.gate(call, session.ctx()), undefined,
+    "an undeclared assessment tool cannot be reached, so nothing is refused");
 });

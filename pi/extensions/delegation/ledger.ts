@@ -17,6 +17,8 @@ import type { SizeReading } from "./task-size.ts";
 export interface DelegationUnit {
 	id: string;
 	work: string;
+	/** The agent id this unit launches under, once a split assigned one. */
+	agentId?: string;
 }
 
 /** What one assessment recorded, on the branch that owns it. */

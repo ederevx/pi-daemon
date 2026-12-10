@@ -301,7 +301,9 @@ sessions are never purged. Deleting a conversation is the GC's job.
   grows by `delegation.bandPercent` of the model's window or the
   conversation is compacted. A session started by `comms_spawn` is
   exempt; `piDaemon.delegation.enabled=false` or
-  `PI_DELEGATION_GATE=off` disables it.
+  `PI_DELEGATION_GATE=off` disables it. It also tracks the sessions a
+  conversation launches: each unit keeps one agent id, and launching
+  that id again is refused in favour of reopening its session.
 - **`/bg`** - inside a hosted session it detaches instantly
   (`pi-rc detach`); outside hosting it hands the session over
   (`pi-rc handover`). It never aborts in-flight work and refuses

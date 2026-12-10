@@ -8,12 +8,19 @@
  */
 
 import type { DelegationReceipt, DelegationUnit } from "./ledger.ts";
+import type { DelegatedSession, DelegationRegistry } from "./registry.ts";
 import type { TaskSize } from "./task-size.ts";
+
+/** What one assessment declares. */
+export interface DelegationUnitRequest extends DelegationUnit {
+	/** Why this unit's recorded session cannot serve. */
+	fresh?: string;
+}
 
 /** What one assessment declares. */
 export interface DelegationRequest {
 	decision: "split" | "keep";
-	units: DelegationUnit[];
+	units: DelegationUnitRequest[];
 	exemption?: string;
 	reason: string;
 }
@@ -51,6 +58,25 @@ export class DelegationContract {
 			"  and where to report.",
 			"- Keep planning, integration, conflict resolution and final ",
 			"  validation here. Read a worker's artifacts before using them.",
+			"- Reuse before spawning. A unit keeps its id, and its id keeps one ",
+			"  session: send follow-up work, fixes and questions to the session ",
+			"  that already holds the context, under the same unit id.",
+			"    1. Reach it: comms_reach open by name. It answers for a live ",
+			"       session and reopens a stopped one.",
+			"    2. Hand it the work with comms_send, saying what changed since ",
+			"       and which agent id to report to.",
+			"    3. Spawn only a unit with no session, using the ids ",
+			"       pre_delegation gives.",
+			"  A session launched moments ago may have no file to open yet: ",
+			"  send to it.",
+			"- A launch that failed or went unanswered is retried with the same ",
+			"  ids and the same task. One refused as request-conflict or ",
+			"  name-taken already exists: reuse it.",
+			"- Give a unit fresh, with the reason, only when its session is gone ",
+			"  or the work must be independent of it. An independent audit is ",
+			"  always fresh.",
+			"- Stopping an idle session at the end of a task is fine: its ",
+			"  conversation stays, and reaching it again resumes it.",
 			"- Keep several units only under an exemption:",
 			"    explicit-instructions - the request fully determines every step",
 			"    sensitive - the work touches secrets that must not leave this session",
@@ -60,7 +86,7 @@ export class DelegationContract {
 			"Before each new task's first implementation call, call " +
 				"pre_delegation again",
 			"if its units differ, and state in your visible reply:",
-			"    Delegation: split - <unit ids>.",
+			"    Delegation: split - <unit ids>; reused: <unit ids, or none>.",
 			"    Delegation: keep - <one-line reason>.",
 			"",
 			"Gate:",
@@ -70,13 +96,18 @@ export class DelegationContract {
 			"  share of the model's window since the last assessment, or the ",
 			"  conversation was compacted. Keeping the work then needs an ",
 			"  exemption.",
-			"- Nothing else is blocked, and a session started by comms_spawn ",
-			"  is exempt.",
+			"- comms_spawn is refused only for an agent id this conversation " +
+				"already launched. Nothing else is blocked, and a session " +
+				"started by comms_spawn is exempt until it is reopened.",
 		].join("\n");
 	}
 
 	/** Why an assessment is refused, or undefined when it stands. */
-	refusal(request: DelegationRequest, size: TaskSize): string | undefined {
+	refusal(
+		request: DelegationRequest,
+		size: TaskSize,
+		registry: DelegationRegistry,
+	): string | undefined {
 		const ids = request.units.map((unit) => unit.id);
 		if (new Set(ids).size !== ids.length) {
 			return "pre_delegation: each unit needs its own id.";
@@ -84,18 +115,20 @@ export class DelegationContract {
 		if (request.units.length === 0) {
 			return "pre_delegation: name at least one unit of the task.";
 		}
+		const held = request.units.filter((unit) => registry.running(unit.id));
 		if (request.decision === "split") {
-			return request.units.length < 2
-				? "pre_delegation: a split names two or more units. List them, " +
-					"or declare keep."
+			return request.units.length < 2 && held.length === 0
+				? "pre_delegation: a split names two or more units, or one that " +
+					"already has a session. List them, or declare keep."
 				: undefined;
 		}
-		if (request.exemption || (request.units.length < 2 && !size.large)) {
-			return undefined;
-		}
-		const why = request.units.length >= 2
-			? `you named ${request.units.length} independent units`
-			: this.figure(size);
+		if (request.exemption || (held.length === 0
+			&& request.units.length < 2 && !size.large)) return undefined;
+		const why = held.length > 0
+			? `${held.map((unit) => unit.id).join(", ")} already has a session`
+			: request.units.length >= 2
+				? `you named ${request.units.length} independent units`
+				: this.figure(size);
 		return `pre_delegation: keep contradicts the task's size: ${why}. ` +
 			"Declare split with two or more units, or repeat keep with the " +
 			`exemption that applies: ${DelegationContract.EXEMPTIONS.join(", ")}.`;
@@ -132,5 +165,53 @@ export class DelegationContract {
 				`${exemption}.`,
 			`Measured: ${this.figure(size)}.`,
 		].join("\n");
+	}
+
+	/** How each unit of a split is reached, and what else is running. */
+	routes(
+		receipt: DelegationReceipt,
+		previous: DelegationReceipt | undefined,
+		registry: DelegationRegistry,
+	): string {
+		const lines: string[] = [];
+		const named = new Set(receipt.units.map((unit) => unit.agentId));
+		for (const { id, agentId } of receipt.units) {
+			if (!agentId) continue;
+			const session = registry.session(agentId);
+			lines.push(session
+				? `- ${id}: reuse. ${this.reach(session)}`
+				: `- ${id}: spawn. comms_spawn with agentId and requestId ` +
+					`both "${agentId}".`);
+		}
+		for (const session of registry.all()) {
+			if (named.has(session.agentId)) continue;
+			const unit = registry.unit(session.agentId);
+			lines.push(`- also yours: ${session.agentId}` +
+				(unit ? ` (unit ${unit.id}: ${unit.work})` : "") +
+				(unit ? ". If it fits this work, call again with its unit id."
+					: "."));
+		}
+		for (const { id, agentId } of previous?.units ?? []) {
+			if (agentId && !named.has(agentId) && !registry.session(agentId)) {
+				lines.push(`- never started: ${id}.`);
+			}
+		}
+		return lines.length === 0 ? "" : ["Sessions:", ...lines].join("\n");
+	}
+
+	/** How to reach one recorded session, for a live one or a stopped one. */
+	reach(session: DelegatedSession): string {
+		const node = session.node ? `, node "${session.node}"` : "";
+		return `comms_reach action "open", name "${session.name}"${node}; ` +
+			`then comms_send to "${session.agentId}"${node}.`;
+	}
+
+	/** The reason a duplicate launch is refused. */
+	duplicate(session: DelegatedSession): string {
+		return `pi-daemon: comms_spawn is blocked: "${session.agentId}" was ` +
+			"already launched by this conversation. Reuse it: " +
+			`${this.reach(session)} If comms_reach finds no session or file, ` +
+			"or this work must be independent, call pre_delegation again with " +
+			"fresh on that unit. Nothing was launched.";
 	}
 }
