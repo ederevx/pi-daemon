@@ -31,6 +31,21 @@ import { SettingsStore } from "../../pi/extensions/settings/store.ts";
 import {
 	DaemonSettingsPresenter,
 } from "../../pi/extensions/settings/presenter.ts";
+import { SettingSource } from "../../pi/extensions/settings/setting-source.ts";
+import { DaemonPolicy } from "../../pi/extensions/settings/daemon-policy.ts";
+import {
+	DelegationPolicy,
+} from "../../pi/extensions/settings/delegation-policy.ts";
+import { FlagPolicy } from "../../pi/extensions/settings/flag-policy.ts";
+import { SettingsCatalog } from "../../pi/extensions/settings/catalog.ts";
+import { SettingsEditor } from "../../pi/extensions/settings/editor.ts";
+import { OffloadPolicy } from "../../pi/extensions/settings/offload-policy.ts";
+import { RemotePolicy } from "../../pi/extensions/settings/remote-policy.ts";
+import {
+	CommsPolicy,
+	COMMS_FLOORS,
+} from "../../pi/extensions/settings/comms-policy.ts";
+import { SettingCodec } from "../../pi/extensions/settings/codec.ts";
 import type { DaemonSettingsView } from "../../pi/extensions/settings/view.ts";
 import { default as factory } from "../../pi/extensions/daemon.ts";
 
@@ -690,4 +705,509 @@ test("settings: a row that throws on input is reported, not thrown",
 	assertEq(notices.length, 1, "the build failure is reported once");
 	assertEq(notices[0].kind, "error");
 	assertMatches(notices[0].message, /Theme not initialized/);
+});
+
+test("settings: source precedence is environment, stored, default",
+	async () => {
+	const env = "PI_SETTINGS_SOURCE_TEST";
+	const decode = (raw: unknown): boolean | null =>
+		typeof raw === "boolean" ? raw : null;
+	await withEnv({ [env]: undefined }, () => {
+		assertEq(SettingSource.resolve(env, () => false, true, decode, decode)
+			.value, false, "stored value");
+		assertEq(SettingSource.resolve(env, () => undefined, true,
+			decode, decode).value, true, "default value");
+		assertEq(SettingSource.resolve(env, () => "bad", true,
+			(raw) => raw === "on" ? true : raw === "off" ? false : null, decode)
+			.pinned, false, "invalid stored falls back");
+	});
+	await withEnv({ [env]: "" }, () => {
+		const resolved = SettingSource.resolve(env, () => false, true,
+			decode, decode);
+		assertEq(resolved.value, false, "an empty environment falls through");
+		assertEq(resolved.pinned, false, "an empty environment is not pinned");
+	});
+	await withEnv({ [env]: "off" }, () => {
+		const resolved = SettingSource.resolve(env, () => true, true,
+			(raw) => raw === "on" ? true : raw === "off" ? false : null,
+			decode);
+		assertEq(resolved.value, false, "environment wins");
+		assertEq(resolved.pinned, true, "environment is pinned");
+	});
+	await withEnv({ [env]: "not-a-boolean" }, () => {
+		assertEq(SettingSource.resolve(env, () => false, true, decode, decode)
+			.value, false, "invalid environment falls through to stored");
+	});
+});
+
+test("settings: daemon defaults are frozen and bounds resolve", async () => {
+	assert(Object.isFrozen(DaemonPolicy.DEFAULTS), "defaults frozen");
+	assert(Object.isFrozen(DaemonPolicy.BOUNDS), "bounds frozen");
+	assertEq(Object.isFrozen(DaemonPolicy.ENV), true, "environment frozen");
+	assertEq(DaemonPolicy.DEFAULTS.gcIdleHours,
+		DaemonPolicy.STORE_RETENTION_MAX_HOURS,
+		"retention default is its bound");
+	await withEnv({ [DaemonPolicy.ENV.gcIdleHours]: "12" }, () => {
+		const resolved = DaemonPolicy.resolve("gcIdleHours", () => undefined);
+		assertEq(resolved.value, 12, "environment value");
+		assertEq(resolved.pinned, true, "environment pinned");
+	});
+	await withEnv({ [DaemonPolicy.ENV.gcIdleHours]: "169" }, () => {
+		const resolved = DaemonPolicy.resolve("gcIdleHours", () => undefined);
+		assertEq(resolved.value, DaemonPolicy.STORE_RETENTION_MAX_HOURS,
+			"over-bound environment falls back to the default");
+		assertEq(resolved.pinned, false,
+			"an invalid environment is not pinned");
+	});
+});
+
+test("settings: delegation and flag policies share one precedence",
+	async () => {
+	const store = {
+		section: () => ({ offload: { enabled: false } }),
+	};
+	const flag = new FlagPolicy(store, {
+		env: "PI_SETTINGS_FLAG_TEST",
+		section: "offload",
+		fallback: true,
+	});
+	await withEnv({ PI_SETTINGS_FLAG_TEST: undefined }, () => {
+		assertEq(flag.resolve((raw) => SettingCodec.flag(raw)).value, false,
+			"stored flag");
+	});
+	await withEnv({ PI_SETTINGS_FLAG_TEST: "off" }, () => {
+		const resolved = flag.resolve((raw) => SettingCodec.flag(raw));
+		assertEq(resolved.value, false, "off word");
+		assertEq(resolved.pinned, true, "off word pins");
+	});
+	await withEnv({ PI_SETTINGS_FLAG_TEST: "0" }, () => {
+		assertEq(flag.resolve((raw) => SettingCodec.flag(raw)).value, true,
+			"any non-empty value other than off is on");
+	});
+	await withEnv({
+		[DelegationPolicy.ENV.bandPercent]: "101",
+	}, () => {
+		const policy = new DelegationPolicy(store);
+		assertEq(policy.bandPercent(), DelegationPolicy.BAND_PERCENT,
+			"over-limit percent falls back");
+		const resolved = policy.resolveBand(() => 15);
+		assertEq(resolved.value, 15, "the invalid environment falls to stored");
+		assertEq(resolved.pinned, false,
+			"the invalid environment is not pinned");
+	});
+	await withEnv({ [DelegationPolicy.ENV.bandPercent]: "100" }, () => {
+		assertEq(new DelegationPolicy(store).bandPercent(), 100,
+			"the ceiling is inclusive");
+	});
+	await withEnv({
+		[DelegationPolicy.ENV.largePercent]: "40",
+	}, () => {
+		assertEq(new DelegationPolicy(store).largePercent(), 40,
+			"valid environment percent");
+	});
+});
+
+test("settings: the catalogue exposes every policy default", () => {
+	const presenter = new DaemonSettingsPresenter();
+	const specs = presenter.specs();
+	assertEq(presenter.rows().map((row) => row.id).join(","), ROW_IDS.join(","),
+		"dock order");
+	for (const key of Object.keys(DaemonPolicy.DEFAULTS) as Array<
+		keyof typeof DaemonPolicy.DEFAULTS>) {
+		const spec = specs.find((candidate) => candidate.id === key);
+		assert(spec !== undefined, `${key} listed`);
+		assertEq(spec.defaultValue, DaemonPolicy.DEFAULTS[key],
+			`${key} reads the policy default`);
+	}
+	for (const spec of specs) {
+		if (spec.kind === "number") {
+			assert("legacyEnv" in spec, `${spec.id} keeps the legacyEnv shape`);
+		}
+	}
+	const offload = specs.find((spec) => spec.id === "offload.enabled");
+	assertEq(offload?.defaultValue, OffloadPolicy.DEFAULTS.enabled,
+		"offload reads its policy default");
+	const delegation = specs.find((spec) => spec.id === "delegation.enabled");
+	assertEq(delegation?.defaultValue, DelegationPolicy.DEFAULTS.enabled,
+		"delegation reads its policy default");
+});
+
+test("settings: policy maps are frozen against writes", () => {
+	const maps: Array<Record<string, unknown>> = [
+		DaemonPolicy.DEFAULTS,
+		DaemonPolicy.ENV,
+		DaemonPolicy.BOUNDS,
+		DelegationPolicy.DEFAULTS,
+		DelegationPolicy.ENV,
+		DelegationPolicy.BOUNDS,
+		CommsPolicy.DEFAULTS,
+		COMMS_FLOORS,
+		OffloadPolicy.DEFAULTS,
+		OffloadPolicy.ENV,
+		RemotePolicy.DEFAULTS,
+		RemotePolicy.ENV,
+	];
+	for (const map of maps) {
+		assert(Object.isFrozen(map), "frozen");
+		const key = Object.keys(map)[0];
+		assertEq(Reflect.set(map, key, map[key]), false,
+			"a frozen map refuses a write to an existing key");
+		assertEq(Reflect.set(map, "gcIdleHours", 1), false,
+			"a frozen map refuses a new key");
+	}
+	assertEq(OffloadPolicy.DEFAULTS.enabled, true, "offload stays enabled");
+	assertEq(RemotePolicy.DEFAULTS.enabled, true, "remote stays enabled");
+	assertEq(DaemonPolicy.DEFAULTS.gcIdleHours,
+		DaemonPolicy.STORE_RETENTION_MAX_HOURS, "the write changed nothing");
+	assertEq(COMMS_FLOORS.previewChars, 12, "the floor is still 12");
+});
+
+test("settings: delegation rereads a malformed and then valid section",
+	async () => {
+	let section: Record<string, unknown> = { delegation: "nope" };
+	const policy = new DelegationPolicy({ section: () => section });
+	await withEnv({ ...ALL_ENV }, () => {
+		assertEq(policy.enabled(), true, "a malformed section keeps the gate");
+		assertEq(policy.bandPercent(), DelegationPolicy.BAND_PERCENT,
+			"a malformed section falls back");
+		section = { delegation: { enabled: false, bandPercent: 40 } };
+		assertEq(policy.enabled(), false, "the changed section is reread");
+		assertEq(policy.bandPercent(), 40, "the changed percent is reread");
+	});
+});
+
+test("settings: dock parses a stored flag string while runtime stays strict",
+	async () => {
+	const dir = join(scratchDir(), "stored-flag-agent");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({
+		piDaemon: { offload: { enabled: "off" } },
+	}) + "\n");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+		const row = new DaemonSettingsPresenter().rows()
+			.find((candidate) => candidate.id === "offload.enabled")!;
+		assertEq(row.value, "off", "the dock accepts the stored spelling");
+		assertEq(new OffloadPolicy(new SettingsStore()).enabled(), true,
+			"the runtime only accepts a stored boolean");
+	});
+});
+
+test("settings: the editor validates accepted, invalid and bounded input",
+	async () => {
+	const dir = join(scratchDir(), "editor-agent");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+		const notices: Array<{ message: string; kind: string }> = [];
+		const done: string[] = [];
+		const notify = (message: string, kind: string) =>
+			notices.push({ message, kind });
+		const presenter = new DaemonSettingsPresenter();
+		const row = presenter.rows(notify)
+			.find((candidate) => candidate.id === "gcIdleHours")!;
+		const component = row.submenu!("168", (value) =>
+			done.push(value ?? "cancel")) as unknown as {
+			input: { setValue(value: string): void };
+			handleInput(data: string): void;
+		};
+		const input = (component as unknown as {
+			input: { setValue(value: string): void };
+		}).input;
+		input.setValue("-5");
+		component.handleInput("\n");
+		assertEq(notices.at(-1)?.message,
+			"Store retention (h): enter a finite number >= 0",
+			"the exact invalid-number message");
+		input.setValue("200");
+		component.handleInput("\n");
+		assertEq(notices.at(-1)?.message,
+			"Store retention (h): enter a value no greater than 168",
+			"the exact over-bound message");
+		input.setValue("2");
+		component.handleInput("\n");
+		assertEq(done.at(-1), "2", "an accepted value is handed back");
+		const cancel = row.submenu!("168", (value) =>
+			done.push(value ?? "cancel")) as unknown as {
+			handleInput(data: string): void;
+		};
+		cancel.handleInput("\x1b");
+		assertEq(done.at(-1), "cancel", "Escape cancels without a value");
+		assert(!existsSync(join(dir, "settings.json")),
+			"the editor itself persists nothing");
+	});
+});
+
+test("settings: spec overrides reach rows and apply", async () => {
+	const dir = join(scratchDir(), "override-specs-agent");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+		const presenter = new DaemonSettingsPresenter();
+		const stock = presenter.specs();
+		presenter.specs = () => stock.map((spec, index) => index === 1
+			? { ...spec, label: "Custom retention", defaultValue: 5, max: 10 }
+			: spec);
+		const row = presenter.rows()
+			.find((candidate) => candidate.id === "gcIdleHours")!;
+		assertEq(row.label, "Custom retention", "the overridden label renders");
+		assertEq(row.value, "5", "the overridden default renders");
+		const accepted = presenter.apply("gcIdleHours", "10");
+		assert("label" in accepted, "the overridden ceiling accepts 10");
+		const refused = presenter.apply("gcIdleHours", "11");
+		assert("error" in refused, "the overridden ceiling refuses 11");
+		assertEq(refused.error,
+			"Custom retention: enter a value no greater than 10",
+			"the overridden label and ceiling are used");
+	});
+	const written = JSON.parse(
+		readFileSync(join(dir, "settings.json"), "utf8"));
+	assertEq(written.piDaemon.gcIdleHours, 10, "the accepted value persisted");
+});
+
+test("settings: restore confirmation calls the presenter override",
+	async () => {
+	const dir = join(scratchDir(), "restore-callback-agent");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+		const notices: Array<{ message: string; kind: string }> = [];
+		let calls = 0;
+		const presenter = new DaemonSettingsPresenter();
+		presenter.restoreDefaults = (notify) => {
+			calls++;
+			notify?.("restored", "info");
+		};
+		const row = presenter.rows((message, kind) =>
+			notices.push({ message, kind }))
+			.find((candidate) => candidate.id === "restoreDefaults")!;
+		const selector = row.submenu!("", () => {}) as unknown as {
+			render(width: number): string[];
+			handleInput(data: string): void;
+		};
+		const rendered = selector.render(100).join("\n");
+		assert(rendered.includes("Restore default configuration?"),
+			"the selector title");
+		assert(rendered.includes("Restore defaults"), "the restore choice");
+		assert(rendered.includes("Cancel"), "the cancel choice");
+		selector.handleInput("\n");
+		assertEq(calls, 1, "the first choice calls the presenter override");
+		assertEq(notices.at(-1)?.message, "restored", "the override's notice");
+		const cancel = row.submenu!("", () => {}) as unknown as {
+			handleInput(data: string): void;
+		};
+		cancel.handleInput("j");
+		cancel.handleInput("\n");
+		assertEq(calls, 1, "Cancel does not restore");
+	});
+});
+
+test("settings: an overridden load still guards writes", async () => {
+	const dir = join(scratchDir(), "override-load-agent");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "settings.json");
+	const original = JSON.stringify({
+		theme: "dark", piDaemon: { gcIdleHours: 72 },
+	}) + "\n";
+	writeFileSync(file, original);
+	class NullLoadStore extends SettingsStore {
+		load(): Record<string, unknown> | null {
+			return null;
+		}
+	}
+	await withEnv({ PI_CODING_AGENT_DIR: dir }, () => {
+		const store = new NullLoadStore();
+		for (const write of [
+			() => store.set("gcIdleHours", 1),
+			() => store.reset(),
+		]) {
+			let threw = false;
+			try {
+				write();
+			} catch {
+				threw = true;
+			}
+			assert(threw, "the overridden loader refuses the write");
+		}
+	});
+	assertEq(readFileSync(file, "utf8"), original,
+		"the original bytes stayed intact");
+});
+
+test("settings: runtime percentages read the section eagerly", async () => {
+	const section = { delegation: { bandPercent: 30 } };
+	let reads = 0;
+	const store = {
+		section: () => {
+			reads++;
+			return section;
+		},
+	};
+	const policy = new DelegationPolicy(store);
+	await withEnv({
+		...ALL_ENV,
+		PI_DELEGATION_BAND_PERCENT: "40",
+	}, () => {
+		reads = 0;
+		assertEq(policy.bandPercent(), 40, "the environment wins");
+		assertEq(reads, 1, "the runtime reads the section once");
+		reads = 0;
+		let storedReads = 0;
+		const resolved = policy.resolveBand(() => {
+			storedReads++;
+			return 30;
+		});
+		assertEq(resolved.value, 40, "the dock environment also wins");
+		assertEq(resolved.pinned, true, "the dock environment is pinned");
+		assertEq(storedReads, 0, "the dock skips the stored read");
+	});
+});
+
+test("settings: a custom legacy env pins without overriding the fallback",
+	async () => {
+	const dir = join(scratchDir(), "legacy-pin-agent");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "settings.json");
+	writeFileSync(file, JSON.stringify({ piDaemon: {} }) + "\n");
+	const overridden = (): DaemonSettingsPresenter => {
+		const presenter = new DaemonSettingsPresenter();
+		const stock = presenter.specs();
+		presenter.specs = () => stock.map((spec) =>
+			spec.id === "offload.enabled"
+				? {
+					...spec,
+					env: "PI_SETTINGS_LEGACY_MAIN",
+					legacyEnv: "PI_SETTINGS_LEGACY_OLD",
+				}
+				: spec);
+		return presenter;
+	};
+	await withEnv({
+		...ALL_ENV,
+		PI_CODING_AGENT_DIR: dir,
+		PI_SETTINGS_LEGACY_MAIN: undefined,
+		PI_SETTINGS_LEGACY_OLD: "invalid",
+	}, () => {
+		const row = overridden().rows()
+			.find((candidate) => candidate.id === "offload.enabled")!;
+		assertEq(row.value, "on", "an invalid legacy spelling falls through");
+		assertEq(row.label, "Offload enabled (env-pinned)",
+			"an off-word legacy still pins the row");
+	});
+	writeFileSync(file, JSON.stringify({
+		piDaemon: { offload: { enabled: false } },
+	}) + "\n");
+	await withEnv({
+		...ALL_ENV,
+		PI_CODING_AGENT_DIR: dir,
+		PI_SETTINGS_LEGACY_MAIN: undefined,
+		PI_SETTINGS_LEGACY_OLD: "on",
+	}, () => {
+		const row = overridden().rows()
+			.find((candidate) => candidate.id === "offload.enabled")!;
+		assertEq(row.value, "off", "the stored value wins over legacy");
+		assertEq(row.label, "Offload enabled (env-pinned)",
+			"the legacy pin suffix remains");
+	});
+});
+
+test("settings: the command edits a numeric row and reports the save",
+	async () => {
+	const dir = join(scratchDir(), "command-number-agent");
+	const pi = new FakePi();
+	factory(pi as never);
+	const command = pi.commands.get("daemon-settings") as {
+		handler: (args: unknown, ctx: unknown) => Promise<void>;
+	};
+	const notices: Array<{ message: string; kind?: string }> = [];
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
+		let view: DaemonSettingsView | undefined;
+		const ctx = {
+			mode: "tui",
+			ui: {
+				custom: async (render: any) => {
+					view = render(
+						{ requestRender() {} }, theme(), {}, () => {});
+					return undefined;
+				},
+				notify: (message: string, kind?: string) =>
+					notices.push({ message, kind }),
+			},
+		};
+		await command.handler([], ctx);
+		view!.selectItem("gcIdleHours");
+		view!.handleInput("\r");
+		const submenu = (view as unknown as {
+			list: {
+				submenuComponent: {
+					input: { getValue(): string; setValue(v: string): void };
+				};
+			};
+		}).list.submenuComponent;
+		assert(submenu !== undefined, "the numeric row opened an editor");
+		assertEq(submenu.input.getValue(), "168",
+			"the editor is seeded with the current value");
+		submenu.input.setValue("2");
+		view!.handleInput("\n");
+	});
+	assertEq(notices.length, 1, "exactly one notice");
+	assertEq(notices[0].kind, "info", "success reported as info");
+	assertEq(notices[0].message, "Saved Store retention (h).",
+		"the numeric change is reported");
+	const written = JSON.parse(
+		readFileSync(join(dir, "settings.json"), "utf8"));
+	assertEq(written.piDaemon.gcIdleHours, 2, "the numeric change persisted");
+});
+
+test("settings: the command cancel keeps bytes and restore clears it",
+	async () => {
+	const dir = join(scratchDir(), "command-restore-agent");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "settings.json");
+	const original = JSON.stringify({
+		theme: "dark",
+		keep: { nested: true },
+		piDaemon: { offload: { enabled: false } },
+	}) + "\n";
+	writeFileSync(file, original);
+	const pi = new FakePi();
+	factory(pi as never);
+	const command = pi.commands.get("daemon-settings") as {
+		handler: (args: unknown, ctx: unknown) => Promise<void>;
+	};
+	const notices: Array<{ message: string; kind?: string }> = [];
+	const open = async (): Promise<DaemonSettingsView> => {
+		let view: DaemonSettingsView | undefined;
+		await command.handler([], {
+			mode: "tui",
+			ui: {
+				custom: async (render: any) => {
+					view = render(
+						{ requestRender() {} }, theme(), {}, () => {});
+					return undefined;
+				},
+				notify: (message: string, kind?: string) =>
+					notices.push({ message, kind }),
+			},
+		});
+		return view!;
+	};
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
+		const cancel = await open();
+		cancel.selectItem("restoreDefaults");
+		cancel.handleInput("\r");
+		cancel.handleInput("\x1b");
+	});
+	assertEq(readFileSync(file, "utf8"), original,
+		"Cancel leaves the original bytes");
+	assertEq(notices.length, 0, "Cancel reports nothing");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
+		const restore = await open();
+		restore.selectItem("restoreDefaults");
+		restore.handleInput("\r");
+		restore.handleInput("\n");
+	});
+	assertEq(notices.length, 1, "the restore reports exactly once");
+	assertEq(notices[0].kind, "info", "the restore is reported as info");
+	assertEq(notices[0].message,
+		"Restored pi-daemon default configuration; options pinned by an " +
+			"environment variable still win.",
+		"the exact restore notice");
+	const written = JSON.parse(readFileSync(file, "utf8"));
+	assertEq(written.piDaemon, undefined, "the namespace is removed");
+	assertEq(written.theme, "dark", "the sibling theme key is preserved");
+	assertEq(written.keep.nested, true, "nested sibling keys are preserved");
 });
