@@ -50,7 +50,11 @@ export class ToolCompletionCalls {
 		const scope: CallScope = { completion: CompletionMetadata.final() };
 		return this.store.run(scope, async () => {
 			const result = await run();
-			return { ...result, details: CompletionMetadata.attach(result.details, scope.completion) };
+			return {
+				...result,
+				details: CompletionMetadata.attach(
+					result.details, scope.completion),
+			};
 		});
 	}
 }
