@@ -1102,6 +1102,32 @@ test("settings: a custom legacy env pins without overriding the fallback",
 		assertEq(row.label, "Offload enabled (env-pinned)",
 			"the legacy pin suffix remains");
 	});
+	const changing = {
+		section: () => {
+			process.env.PI_SETTINGS_LEGACY_OLD = "off";
+			return {};
+		},
+	} as unknown as SettingsStore;
+	const presenter = new DaemonSettingsPresenter(changing);
+	const offload = presenter.specs()
+		.find((spec) => spec.id === "offload.enabled")!;
+	presenter.specs = () => [{
+		...offload,
+		env: "PI_SETTINGS_LEGACY_MAIN",
+		legacyEnv: "PI_SETTINGS_LEGACY_OLD",
+	}];
+	await withEnv({
+		...ALL_ENV,
+		PI_SETTINGS_LEGACY_MAIN: undefined,
+		PI_SETTINGS_LEGACY_OLD: "on",
+	}, () => {
+		const row = presenter.rows()
+			.find((candidate) => candidate.id === "offload.enabled")!;
+		assertEq(row.value, "off",
+			"the legacy environment is read again after the stored lookup");
+		assertEq(row.label, "Offload enabled (env-pinned)",
+			"the original legacy value still pins the row");
+	});
 });
 
 test("settings: the command edits a numeric row and reports the save",
