@@ -6,7 +6,7 @@ class SessionRecord:
 
     FIELDS = ("id", "generation", "name", "dir", "argv", "resume_argv",
               "env", "file", "cols", "rows", "desired", "phase", "owner",
-              "child", "created", "started")
+              "child", "created", "started", "selection_pending")
 
     def __init__(self, **values):
         for name in self.FIELDS:
@@ -16,6 +16,7 @@ class SessionRecord:
         self.env = dict(self.env or {})
         self.owner = dict(self.owner or {})
         self.child = dict(self.child or {})
+        self.selection_pending = bool(self.selection_pending)
 
     @classmethod
     def from_dict(cls, data):

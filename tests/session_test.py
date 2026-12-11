@@ -305,7 +305,7 @@ class StoreTests(unittest.TestCase):
 
     def test_a_selector_launch_defers_collection_until_it_names_its_file(self):
         record, _ = reserve(self.store)
-        self.store._sessions[record.name].argv = ["pi", "--resume"]
+        self.store._sessions[record.name].selection_pending = True
         self.store._sessions[record.name].file = None
         removed = self.store.collect_unheld(
             [os.path.join(self.base[0], "wire.jsonl")], lambda files: files)
@@ -626,6 +626,22 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(answer["run"], "unknown",
                          "the run changed while its path was classified")
         self.assertEqual(answer["conversation"], "unknown")
+
+    def test_a_reused_name_that_resumes_is_still_choosing(self):
+        conv = os.path.join(self.base[0], "conv.jsonl")
+        open(conv, "w").close()
+        self.stop("pi-a", conv)
+        self.store.reserve("pi-a", "/tmp", ["pi", "--resume"],
+                           80, 24, None, None, ["pi"], owner())
+        first = self.store.inspect_snapshot("pi-a")
+        self.assertTrue(first["pendingSelection"],
+                        "the inherited file is not this run's choice")
+        removed = []
+        self.store.collect_unheld([conv], removed.append)
+        self.assertEqual(removed, [], "a choosing launch keeps every file")
+        self.store.announce("pi-a", "/tmp/other.jsonl")
+        self.assertFalse(self.store.inspect_snapshot("pi-a")
+                         ["pendingSelection"])
 
     def test_a_launch_that_has_not_named_its_conversation_is_no_absence(self):
         gone = os.path.join(self.base[0], "gone.jsonl")

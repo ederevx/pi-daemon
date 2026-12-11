@@ -675,9 +675,17 @@ test("a reach by the other spelling withdraws the absence", async () => {
 
   const byFile = await launched();
   byFile.reach(inspection("inactive", "absent"));
-  byFile.reachBySelector({ name: "one-session", status: "ok" });
+  byFile.reachBySelector({ name: "one-session", nodeId: "node",
+    status: "ok" });
   assertEq((await assess(pi, byFile.ctx(), gone)).isError, true,
     "an open by file names the session in its answer alone");
+
+  const scoped = await launched();
+  scoped.reach(inspection("inactive", "absent", "one-session", "worker"));
+  scoped.reachBySelector({ name: "one-session", nodeId: "node",
+    status: "ok" });
+  assertEq((await assess(pi, scoped.ctx(), gone)).isError, true,
+    "an absence on another node still refuses without local evidence");
 });
 
 test("an inspection before the launch proves nothing", async () => {

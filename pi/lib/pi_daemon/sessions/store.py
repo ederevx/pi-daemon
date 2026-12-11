@@ -180,8 +180,7 @@ class SessionStore:
 
     def _pending_selection_locked(self):
         """Whether a live launch has not yet named the file it resumed."""
-        return any(record.live() and not record.file
-                   and _selects_conversation(record.argv)
+        return any(record.live() and record.selection_pending
                    for record in self._sessions.values())
 
     def file_of(self, name):
@@ -309,6 +308,11 @@ class SessionStore:
                 child={},
                 created=now,
                 started=None,
+                # The command says whether this generation still has to
+                # choose: a reused name may already carry the previous
+                # run's file, which is not proof that this one chose it.
+                selection_pending=bool(_selects_conversation(argv)
+                                       and not _named_file(argv, dir_)),
             )
             self._sessions[name] = record
             self._run_keys[name] = record.id
@@ -410,6 +414,7 @@ class SessionStore:
             if record is None or not record.live():
                 raise SessionError("no-session")
             record.file = file
+            record.selection_pending = False
             if argv:
                 record.resume_argv = list(argv)
             self._files[name] = file
@@ -830,10 +835,14 @@ def _canonical(file):
 
 def _selects_conversation(argv):
     """Whether a launch resumes a conversation by a selector pi resolves."""
-    for arg in argv or ():
+    for index, arg in enumerate(argv or ()):
         if arg == "--":
             return False
-        if arg in ("--resume", "-r", "--continue", "-c"):
+        if arg in ("--resume", "--continue"):
+            return True
+        # The short forms are only pi's when they lead: `sh -c` is not a
+        # resume, and a command that follows an option is its value.
+        if index == 0 and arg in ("-r", "-c"):
             return True
     return False
 

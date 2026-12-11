@@ -195,7 +195,7 @@ export class DelegationRegistry {
 		// the answer's own name is the only thing to withdraw by.
 		const aim = reach.name ?? canonical;
 		if (aim === undefined) return;
-		const node = found ? answer.nodeId ?? reach.node : reach.node;
+		const node = answer?.nodeId ?? reach.node;
 		if (!found) {
 			const spellings = canonical ? [canonical]
 				: [aim, DelegationRegistry.alias(aim)];
