@@ -1177,42 +1177,47 @@ test("daemon: an offer raised mid-run is never answered", async () => {
   });
 });
 
-test("daemon: a matching message in an unrelated turn is refused", async () => {
+test("daemon: a steering delivery never binds the offer", async () => {
   const state = join(scratchDir(), "gc-reap-other");
   await hosted("pi-gcother", async () => {
     await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
       const pi = new MockPi();
-      // The daemon refuses an answer from a turn the offer never raised:
-      // the session must survive it.
-      pi.exec = async (file: string, args: string[]) => {
-        pi.execCalls.push({ file, args });
-        return { code: 1, stdout: "", stderr: "stale turn", killed: false };
-      };
       factory(pi as never);
       await pi.sessionStarters[1]({ reason: "startup" });
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcother.json");
       writeReapRequest(sig, "other-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
-      // Another extension's custom message starts a run of its own; the
-      // offer is not bound by it.
+      // Another extension's custom prompt starts the run; the offer is not
+      // bound by it.
+      await lastListener(pi, "agent_start")?.({}, undefined);
       await deliver(pi, { customType: "someone-else",
         details: { requestId: "other-1" } });
-      await lastListener(pi, "agent_start")?.({}, undefined);
       const tool = pi.tools.get("daemon_gc_reap");
       assert(tool !== undefined, "gc reap tool registered");
       const c = ctx();
-      const unbound = await tool.execute(
+      const foreign = await tool.execute(
         "call-1", {}, undefined, undefined, c as never);
-      assert(String(unbound.content[0].text).includes("did not raise"),
-        "a foreign custom message binds nothing");
-      // Delivering the offer's own message inside that unrelated run binds
-      // it by identity, and the daemon still refuses the answer.
+      assert(String(foreign.content[0].text).includes("did not raise"),
+        "a foreign custom prompt binds nothing");
+      // The offer's own message delivered into that same run is steering,
+      // not the run's prompt, so it binds nothing either.
       await deliver(pi, pi.sentMessages[0]);
-      const refused = await tool.execute(
+      const steering = await tool.execute(
         "call-2", {}, undefined, undefined, c as never);
-      assert(String(refused.content[0].text).includes("did not accept"),
-        "the daemon refuses a turn that raised no offer");
-      assertEq(c.shutdownCalled, undefined, "a refusal keeps the session");
+      assert(String(steering.content[0].text).includes("did not raise"),
+        "steering into a run is not that run's prompt");
+      assertEq(pi.execCalls.filter(
+        (call) => call.args.includes("gc-reap-ack")).length, 0,
+        "no acknowledgement is sent for a run the offer never raised");
+      assertEq(c.shutdownCalled, undefined, "the session stays running");
+      // A genuine courtesy run still binds and answers.
+      await settleRun(pi);
+      writeReapRequest(sig, "other-2");
+      await waitFor(() => pi.messages.length === 2,
+        "a fresh offer is surfaced");
+      await answerTurn(pi);
+      await tool.execute("call-3", {}, undefined, undefined, c as never);
+      assertEq(c.shutdownCalled, true, "its own prompt answers the offer");
     });
   });
 });

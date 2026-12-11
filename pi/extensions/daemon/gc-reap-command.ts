@@ -12,6 +12,9 @@ export class GcReapCommand {
 	private pending: { requestId: string; path: string;
 		surfaced: boolean; bound: boolean } | null = null;
 	private running = false;
+	/** Whether this run's first message has already been delivered: only an
+	 *  initiating prompt can be the courtesy turn, never later steering. */
+	private opened = false;
 	private readonly watcher: GcReapWatcher;
 
 	constructor(
@@ -60,6 +63,7 @@ export class GcReapCommand {
 		this.pi.on("session_start", async () => {
 			this.pending = null;
 			this.running = false;
+			this.opened = false;
 			this.watcher.start();
 		});
 		this.pi.on("session_shutdown", async () => {
@@ -73,10 +77,14 @@ export class GcReapCommand {
 	bindTurns(): void {
 		this.pi.on("message_start", async (event) => {
 			const message = event?.message;
+			// Only the run's initiating prompt may bind: a message delivered
+			// into a run already under way is steering, whatever it names.
+			if (this.opened) return;
+			this.opened = true;
 			if (message?.role !== "custom"
 				|| message.customType !== "daemon-gc-reap") return;
-			// Only the offer this message names is bound: another extension's
-			// custom message leaves it unbound.
+			// The offer is bound by the very message that started this run:
+			// another source's custom message leaves it unbound.
 			const offer = this.pending;
 			if (offer && message.details?.requestId === offer.requestId) {
 				offer.bound = true;
@@ -92,10 +100,13 @@ export class GcReapCommand {
 		});
 		this.pi.on("agent_start", async () => {
 			this.running = true;
+			this.opened = false;
 		});
 		this.pi.on("agent_settled", async () => {
 			this.running = false;
-			if (this.pending?.bound) this.pending = null;
+			// A settled run leaves nothing to answer: an offer bound inside
+			// it was consumed, and one whose turn passed is already spent.
+			this.pending = null;
 		});
 	}
 
