@@ -53,8 +53,6 @@ import {
 	keyHint,
 	type BashOperations,
 } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
 import {
 	Box,
 	matchesKey,
@@ -75,11 +73,11 @@ import { RunStatePublisher } from "./session-state/publisher.ts";
 import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
 import { DaemonTasks } from "./offload/daemon-tasks.ts";
 import { DaemonTasksDock } from "./offload/daemon-tasks-dock.ts";
+import { DaemonTasksTool } from "./offload/daemon-tasks-tool.ts";
 import { OffloadedBash } from "./offload/offloaded-bash.ts";
 import { SleepGuard } from "./offload/sleep-guard.ts";
 import { SessionKey } from "./offload/session-key.ts";
 import { TicketNotification } from "./offload/ticket-notification.ts";
-import { TicketWaits } from "./offload/ticket-waits.ts";
 import type { Ticket } from "./offload/ticket-record.ts";
 import { TicketResult } from "./offload/ticket-result.ts";
 import { TicketClient } from "./offload/ticket-client.ts";
@@ -88,7 +86,6 @@ import type {
 	TicketCost,
 	TicketUsage,
 } from "./offload/ticket-record.ts";
-import { TicketStreamView } from "./tickets/stream-view.ts";
 
 /** pi-rc exit codes: 4 = unreachable before any request landed (safe to
  *  run the task locally); 7 = the request was sent but the outcome is
@@ -125,8 +122,6 @@ export default function (pi: ExtensionAPI) {
 	const tasks = new DaemonTasks(new ProcessRunner(exec), (message, options) => {
 		void pi.sendMessage(message, options);
 	});
-	const streamView = new TicketStreamView();
-	const waits = new TicketWaits(tasks);
 	// Completion card: pi's custom-message shell, one line collapsed
 	// (outcome-colored) and the full result when the user expands it.
 	pi.registerMessageRenderer("daemon-task", (message, { expanded, outputPad }, theme) => {
@@ -188,136 +183,7 @@ export default function (pi: ExtensionAPI) {
 	]);
 	const stopCompletionService = completionService.start();
 
-	// -- explicit task management tool -----------------------------------
-
-	pi.registerTool({
-		name: "daemon_tasks",
-		label: "daemon tasks",
-		description:
-			"Manage pi-daemon tickets (submit, status, result, watch, " +
-			"cancel, remove, list). Call pre_daemon for the " +
-			"catalog and conventions.",
-		promptGuidelines: [
-			"Prefer daemon_tasks submit for builds, test suites, downloads " +
-				"and other long-running commands: you keep working " +
-				"immediately and the full result is delivered to you when " +
-				"the task finishes. A blocking result wait is interruptible " +
-				"and steerable; the ticket keeps running and its result is " +
-				"still delivered on completion.",
-			"A command whose point is to wait - a `sleep` or a polling " +
-				"loop - is refused for submit too: submit real work and let " +
-				"its result steer in, or block with `daemon_tasks result " +
-				"<id> wait=<seconds>`.",
-		],
-		parameters: Type.Object({
-			action: StringEnum(["submit", "status", "result", "watch", "cancel", "remove", "list"] as const),
-			command: Type.Optional(Type.String({ description: "Shell command (submit)" })),
-			cwd: Type.Optional(Type.String({ description: "Working directory (submit; default session cwd)" })),
-			timeout: Type.Optional(Type.Number({ description: "Daemon-side timeout in seconds (submit)" })),
-			id: Type.Optional(Type.String({ description: "Ticket id (status/result/watch/cancel)" })),
-			ids: Type.Optional(Type.Array(Type.String(), {
-				maxItems: 8,
-				description: "Ticket ids for a multi-ticket result/watch (up to 8; ids wins over id)",
-			})),
-			wait: Type.Optional(Type.Number({ description: "Seconds to actively wait for result (result; default 0)" })),
-		}),
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			if (disabled()) {
-				throw new Error("Command offloading is disabled (PI_OFFLOAD=off or piDaemon.offload.enabled=false)");
-			}
-			const sessionFile = ctx?.sessionManager?.getSessionFile?.() ?? null;
-			switch (params.action) {
-				case "submit": {
-					if (!params.command) {
-						throw new Error("submit needs a command");
-					}
-					if (guard.blocks(params.command)) {
-						throw new Error(
-							"[pi-daemon] refused `sleep` in daemon_tasks submit: " +
-							"a ticket whose point is to wait has no work for the " +
-							"daemon to own - submit real work and let its result " +
-							"steer in, or block with daemon_tasks result <id> " +
-							"wait=<seconds>.",
-						);
-					}
-					const id = await tasks.submit(
-						sessionFile,
-						params.cwd || ctx?.cwd || process.cwd(),
-						params.command,
-						{},
-						params.timeout,
-					);
-					return {
-						content: [{
-							type: "text",
-							text: `ticket ${id} queued: ${params.command}\n` +
-								`The result will be delivered automatically when it finishes; ` +
-								`daemon_tasks status/result ${id} checks or fetches it sooner.`,
-						}],
-						details: { ticketId: id },
-					};
-				}
-				case "status": {
-					if (!params.id) throw new Error("status needs a ticket id");
-					const ticket = await tasks.status(params.id);
-					return {
-						content: [{ type: "text", text: formatResult(ticket, "") }],
-						details: { ticket },
-					};
-				}
-				case "result":
-					return await waits.result(params, {
-						signal,
-						onUpdate,
-						yieldNow: () => Boolean(ctx?.hasPendingMessages?.()),
-					});
-				case "watch":
-					return await waits.watch(params, {
-						signal,
-						onUpdate,
-						yieldNow: () => Boolean(ctx?.hasPendingMessages?.()),
-					});
-				case "cancel": {
-					if (!params.id) throw new Error("cancel needs a ticket id");
-					const ticket = await tasks.cancel(params.id);
-					return {
-						content: [{
-							type: "text",
-							text: `ticket ${ticket.id} ${ticket.status}` +
-								(ticket.error ? ` (${ticket.error})` : ""),
-						}],
-						details: { ticket },
-					};
-				}
-			case "remove": {
-					if (!params.id) throw new Error("remove needs a ticket id");
-					await tasks.client.remove(params.id);
-					return {
-						content: [{ type: "text", text: `ticket ${params.id} removed` }],
-						details: undefined,
-					};
-				}
-				case "list": {
-					const tickets = await tasks.list(sessionFile);
-					if (!tickets.length) {
-						return {
-							content: [{ type: "text", text: "no tickets for this session" }],
-							details: undefined,
-						};
-					}
-					const lines = tickets.map((t) =>
-						`${t.id}\t${t.status}\t${t.command.length > 80 ? t.command.slice(0, 77) + "..." : t.command}`);
-					return {
-						content: [{ type: "text", text: lines.join("\n") }],
-						details: { tickets },
-					};
-				}
-			}
-			throw new Error(`unknown action: ${String(params.action)}`);
-		},
-		renderResult: (result, options, theme, context) =>
-			streamView.render(result, options, theme, context),
-	});
+	new DaemonTasksTool(tasks, policy, guard).register(pi);
 
 	pi.on("session_start", async (_event, ctx) => {
 		RunStatePublisher.shared.resume();
