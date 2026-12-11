@@ -1839,11 +1839,11 @@ class ReapTests(unittest.TestCase):
         self.settle(record, "busy")
         # The agent run is unchanged, so this is the second model turn of the
         # same one: the offer was raised for the first, which no longer binds.
-        first = self.store.reap_candidate(record.name)
+        first = self.store.run_state(record.name)
         self.settle(record, "busy")
-        second = self.store.reap_candidate(record.name)
+        second = self.store.run_state(record.name)
         self.assertEqual(second["run"], first["run"],
-                         "the run itself never changed")
+                         "the agent run itself never changed")
         self.assertEqual(second["turn"], first["turn"] + 1,
                          "only the model turn advanced")
         self.assertEqual(
