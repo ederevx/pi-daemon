@@ -1084,3 +1084,69 @@ test("a size threshold of 0 counts every measured task as large", async () => {
   const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
   assertEq(kept.isError, true, "so two parallel units are split");
 });
+
+test("an inspection off the branch proves nothing", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  session.reach(inspection("inactive", "absent"));
+  session.branch.pop(); // Still in the file, no longer on this branch.
+  const claim = await assess(pi, session.ctx(), { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "gone" },
+    SPLIT.units[1],
+  ] });
+  assertEq(claim.isError, true, "another branch's evidence does not count");
+});
+
+test("a launch on an unknown node cannot be proved gone", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0] },
+    session: { name: "one-session" },
+  });
+  session.reach({ ...inspection("inactive", "absent"), nodeId: undefined });
+  const claim = await assess(pi, session.ctx(), { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "gone" },
+    SPLIT.units[1],
+  ] });
+  assertEq(claim.isError, true, "two unknown nodes are not the same node");
+});
+
+test("an older version's receipt stops counting but keeps its ids", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  session.receipt({ ...SPLIT, version: 0, units: [
+    { id: "one", work: "first unit", agentId: "one-legacy" },
+  ] });
+  const answer = await assessed(pi, session, SPLIT);
+  assertEq(agentIds(answer)[0], "one-legacy", "the unit keeps its id");
+  assertMatches(answer.content[0].text, /delegation contract v/,
+    "the terms are read again");
+});
+
+test("routes list assignments, then other sessions, then the never started", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  for (const agentId of [ids[0], "ad-hoc"]) {
+    session.spawn({
+      status: "spawned",
+      agent: { agentId, nodeId: "node" },
+      session: { name: `${agentId}-session` },
+    });
+  }
+  const answer = await assessed(pi, session, { ...SPLIT, units: [
+    SPLIT.units[0],
+    { id: "four", work: "fourth unit", after: [] },
+  ] });
+  assertMatches(answer.content[0].text,
+    /Sessions:\n- one: reuse\.[^\n]*\n- four: spawn\.[^\n]*\n- also yours: ad-hoc\.\n- never started: two\./);
+});
