@@ -561,10 +561,10 @@ test("fresh replaces the id only under the evidence it names", async () => {
     undefined, "the new id launches");
 });
 
-const inspection = (run: string, conversation: string) => ({
+const inspection = (run: string, conversation: string, node = "node") => ({
   kind: "session-inspection",
   name: "one-session",
-  nodeId: "node",
+  nodeId: node,
   run,
   conversation,
 });
@@ -681,10 +681,12 @@ test("a reach by the other spelling withdraws the absence", async () => {
     "an open by file names the session in its answer alone");
 
   const scoped = await launched("worker");
-  scoped.reach(inspection("inactive", "absent", "one-session", "worker"));
+  scoped.reach(inspection("inactive", "absent", "worker"));
+  assertEq((await assess(pi, scoped.ctx(), gone)).isError, undefined,
+    "the worker's own inspection authorizes its launch");
   scoped.reachBySelector({ name: "one-session", nodeId: "node",
     status: "ok" });
-  assertEq((await assess(pi, scoped.ctx(), gone)).isError, true,
+  assertEq((await assess(pi, scoped.ctx(), gone)).isError, undefined,
     "the worker's absence survives an open that answered for node");
 });
 

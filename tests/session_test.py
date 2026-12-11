@@ -656,10 +656,16 @@ class ListingTests(unittest.TestCase):
             self.assertTrue(self.store.inspect_snapshot(name)
                             ["pendingSelection"],
                             "%s is read past the launcher's shell seam" % flag)
-        record, _ = self.store.reserve("pi-sh", "/tmp", ["sh", "-c", "true"],
-                                       80, 24, None, None, ["sh"], owner())
-        self.assertFalse(record.selection_pending,
-                         "a shell's -c is not a resume")
+        for arguments, why in (
+                (launcher.pi_argv([]), "no arguments selects nothing"),
+                (launcher.pi_argv(["--", "-r"]),
+                 "an argument after the separator is Pi's own"),
+                (["sh", "-c", "true"], "a shell's -c is not a resume"),
+                (["sh", "-c", "true", "-r"], "nor a trailing -r")):
+            record, _ = self.store.reserve(
+                "pi-neg", "/tmp", arguments, 80, 24, None, None, arguments,
+                owner())
+            self.assertFalse(record.selection_pending, why)
 
     def test_a_launch_that_has_not_named_its_conversation_is_no_absence(self):
         gone = os.path.join(self.base[0], "gone.jsonl")
