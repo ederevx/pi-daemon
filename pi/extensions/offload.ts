@@ -76,7 +76,12 @@ import { ToolCompletionService } from "./completion/service.ts";
 import { ToolCompletionTool } from "./completion/tool.ts";
 import { OffloadPolicy } from "./settings/offload-policy.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
-import { TicketFeed, type StreamDetail } from "./tickets/ticket-feed.ts";
+import type {
+	Ticket,
+	TicketCost,
+	TicketUsage,
+} from "./offload/ticket-record.ts";
+import { TicketFeed } from "./tickets/ticket-feed.ts";
 import { TicketGroupWait, type GroupOutcome, WaitCancelled } from "./tickets/group-wait.ts";
 import { outcomeColor, TicketStreamView } from "./tickets/stream-view.ts";
 
@@ -90,48 +95,8 @@ const EXIT_AMBIGUOUS = 7;
 /** Longest single ticket-wait round trip, in seconds. */
 const WAIT_CHUNK_SECONDS = 300;
 
-export interface TicketCost {
-	input?: number;
-	output?: number;
-	cacheRead?: number;
-	cacheWrite?: number;
-	total?: number;
-}
+export type { Ticket, TicketCost, TicketUsage } from "./offload/ticket-record.ts";
 
-export interface TicketUsage {
-	input?: number;
-	output?: number;
-	cacheRead?: number;
-	cacheWrite?: number;
-	totalTokens?: number;
-	cost?: TicketCost;
-}
-
-/** One ticket record as the daemon stores and returns it. */
-export interface Ticket {
-	id: string;
-	session: string;
-	cwd: string;
-	command: string;
-	status: "running" | "done" | "failed" | "cancelled" | "lost";
-	kind?: "shell";
-	created: number;
-	started: number;
-	finished: number | null;
-	exit: number | null;
-	term: number | null;
-	truncated: boolean;
-	error: string | null;
-	timeout?: number | null;
-	usage?: TicketUsage;
-	cost?: TicketCost;
-	input?: number;
-	cacheRead?: number;
-	cacheWrite?: number;
-	totalTokens?: number;
-	final_message?: string;
-	output?: string;
-}
 
 /** Error thrown when the daemon cannot be reached or misbehaves.
  *  ambiguous=true means the request may have been acted on already. */
