@@ -12,20 +12,13 @@
  */
 
 import type { TicketStream } from "./ticket-stream.ts";
+import {
+	TicketOutcome,
+	type FeedTicket,
+} from "./ticket-state.ts";
 import { Utf8Tail } from "../shared/utf8-tail.ts";
 
-export type TicketState = "running" | "done" | "failed" | "cancelled" | "lost";
-
-/** The ticket fields the feed reads; offload.ts's Ticket satisfies this
- *  structurally, so the feed never imports it. */
-export interface FeedTicket {
-	id: string;
-	command: string;
-	status: TicketState;
-	exit: number | null;
-	error: string | null;
-	started: number;
-}
+export type { FeedTicket, TicketState } from "./ticket-state.ts";
 
 /** One stream as the TUI renderer draws it. */
 export interface StreamDetail {
@@ -140,7 +133,7 @@ export class TicketFeed {
 	/** The legacy running wording keeps the single-ticket snapshot
 	 *  byte-compatible with the old wait status line. */
 	private header(ticket: FeedTicket): string {
-		if (ticket.status === "running") {
+		if (TicketOutcome.isRunning(ticket.status)) {
 			return `waiting for ticket ${ticket.id} ` +
 				`(${Math.round(this.waitSeconds)}s elapsed)`;
 		}

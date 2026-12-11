@@ -21,7 +21,12 @@ import {
 	type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
-import type { StreamDetail, TicketState } from "./ticket-feed.ts";
+import type { StreamDetail } from "./ticket-feed.ts";
+import {
+	TicketOutcome,
+	type OutcomeRole,
+	type TicketState,
+} from "./ticket-state.ts";
 
 /** pi's collapsed result preview: FALLBACK_PREVIEW_LINES in its
  *  interactive tool-execution component. */
@@ -32,21 +37,14 @@ const PARTIAL_LINES = 12;
 const MAX_STREAMS = 8;
 const COMMAND_CHARS = 60;
 
-type OutcomeRole = "error" | "warning" | "success" | "dim";
-
 /** The part of pi's render context this view reads. */
 export interface StreamViewSlot {
 	lastComponent?: unknown;
 }
 
-/** The outcome color shared with the delivery card: error for a nonzero
- *  exit or a failure, warning for cancelled or lost, success for a
- *  clean finish, and dim while running. */
+/** The outcome color shared with the delivery card. */
 export function outcomeColor(state: TicketState, exit: number | null): OutcomeRole {
-	if (state === "failed" || (exit !== null && exit !== 0)) return "error";
-	if (state === "cancelled" || state === "lost") return "warning";
-	if (state === "done") return "success";
-	return "dim";
+	return TicketOutcome.color(state, exit);
 }
 
 export class TicketStreamView {

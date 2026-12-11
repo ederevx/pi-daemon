@@ -15,6 +15,7 @@
 
 import { TicketStream, type OutputSource } from "./ticket-stream.ts";
 import type { FeedTicket, TicketFeed } from "./ticket-feed.ts";
+import { TicketOutcome } from "./ticket-state.ts";
 
 export type WaitMode = "first" | "all";
 
@@ -116,12 +117,14 @@ export class TicketGroupWait {
 				previous = records;
 				for (const id of options.ids) {
 					const ticket = records.get(id)!;
-					if (ticket.status !== "running") options.onObserved?.(ticket);
+					if (!TicketOutcome.isRunning(ticket.status)) {
+						options.onObserved?.(ticket);
+					}
 				}
 				const running = options.ids.filter(
-					(id) => records.get(id)!.status === "running");
+					(id) => TicketOutcome.isRunning(records.get(id)!.status));
 				const completed = options.ids.filter(
-					(id) => records.get(id)!.status !== "running");
+					(id) => !TicketOutcome.isRunning(records.get(id)!.status));
 				const satisfied = options.mode === "first"
 					? completed.length > 0
 					: running.length === 0;
