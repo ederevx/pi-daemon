@@ -87,9 +87,8 @@ import {
 	rmSync,
 	watch,
 } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type {
 	ExecOptions,
 	ExtensionAPI,
@@ -110,149 +109,17 @@ import { RunStatePublisher } from "./session-state/publisher.ts";
 import { EndpointResolver } from "./services/discovery.ts";
 import { ControlEndpoint } from "./control/endpoint.ts";
 import { ControlExchange } from "./control/exchange.ts";
+import { PythonInterpreter, windowlessCandidates } from "./daemon/interpreter.ts";
+import {
+	RuntimeLayout,
+	resolvePiRc,
+	stateHome,
+	reloadSignalDir,
+} from "./daemon/paths.ts";
+import { ProcessRunner } from "./daemon/process-runner.ts";
 
-/** pi-rc: always the installed launcher, which selects the active
- *  generation from the installer's manifest. A clone's own copy would
- *  follow the checkout rather than the installed release and skip the
- *  installed defaults. */
-export function resolvePiRc(): string {
-	return join(process.env.HOME || homedir(), ".local", "bin", "pi-rc");
-}
-
-/** The daemon entry: the installed launcher for the same reason. */
-function resolveDaemon(): string {
-	return join(process.env.HOME || homedir(), ".local", "bin", "pi-daemon");
-}
-
-/** The daemon's state home for the log path, mirroring RuntimeLayout. */
-export function stateHome(platform: string = process.platform): string {
-	if (process.env.XDG_STATE_HOME) return process.env.XDG_STATE_HOME;
-	if (platform === "win32") {
-		return process.env.LOCALAPPDATA || homedir();
-	}
-	return join(process.env.HOME || homedir(), ".local", "state");
-}
-
-/** The daemon's state root as this session's daemon publishes it. The
- *  service passes PI_DAEMON_STATE_DIR to every child it starts, so a
- *  hosted session reads the root of the daemon hosting it rather than
- *  assuming where that daemon keeps its state; the legacy path is the
- *  fallback for the daemon that never set the variable. */
-export function daemonStateDir(
-	platform: string = process.platform,
-): string {
-	return process.env.PI_DAEMON_STATE_DIR
-		|| join(stateHome(platform), "pi-pty-host");
-}
-
-/** The directory the daemon leaves this session's reload requests in,
- *  mirroring the service's SessionReload (state root/extensions-reload/
- *  <name>/<round>.json: each round writes its own file, so a delayed
- *  consumer can never take a later round's request). Empty outside
- *  hosting: only hosted sessions are ever signaled. */
-export function reloadSignalDir(
-	session: string = process.env.PI_HOSTED_SESSION || "",
-	platform: string = process.platform,
-): string {
-	if (!session) return "";
-	return join(daemonStateDir(platform), "extensions-reload", session);
-}
-
-/** The daemon's per-session GC reap-request file. Empty outside hosting:
- *  only hosted sessions are ever asked. The daemon writes it under the
- *  state root it passes to every child (PI_DAEMON_STATE_DIR), not under
- *  the legacy agent-wide state home, so an older extension watching the
- *  retired location can never answer a new request. */
-export function gcReapRequestPath(
-	session: string = process.env.PI_HOSTED_SESSION || "",
-	platform: string = process.platform,
-): string {
-	if (!session) return "";
-	return join(daemonStateDir(platform), "reap-offers", `${session}.json`);
-}
-
-/** Resolve a Python interpreter without a platform branch. */
-function resolvePython(): string {
-	if (process.env.PYTHON) return process.env.PYTHON;
-	for (const candidate of ["python3", "python", "py"]) {
-		try {
-			const probe = spawnSync(candidate, ["--version"], {
-				stdio: "ignore",
-				windowsHide: true,
-			});
-			if (probe.status === 0) return candidate;
-		} catch {
-			// try the next candidate
-		}
-	}
-	return "python3";
-}
-
-/** The GUI-subsystem twin candidates for a Python interpreter, in
- *  preference order. Mirrors pi-teams' WindowlessPython mapping so a
- *  detached daemon never flashes a console window on Windows. */
-export function windowlessCandidates(interpreter: string): string[] {
-	const lower = interpreter.toLowerCase();
-	const candidates: string[] = [];
-	if (lower.endsWith("python.exe")) {
-		candidates.push(
-			interpreter.slice(0, -"python.exe".length) + "pythonw.exe");
-	} else if (lower.endsWith("python3.exe")) {
-		candidates.push(
-			interpreter.slice(0, -"python3.exe".length) + "pythonw.exe");
-	}
-	if (lower === "python" || lower === "python.exe") {
-		candidates.push("pythonw");
-	}
-	if (lower === "py" || lower === "py.exe") candidates.push("pyw");
-	candidates.push("pythonw");
-	return candidates;
-}
-
-/** The windowless Python to launch the detached daemon with: the
- *  GUI-subsystem twin of the resolved interpreter first, then the
- *  windowless names, then the interpreter itself as a last resort. */
-function resolveWindowlessPython(): string {
-	if (process.platform !== "win32") return resolvePython();
-	const base = resolvePython();
-	for (const candidate of windowlessCandidates(base)) {
-		if (candidate === base) continue;
-		try {
-			const probe = spawnSync(candidate, ["-c", "pass"], {
-				stdio: "ignore",
-				windowsHide: true,
-			});
-			if (probe.status === 0) return candidate;
-		} catch {
-			// try the next candidate
-		}
-	}
-	return base;
-}
-
-/** Launches a bundled Python console script through the OS launcher:
- *  POSIX execs the shebang'd file directly, while Windows has no shebang
- *  and must exec the (windowless) interpreter with the file as its first
- *  argument. One seam so every extension launches scripts identically. */
-export class ProcessRunner {
-	constructor(
-		private readonly exec: (
-			file: string,
-			args: string[],
-			options?: ExecOptions,
-		) => Promise<any>,
-		private readonly platform: string = process.platform,
-		private readonly interpreter: () => string = resolveWindowlessPython,
-	) {}
-
-	/** Run `file` with `args` under this platform's launcher. */
-	run(file: string, args: string[], options?: ExecOptions): Promise<any> {
-		if (this.platform === "win32") {
-			return this.exec(this.interpreter(), [file, ...args], options);
-		}
-		return this.exec(file, args, options);
-	}
-}
+export { ProcessRunner, resolvePiRc, stateHome, reloadSignalDir };
+export { windowlessCandidates };
 
 /** One line of the daemon's announce reply, parsed. */
 interface Handoff {
@@ -310,7 +177,7 @@ export class DaemonSupervisor {
 	private starting = false;
 
 	constructor(
-		daemonPath: string = resolveDaemon(),
+		daemonPath: string = new RuntimeLayout().daemon(),
 		platform: string = process.platform,
 		runner: ProcessRunner = new ProcessRunner(async () => ({
 			code: 1, stdout: "", stderr: "", killed: false,
@@ -389,7 +256,7 @@ export class DaemonSupervisor {
 
 	/** Spawn the detached windowless daemon (test seam). */
 	protected spawnDetached(log: number): any {
-		const child = spawn(resolveWindowlessPython(),
+		const child = spawn(new PythonInterpreter().windowless(),
 			[this.daemonPath], {
 				detached: true,
 				windowsHide: true,
@@ -404,7 +271,7 @@ export class DaemonSupervisor {
 		if (this.starting) return false;
 		this.starting = true;
 		try {
-			const logDir = join(stateHome(), "pi-pty-host");
+			const logDir = new RuntimeLayout().legacyStateDir();
 			mkdirSync(logDir, { recursive: true });
 			const log = openSync(join(logDir, "daemon.log"), "a");
 			try {
@@ -728,7 +595,8 @@ export class RcBackground {
 		// Default supervisor shares this app's exec and platform so its
 		// systemd probes and detached spawn follow the injected reality.
 		this.supervisor = supervisor
-			?? new DaemonSupervisor(resolveDaemon(), platform, this.runner);
+			?? new DaemonSupervisor(new RuntimeLayout().daemon(), platform,
+				this.runner);
 		this.platform = platform;
 		this.piRc = resolvePiRc();
 	}
@@ -1188,7 +1056,7 @@ export default function (pi: ExtensionAPI) {
 	// offer and only then shuts the session down.
 	let pendingReap: string | null = null;
 	const gcReapWatcher = new GcReapWatcher(
-		gcReapRequestPath(), (_name, path, requestId) => {
+		new RuntimeLayout().gcReapRequest(), (_name, path, requestId) => {
 			// The turn this starts publishes its own busy state through the
 			// agent_start hook, so the record never reads idle while the
 			// agent answers the offer.
