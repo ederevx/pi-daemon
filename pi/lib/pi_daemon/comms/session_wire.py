@@ -60,6 +60,7 @@ class SessionWire:
                     "comms.session.conversations": self.conversations}
         if control:
             handlers.update({"comms.session.open": self.open,
+                             "comms.session.inspect": self.inspect,
                              "comms.session.input": self.input,
                              "comms.session.stop": self.stop})
         return handlers
@@ -87,6 +88,11 @@ class SessionWire:
         file, dir_ = self._target(params)
         answer = self._call(self._sessions.open, file, dir_)
         return dict(answer, nodeId=self._node_id)
+
+    def inspect(self, _sender, params):
+        """Whether one named session runs and still owns a conversation."""
+        answer = self._call(self._sessions.inspect, self._name(params))
+        return dict(answer, kind="session-inspection", nodeId=self._node_id)
 
     def input(self, _sender, params):
         name = self._name(params)

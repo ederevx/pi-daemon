@@ -126,8 +126,8 @@ export class CommsSessionTools {
 				"reaches a peer; without it this node answers.",
 			parameters: Type.Object({
 				action: Type.Optional(Type.Union(
-					[Type.Literal("open"), Type.Literal("stop")],
-					{ description: "Open a conversation (default) or stop one." },
+					[Type.Literal("open"), Type.Literal("inspect"), Type.Literal("stop")],
+					{ description: "Inspect, open (default) or stop one." },
 				)),
 				name: Type.Optional(Type.String({
 					description: "A hosted session's name.",
@@ -232,6 +232,11 @@ export class CommsSessionTools {
 			if (!params.name) {
 				return CommsSessionTools.refusal(
 					"comms_reach action stop takes the hosted session's name.");
+			}
+		} else if (action === "inspect") {
+			if (!params.name) {
+				return CommsSessionTools.refusal(
+					"comms_reach action inspect takes the hosted session's name.");
 			}
 		} else if (named.length !== 1) {
 			return CommsSessionTools.refusal(
@@ -416,6 +421,7 @@ export class CommsSessionTools {
 				command: outcome.command,
 				argv: outcome.argv,
 				exitCode: outcome.exitCode,
+				answer: outcome.answer,
 			},
 		};
 	}

@@ -100,6 +100,32 @@ class SessionService:
         """The stopped name a conversation can be hosted under, if any."""
         return self._store.stopped_holder(file)
 
+    def inspect(self, name):
+        """Whether one name runs, and whether its conversation survives.
+
+        Absence is claimed only from evidence: a stored path that is gone and
+        that no other live run holds. A name with no retained record, and one
+        whose path is unknown or unreadable, are unknown rather than absent.
+        """
+        canonical = self._store.resolve(name)
+        if canonical is None:
+            return {"name": name, "run": "inactive", "conversation": "unknown"}
+        record = self._store.get(canonical)
+        run = "live" if record is not None and record.live() else "inactive"
+        file = self._store.file_of(canonical)
+        if not file:
+            return {"name": canonical, "run": run, "conversation": "unknown"}
+        try:
+            present = os.path.isfile(file)
+        except OSError:
+            return {"name": canonical, "run": run, "conversation": "unknown"}
+        if present:
+            return {"name": canonical, "run": run, "conversation": "present"}
+        elsewhere = [held for held in self._store.holders(file)
+                     if held[0] != canonical]
+        return {"name": canonical, "run": run,
+                "conversation": "present" if elsewhere else "absent"}
+
     def attach_plan(self, name, cols, rows):
         """Resolve an attach without taking the socket yet."""
         record = self._record(name, live=True)

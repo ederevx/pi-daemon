@@ -463,6 +463,8 @@ def _run_session(command, options):
             if value is not None:
                 params[name] = value
         return command.call("comms.session.open", params, mutating=True)
+    if action == "inspect":
+        return command.call("comms.session.inspect", {"name": options.name})
     if action == "input":
         text = options.text if options.text is not None else options.words
         return command.call("comms.session.input",
@@ -647,6 +649,9 @@ def _parser():
     opening.add_argument("--file", metavar="FILE")
     opening.add_argument("--id", dest="session_id", metavar="ID")
     opening.add_argument("--dir", metavar="DIR")
+    inspecting = sessions.add_parser(
+        "inspect", help="whether one session runs and keeps its conversation")
+    inspecting.add_argument("--name", metavar="NAME", required=True)
     typing = sessions.add_parser("input", help="type into a session")
     typing.add_argument("name", metavar="NAME")
     typing.add_argument("words", nargs="?", metavar="TEXT")

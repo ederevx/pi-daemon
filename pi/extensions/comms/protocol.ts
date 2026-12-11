@@ -116,9 +116,10 @@ export interface CommsSessionsParams {
 	node?: string;
 }
 
-/** `comms_reach`: open one conversation there, or end one hosted session. */
+/** `comms_reach`: open one conversation there, inspect one, or end one
+ *  hosted session. */
 export interface CommsReachParams {
-	action?: "open" | "stop";
+	action?: "open" | "inspect" | "stop";
 	name?: string;
 	file?: string;
 	sessionId?: string;
@@ -250,6 +251,9 @@ export class CommsArgv {
 		const argv = [...CommsArgv.at(params.node), "session"];
 		if (params.action === "stop") {
 			return [...argv, "stop", params.name ?? ""];
+		}
+		if (params.action === "inspect") {
+			return [...argv, "inspect", `--name=${params.name ?? ""}`];
 		}
 		argv.push("open");
 		if (params.name) argv.push(`--name=${params.name}`);
