@@ -77,6 +77,7 @@ import { ToolCompletionTool } from "./completion/tool.ts";
 import { OffloadPolicy } from "./settings/offload-policy.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
 import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
+import { SessionKey } from "./offload/session-key.ts";
 import { TicketClient } from "./offload/ticket-client.ts";
 import type {
 	Ticket,
@@ -368,11 +369,7 @@ class TicketNotification {
 /** The owning session's stable key: the hosted session's short name
  *  when hosted, else the conversation file's stem, else "standalone". */
 export function sessionKeyOf(sessionFile?: string | null): string {
-	const hosted = process.env.PI_HOSTED_SESSION;
-	if (hosted) return hosted.replace(/^pi-/, "");
-	const file = sessionFile || process.env.PI_SESSION_FILE;
-	if (file) return file.replace(/\.jsonl$/, "").split("/").pop() || "standalone";
-	return "standalone";
+	return SessionKey.of(sessionFile);
 }
 
 /** The pi-rc subprocess surface: one method per client command. */
