@@ -1,0 +1,56 @@
+/** pi-daemon — the settings dock's shared shapes. */
+
+import type { Component } from "@earendil-works/pi-tui";
+
+/** The value shape a row edits, and how a submitted string is parsed. */
+export type SettingKind = "flag" | "number" | "text" | "list";
+
+/** One editable setting's identity and resolution data. */
+export interface SettingSpec {
+	id: string;
+	label: string;
+	description: string;
+	key: string;
+	kind: SettingKind;
+	defaultValue: unknown;
+	env: string;
+	legacyEnv?: string;
+	/** A numeric row's hard upper bound: a longer window is a mistake. */
+	max?: number;
+	/** "off-word": any non-empty env value wins and only "off" disables
+	 *  (the offload extension's PI_OFFLOAD contract). */
+	envMode?: "off-word";
+}
+
+/** One rendered row: a flag cycles `values`, anything else has `submenu`. */
+export interface SettingRow {
+	id: string;
+	label: string;
+	description: string;
+	value: string;
+	values?: string[];
+	submenu?: (currentValue: string, done: SubmenuDone) => Component;
+}
+
+/** The SettingsList submenu completion callback. */
+export type SubmenuDone = (
+	selectedValue?: string,
+	options?: { navigateTo?: string },
+) => void;
+
+/** Reports an accepted in-place value change for one row. */
+export type SettingsChange = (id: string, value: string) => void;
+
+/** How the presenter surfaces validation errors. */
+export type Notify = (
+	message: string,
+	kind: "info" | "warning" | "error",
+) => void;
+
+/** The subset of pi's Theme the view styles with. */
+export interface ViewTheme {
+	fg(color: "accent" | "muted" | "dim" | "border", text: string): string;
+}
+
+/** The result of applying one change: the row label, or an error. */
+export type ApplyResult = { label: string } | { error: string };
