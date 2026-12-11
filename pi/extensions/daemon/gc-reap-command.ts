@@ -8,13 +8,10 @@ import { RuntimeLayout } from "./paths.ts";
 /** Owns the daemon's reap offer and the `daemon_gc_reap` tool. */
 export class GcReapCommand {
 	/** The surfaced offer: the daemon's request, whether the session
-	 *  has been asked to answer it, and whether its turn has begun. */
+	 *  has been asked to answer it, and whether its run has started. */
 	private pending: { requestId: string; path: string;
 		surfaced: boolean; bound: boolean } | null = null;
 	private running = false;
-	/** Whether this run's initiating prompt has passed: only it can be the
-	 *  courtesy turn, never steering delivered later in the run. */
-	private opened = false;
 	/** How many turns this run has begun, so a second one closes the window. */
 	private turns = 0;
 	private readonly watcher: GcReapWatcher;
@@ -65,7 +62,6 @@ export class GcReapCommand {
 		this.pi.on("session_start", async () => {
 			this.pending = null;
 			this.running = false;
-			this.opened = false;
 			this.turns = 0;
 			this.watcher.start();
 		});
@@ -78,48 +74,38 @@ export class GcReapCommand {
 	/** Tie an offer to one agent run. Registered after the session hooks,
 	 *  whose listener positions are part of their contract. */
 	bindTurns(): void {
-		this.pi.on("message_start", async (event) => {
-			const message = event?.message;
-			// A settled window or a declaration pi wrote itself is not the
-			// prompt this run was started from.
-			if (this.opened || message?.role === "system") return;
-			this.opened = true;
-			if (message?.role !== "custom"
-				|| message.customType !== "daemon-gc-reap") return;
-			// The offer is bound by the very message that started this run:
-			// another source's custom message leaves it unbound.
+		this.pi.on("before_agent_start", async (event) => {
+			// pi fires this before every run it starts, ahead of the run's
+			// first message, carrying the message the run was started from.
+			// Only the run this offer's own message started may answer it;
+			// any other run (a user prompt, another custom message, a stale
+			// offer) takes the turn the offer was waiting for and spends it.
+			// Steering into a running turn never reaches this hook, so it
+			// can never bind.
 			const offer = this.pending;
-			if (offer && message.details?.requestId === offer.requestId) {
+			if (offer === null || !offer.surfaced || offer.bound) return;
+			const message = event?.messageType === "custom"
+				? event.message : undefined;
+			const details = message?.details as
+				{ requestId?: unknown } | undefined;
+			if (message?.customType === "daemon-gc-reap"
+				&& details?.requestId === offer.requestId) {
 				offer.bound = true;
+				return;
 			}
-		});
-		this.pi.on("before_agent_start", async () => {
-			// A user prompt is the one run no custom message starts: it takes
-			// the turn the offer was waiting for, so the offer is spent
-			// unasked rather than answered by that turn.
-			if (this.pending?.surfaced && !this.pending.bound) {
-				this.pending = null;
-			}
+			this.pending = null;
 		});
 		this.pi.on("agent_start", async () => {
 			this.running = true;
-			this.opened = false;
 			this.turns = 0;
 		});
 		this.pi.on("turn_start", async () => {
-			// A second turn is not the run's initiating prompt.
+			// Only the run's first turn may answer the offer it bound.
 			this.turns += 1;
-			if (this.turns > 1) {
-				this.opened = true;
-				this.spend();
-			}
+			if (this.turns > 1) this.spend();
 		});
 		this.pi.on("turn_end", async () => {
 			this.spend();
-		});
-		this.pi.on("before_provider_request", async () => {
-			// The model began answering: the initiating prompt is behind us.
-			this.opened = true;
 		});
 		this.pi.on("agent_settled", async () => {
 			this.running = false;

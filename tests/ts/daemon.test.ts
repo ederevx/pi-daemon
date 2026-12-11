@@ -185,11 +185,12 @@ function lastListener(pi: MockPi, event: string) {
   return handlers[handlers.length - 1];
 }
 
-/** Begin a run a user prompt started: pi fires before_agent_start for it
- *  and for nothing else. */
+/** Begin a run a user prompt started, in pi's order: before_agent_start
+ *  carries the prompt, then the run starts. */
 async function startRun(pi: MockPi): Promise<void> {
-  await lastListener(pi, "before_agent_start")?.({ prompt: "work" },
-    undefined);
+  await lastListener(pi, "before_agent_start")?.({
+    type: "before_agent_start", messageType: "user", prompt: "work",
+  }, undefined);
   await lastListener(pi, "agent_start")?.({}, undefined);
 }
 
@@ -207,16 +208,27 @@ async function settleRun(pi: MockPi): Promise<void> {
   await lastListener(pi, "agent_settled")?.({}, undefined);
 }
 
-/** Begin the courtesy turn an offer raised, in pi's own order: the run
- *  starts, its first turn begins, pi declares the tool changes it will
- *  make, and only then the prompt the run was started from arrives. */
-async function answerTurn(pi: MockPi): Promise<void> {
-  const sent = pi.sentMessages[pi.sentMessages.length - 1];
-  assert(sent !== undefined, "the offer was surfaced as a message");
+/** Start a run from a custom message while idle, in pi's order:
+ *  before_agent_start carries the message, then the run, its first turn,
+ *  pi's tool declaration, and the message itself. */
+async function customRun(pi: MockPi, sent: Record<string, unknown>) {
+  await lastListener(pi, "before_agent_start")?.({
+    type: "before_agent_start", messageType: "custom",
+    message: { role: "custom", customType: sent.customType,
+      details: sent.details, content: sent.content ?? [],
+      display: true, timestamp: 0 },
+  }, undefined);
   await lastListener(pi, "agent_start")?.({}, undefined);
   await lastListener(pi, "turn_start")?.({ turnIndex: 0 }, undefined);
   await pi.fire("message_start", { message: { role: "system" } }, undefined);
   await deliver(pi, sent);
+}
+
+/** Begin the courtesy turn an offer raised. */
+async function answerTurn(pi: MockPi): Promise<void> {
+  const sent = pi.sentMessages[pi.sentMessages.length - 1];
+  assert(sent !== undefined, "the offer was surfaced as a message");
+  await customRun(pi, sent);
 }
 
 async function hosted(session: string, fn: () => Promise<void>): Promise<void> {
@@ -1224,29 +1236,23 @@ test("daemon: a steering delivery never binds the offer", async () => {
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcother.json");
       writeReapRequest(sig, "other-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
-      // Another extension's custom prompt starts the run, after pi's own
-      // leading system declaration; the offer is not bound by either.
-      await lastListener(pi, "agent_start")?.({}, undefined);
-      await lastListener(pi, "turn_start")?.({ turnIndex: 0 }, undefined);
-      await pi.fire("message_start", { message: { role: "system" } },
-        undefined);
-      await deliver(pi, { customType: "someone-else",
+      // Another extension's custom message starts the run: it takes the
+      // offer's turn, so the offer is spent rather than bindable.
+      await customRun(pi, { customType: "someone-else",
         details: { requestId: "other-1" } });
       const tool = pi.tools.get("daemon_gc_reap");
       assert(tool !== undefined, "gc reap tool registered");
       const c = ctx();
       const foreign = await tool.execute(
         "call-1", {}, undefined, undefined, c as never);
-      assert(String(foreign.content[0].text).includes("did not raise"),
-        "a foreign custom prompt binds nothing");
-      // The offer's own message, delivered once the model is answering, is
-      // steering into a run the offer never raised.
-      await pi.fire("before_provider_request", {}, undefined);
+      assert(String(foreign.content[0].text).includes("no reap request"),
+        "a foreign custom run spends the offer");
+      // The offer's own message steered into that run is not its prompt.
       await deliver(pi, pi.sentMessages[0]);
       const steering = await tool.execute(
         "call-2", {}, undefined, undefined, c as never);
-      assert(String(steering.content[0].text).includes("did not raise"),
-        "steering into a run is not that run's prompt");
+      assert(String(steering.content[0].text).includes("no reap request"),
+        "steering into a run binds nothing");
       assertEq(pi.execCalls.filter(
         (call) => call.args.includes("gc-reap-ack")).length, 0,
         "no acknowledgement is sent for a run the offer never raised");
@@ -1259,6 +1265,64 @@ test("daemon: a steering delivery never binds the offer", async () => {
       await answerTurn(pi);
       await tool.execute("call-3", {}, undefined, undefined, c as never);
       assertEq(c.shutdownCalled, true, "its own prompt answers the offer");
+    });
+  });
+});
+
+test("daemon: the run an offer raised binds it before its first message", async () => {
+  // pi fires before_agent_start for a custom-triggered run before the
+  // message exists; the offer must survive it and be answerable.
+  const state = join(scratchDir(), "gc-reap-order");
+  await hosted("pi-gcorder", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcorder.json");
+      writeReapRequest(sig, "order-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      const sent = pi.sentMessages[0];
+      await lastListener(pi, "before_agent_start")?.({
+        type: "before_agent_start", messageType: "custom",
+        message: { role: "custom", customType: sent.customType,
+          details: sent.details, content: [], display: true, timestamp: 0 },
+      }, undefined);
+      await lastListener(pi, "agent_start")?.({}, undefined);
+      await lastListener(pi, "turn_start")?.({ turnIndex: 0 }, undefined);
+      // No message_start at all: binding must not depend on it.
+      const c = ctx();
+      await pi.tools.get("daemon_gc_reap").execute(
+        "call-1", {}, undefined, undefined, c as never);
+      assertEq(c.shutdownCalled, true, "the offer's own run answers it");
+    });
+  });
+});
+
+test("daemon: a user prompt or a stale offer message spends the offer", async () => {
+  const state = join(scratchDir(), "gc-reap-spent");
+  await hosted("pi-gcspent", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcspent.json");
+      const tool = pi.tools.get("daemon_gc_reap");
+      const c = ctx();
+      writeReapRequest(sig, "spent-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      await startRun(pi);
+      assert(String((await tool.execute("c1", {}, undefined, undefined,
+        c as never)).content[0].text).includes("no reap request"),
+        "a user prompt spends the offer");
+      await settleRun(pi);
+      writeReapRequest(sig, "spent-2");
+      await waitFor(() => pi.messages.length === 2, "second offer surfaced");
+      await customRun(pi, { customType: "daemon-gc-reap",
+        details: { requestId: "spent-1" } });
+      assert(String((await tool.execute("c2", {}, undefined, undefined,
+        c as never)).content[0].text).includes("no reap request"),
+        "a stale offer's message spends the current one");
+      assertEq(c.shutdownCalled, undefined, "nothing ended the session");
     });
   });
 });
