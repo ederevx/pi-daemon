@@ -35,6 +35,7 @@ import { CommsBranchLog } from "./branch-log.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsDir } from "./dir.ts";
 import { CommsExit } from "./exit.ts";
+import { CommsHold } from "./hold.ts";
 import {
 	CommsToolOutput,
 	type CommsToolResult,
@@ -77,9 +78,6 @@ export class CommsTools {
 	/** The tools this extension declares reachable while another
 	 *  prerequisite is unmet. */
 	static readonly ADMITS = [CommsTools.ACK];
-
-	/** The wait's live-update cadence, presentational only. */
-	private static readonly WAIT_UPDATE_MS = 250;
 
 	private readonly output = CommsToolOutput.mail();
 
@@ -313,10 +311,8 @@ export class CommsTools {
 	): Promise<CommsToolResult> {
 		// A steer already queued ends the wait now: the mail it carries
 		// is the answer.
-		if (ctx?.hasPendingMessages?.()) {
-			return this.stoppedWait("yield");
-		}
-		if (signal?.aborted) return this.stoppedWait("abort");
+		const refused = CommsHold.refused(signal, ctx);
+		if (refused) return this.stoppedWait(refused);
 		// One hold per mailbox: take the mailbox lease before the
 		// foreground hold, and release it in `finally` — only the owning
 		// call's release stands the receiver up again.
@@ -331,16 +327,10 @@ export class CommsTools {
 				throw error;
 			}
 		}
-		// Re-checked after the park: a caller abort or a queued steer
-		// that arrived while the lease was taken ends the wait here,
-		// before its own hold begins.
-		if (ctx?.hasPendingMessages?.()) {
+		const ended = CommsHold.refused(signal, ctx);
+		if (ended) {
 			release?.();
-			return this.stoppedWait("yield");
-		}
-		if (signal?.aborted) {
-			release?.();
-			return this.stoppedWait("abort");
+			return this.stoppedWait(ended);
 		}
 		try {
 			return await this.hold(params, signal, onUpdate, ctx);
@@ -364,55 +354,28 @@ export class CommsTools {
 			&& this.options.delivery
 			? { ...params, after: this.options.delivery.cursorHint() }
 			: params;
-		const updateMs = this.options.waitUpdateMs
-			?? CommsTools.WAIT_UPDATE_MS;
-		const controller = new AbortController();
-		let yielded = false;
-		let callerAborted = false;
-		const onCallerAbort = () => {
-			callerAborted = true;
-			controller.abort();
-		};
-		if (signal) {
-			if (signal.aborted) onCallerAbort();
-			else signal.addEventListener("abort", onCallerAbort, { once: true });
-		}
-		const startedAt = performance.now();
-		const tick = setInterval(() => {
-			if (ctx?.hasPendingMessages?.()) {
-				yielded = true;
-				controller.abort();
-				return;
-			}
-			onUpdate?.({
+		const hold = new CommsHold(signal, ctx, this.options);
+		const outcome = await hold.run(
+			() => onUpdate?.({
 				content: [{
 					type: "text",
 					text: `Waiting for agent-comms mail (` +
-						`${Math.floor((performance.now() - startedAt) / 1000)}s)`,
+						`${Math.floor(hold.elapsed() / 1000)}s)`,
 				}],
-				details: { stoppedBy: undefined, waitedMs: Math.round(performance.now() - startedAt) },
-			});
-		}, updateMs);
-		this.options.setWaitState?.(true);
-		let outcome: CommsOutcome;
-		try {
-			outcome = await this.cli.run(
+				details: {
+					stoppedBy: undefined,
+					waitedMs: Math.round(hold.elapsed()),
+				},
+			}),
+			(heldSignal) => this.cli.run(
 				CommsTools.WAIT, CommsArgv.wait(effective),
-				{ signal: controller.signal });
-		} finally {
-			clearInterval(tick);
-			if (signal) signal.removeEventListener("abort", onCallerAbort);
-			this.options.setWaitState?.(false);
-		}
+				{ signal: heldSignal }),
+		);
 		// Early stop, or a genuine CLI failure: no answer of record. The
 		// wait already ended, so the elapsed time is still the truth.
-		if (yielded) {
-			return this.stoppedWait("yield",
-				Math.round(performance.now() - startedAt));
-		}
-		if (callerAborted || (signal?.aborted ?? false)) {
-			return this.stoppedWait("abort",
-				Math.round(performance.now() - startedAt));
+		const stopped = hold.stopped();
+		if (stopped) {
+			return this.stoppedWait(stopped, Math.round(hold.elapsed()));
 		}
 		const badChild = outcome.killed || outcome.exitCode === null;
 		if (badChild) {
@@ -431,7 +394,7 @@ export class CommsTools {
 		const stoppedBy: WaitStopReason = delivered ? "message" : "timeout";
 		return this.result(outcome, {
 			stoppedBy,
-			waitedMs: Math.round(performance.now() - startedAt),
+			waitedMs: Math.round(hold.elapsed()),
 			...(report ? { presented: report.presented } : {}),
 		}, empty || outcome.exitCode === CommsExit.OK);
 	}

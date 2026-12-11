@@ -24,6 +24,7 @@ import { CommsCli, type CommsOutcome } from "./client.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsDir } from "./dir.ts";
 import { CommsExit } from "./exit.ts";
+import { CommsHold } from "./hold.ts";
 import {
 	type CommsInputParams,
 	type CommsReachParams,
@@ -63,9 +64,6 @@ export class CommsSessionTools {
 	static readonly REACH = "comms_reach";
 	static readonly INPUT = "comms_input";
 	static readonly WAIT = "comms_session_wait";
-
-	/** The wait's live-update cadence, presentational only. */
-	private static readonly UPDATE_MS = 250;
 
 	private readonly output = CommsToolOutput.session();
 
@@ -275,49 +273,34 @@ export class CommsSessionTools {
 	): Promise<SessionToolResult> {
 		// A steer already queued ends the wait now: the message it carries
 		// is the answer, and a later wait continues from the cursor.
-		if (ctx?.hasPendingMessages?.()) {
-			return CommsSessionTools.stopped("yield");
-		}
-		if (signal?.aborted) return CommsSessionTools.stopped("abort");
-		const controller = new AbortController();
-		const onCallerAbort = () => controller.abort();
-		signal?.addEventListener("abort", onCallerAbort, { once: true });
-		const startedAt = performance.now();
+		const refused = CommsHold.refused(signal, ctx);
+		if (refused) return CommsSessionTools.stopped(refused);
+		const hold = new CommsHold(signal, ctx, this.options);
 		const feed = new SessionWaitFeed(params.name, (text) => {
 			try {
 				onUpdate?.({
 					content: [{ type: "text", text }],
 					details: {
-						waitedMs: Math.round(performance.now() - startedAt),
+						waitedMs: Math.round(hold.elapsed()),
 					},
 				});
 			} catch {
 				// The host callback must never break the wait.
 			}
-		}, startedAt);
-		let yielded = false;
-		const tick = setInterval(() => {
-			if (ctx?.hasPendingMessages?.()) {
-				yielded = true;
-				controller.abort();
-				return;
-			}
-			feed.publish();
-		}, this.options.waitUpdateMs ?? CommsSessionTools.UPDATE_MS);
-		// Every call holds, so every call is a wait.
-		this.options.setWaitState?.(true);
+		}, hold.startedAt);
 		let end: WaitEnd = { status: "stopped" };
 		try {
-			end = await this.follow(params, feed, controller.signal, startedAt);
+			end = await hold.run(
+				() => feed.publish(),
+				(heldSignal) =>
+					this.follow(params, feed, heldSignal, hold.startedAt),
+			);
 		} finally {
-			clearInterval(tick);
 			feed.close();
-			signal?.removeEventListener("abort", onCallerAbort);
-			this.options.setWaitState?.(false);
 		}
-		if (yielded) return CommsSessionTools.stopped("yield", feed, end.cursor);
-		if (signal?.aborted) {
-			return CommsSessionTools.stopped("abort", feed, end.cursor);
+		const stopped = hold.stopped();
+		if (stopped) {
+			return CommsSessionTools.stopped(stopped, feed, end.cursor);
 		}
 		if (end.failed) {
 			return this.output.failure(end.failed, { cursor: end.cursor },
@@ -337,7 +320,7 @@ export class CommsSessionTools {
 				status: end.status,
 				state: feed.state,
 				cursor: end.cursor,
-				waitedMs: Math.round(performance.now() - startedAt),
+				waitedMs: Math.round(hold.elapsed()),
 			},
 		};
 	}
