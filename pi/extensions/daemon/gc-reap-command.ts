@@ -12,9 +12,11 @@ export class GcReapCommand {
 	private pending: { requestId: string; path: string;
 		surfaced: boolean; bound: boolean } | null = null;
 	private running = false;
-	/** Whether this run's first message has already been delivered: only an
-	 *  initiating prompt can be the courtesy turn, never later steering. */
+	/** Whether this run's initiating prompt has passed: only it can be the
+	 *  courtesy turn, never steering delivered later in the run. */
 	private opened = false;
+	/** How many turns this run has begun, so a second one closes the window. */
+	private turns = 0;
 	private readonly watcher: GcReapWatcher;
 
 	constructor(
@@ -64,6 +66,7 @@ export class GcReapCommand {
 			this.pending = null;
 			this.running = false;
 			this.opened = false;
+			this.turns = 0;
 			this.watcher.start();
 		});
 		this.pi.on("session_shutdown", async () => {
@@ -77,9 +80,9 @@ export class GcReapCommand {
 	bindTurns(): void {
 		this.pi.on("message_start", async (event) => {
 			const message = event?.message;
-			// Only the run's initiating prompt may bind: a message delivered
-			// into a run already under way is steering, whatever it names.
-			if (this.opened) return;
+			// A settled window or a declaration pi wrote itself is not the
+			// prompt this run was started from.
+			if (this.opened || message?.role === "system") return;
 			this.opened = true;
 			if (message?.role !== "custom"
 				|| message.customType !== "daemon-gc-reap") return;
@@ -101,6 +104,17 @@ export class GcReapCommand {
 		this.pi.on("agent_start", async () => {
 			this.running = true;
 			this.opened = false;
+			this.turns = 0;
+		});
+		this.pi.on("turn_start", async () => {
+			// A second turn is work this run had already begun: whatever it
+			// delivers is steering, not the prompt that started the run.
+			this.turns += 1;
+			if (this.turns > 1) this.opened = true;
+		});
+		this.pi.on("before_provider_request", async () => {
+			// The model began answering: the initiating prompt is behind us.
+			this.opened = true;
 		});
 		this.pi.on("agent_settled", async () => {
 			this.running = false;

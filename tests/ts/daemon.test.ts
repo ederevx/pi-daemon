@@ -208,11 +208,14 @@ async function settleRun(pi: MockPi): Promise<void> {
 }
 
 /** Begin the courtesy turn an offer raised, in pi's own order: the run
- *  starts, then the message it was handed arrives inside it. */
+ *  starts, its first turn begins, pi declares the tool changes it will
+ *  make, and only then the prompt the run was started from arrives. */
 async function answerTurn(pi: MockPi): Promise<void> {
   const sent = pi.sentMessages[pi.sentMessages.length - 1];
   assert(sent !== undefined, "the offer was surfaced as a message");
   await lastListener(pi, "agent_start")?.({}, undefined);
+  await lastListener(pi, "turn_start")?.({ turnIndex: 0 }, undefined);
+  await pi.fire("message_start", { message: { role: "system" } }, undefined);
   await deliver(pi, sent);
 }
 
@@ -1187,9 +1190,12 @@ test("daemon: a steering delivery never binds the offer", async () => {
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcother.json");
       writeReapRequest(sig, "other-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
-      // Another extension's custom prompt starts the run; the offer is not
-      // bound by it.
+      // Another extension's custom prompt starts the run, after pi's own
+      // leading system declaration; the offer is not bound by either.
       await lastListener(pi, "agent_start")?.({}, undefined);
+      await lastListener(pi, "turn_start")?.({ turnIndex: 0 }, undefined);
+      await pi.fire("message_start", { message: { role: "system" } },
+        undefined);
       await deliver(pi, { customType: "someone-else",
         details: { requestId: "other-1" } });
       const tool = pi.tools.get("daemon_gc_reap");
@@ -1199,8 +1205,9 @@ test("daemon: a steering delivery never binds the offer", async () => {
         "call-1", {}, undefined, undefined, c as never);
       assert(String(foreign.content[0].text).includes("did not raise"),
         "a foreign custom prompt binds nothing");
-      // The offer's own message delivered into that same run is steering,
-      // not the run's prompt, so it binds nothing either.
+      // The offer's own message, delivered once the model is answering, is
+      // steering into a run the offer never raised.
+      await pi.fire("before_provider_request", {}, undefined);
       await deliver(pi, pi.sentMessages[0]);
       const steering = await tool.execute(
         "call-2", {}, undefined, undefined, c as never);
