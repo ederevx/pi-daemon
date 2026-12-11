@@ -18,12 +18,11 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import { ACK_KIND } from "./ack-protocol.ts";
 import { CommsAnswer } from "./answer.ts";
+import { COMMS_LOG, CommsBranchLog } from "./branch-log.ts";
 import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
 
-/** The entry type mail traffic is recorded under. */
-export const COMMS_LOG = "pi-agent-comms-log";
+export { COMMS_LOG };
 
 /** The default collapsed preview: a one-line, truncated payload. */
 export const DEFAULT_PREVIEW_CHARS = 96;
@@ -125,7 +124,7 @@ export class CommsMessageLog {
 	): boolean {
 		const id = envelope?.messageId;
 		if (!envelope || typeof id !== "string" || !id) return false;
-		if (CommsMessageLog.receivedIds(ctx ?? this.activeCtx).includes(id)) {
+		if (CommsBranchLog.of(ctx ?? this.activeCtx).receivedIds().includes(id)) {
 			return true;
 		}
 		try {
@@ -149,7 +148,7 @@ export class CommsMessageLog {
 	 *  traffic is durably recorded — false is a refused append, and the
 	 *  caller's cue to keep the send's own progress unclaimed. */
 	sent(message: SentMessage, ctx?: ExtensionContext): boolean {
-		if (CommsMessageLog.sentRequestIds(ctx ?? this.activeCtx)
+		if (CommsBranchLog.of(ctx ?? this.activeCtx).sentRequestIds()
 			.has(message.requestId)) {
 			return true;
 		}
@@ -172,83 +171,6 @@ export class CommsMessageLog {
 			// retry of the same request id rewrites it.
 			return false;
 		}
-	}
-
-	/** The message ids this branch already recorded as received. */
-	static receivedIds(ctx?: ExtensionContext): string[] {
-		return CommsMessageLog.scan(ctx, (data) =>
-			data.direction !== "sent" && typeof data.messageId === "string"
-				? [data.messageId]
-				: []);
-	}
-
-	/** The received entries whole, in branch order — every envelope
-	 *  field the receipt recorded, for a reload to reconcile against. */
-	static receivedEntries(
-		ctx?: ExtensionContext,
-	): Array<Record<string, unknown>> {
-		const entries = ctx?.sessionManager?.getBranch?.() as
-			| Array<Record<string, unknown>>
-			| undefined;
-		if (!Array.isArray(entries)) return [];
-		const found: Array<Record<string, unknown>> = [];
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			const data = (entry.data ?? {}) as Record<string, unknown>;
-			if (data.direction !== "sent") found.push(data);
-		}
-		return found;
-	}
-
-	/** The request id one delivered message's acknowledgement reply was
-	 *  sent under, when this branch already recorded that reply. */
-	static replyRequestIdFor(
-		messageId: string,
-		ctx?: ExtensionContext,
-	): string | undefined {
-		const entries = ctx?.sessionManager?.getBranch?.() as
-			| Array<Record<string, unknown>>
-			| undefined;
-		if (!Array.isArray(entries)) return undefined;
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			const data = (entry.data ?? {}) as Record<string, unknown>;
-			if (data.direction !== "sent" || data.kind !== ACK_KIND) continue;
-			const payload = data.payload as Record<string, unknown> | undefined;
-			if (payload?.messageId !== messageId) continue;
-			if (typeof data.requestId === "string" && data.requestId) {
-				return data.requestId;
-			}
-		}
-		return undefined;
-	}
-
-	/** The request ids this branch already recorded as sent. */
-	static sentRequestIds(ctx?: ExtensionContext): Set<string> {
-		return new Set(CommsMessageLog.scan(ctx, (data) =>
-			data.direction === "sent" && typeof data.requestId === "string"
-				? [data.requestId]
-				: []));
-	}
-
-	/** Map one branch's log entries through `pick`, flatly. */
-	private static scan(
-		ctx?: ExtensionContext,
-		pick: (data: Record<string, unknown>) => string[],
-	): string[] {
-		const entries = ctx?.sessionManager?.getBranch?.() as
-			| Array<Record<string, unknown>>
-			| undefined;
-		if (!Array.isArray(entries)) return [];
-		const found: string[] = [];
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			found.push(...pick((entry.data ?? {}) as Record<string, unknown>));
-		}
-		return found;
 	}
 
 	/** The payload as display text: a string as-is, any other value as
@@ -289,5 +211,4 @@ export class CommsMessageLog {
 		if (data?.to) parts.push(`to ${CommsMessageLog.address(data.to)}`);
 		return parts.join(", ");
 	}
-
 }

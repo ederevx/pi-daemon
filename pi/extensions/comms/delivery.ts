@@ -18,6 +18,8 @@ import type { CommsCli, CommsOutcome } from "./client.ts";
 import { CommsAckProtocol } from "./ack-protocol.ts";
 import { CommsAnswer } from "./answer.ts";
 import { CommsArgv } from "./argv.ts";
+import { CommsBranchLog } from "./branch-log.ts";
+import { CommsBranch } from "./branch.ts";
 import { CommsExit } from "./exit.ts";
 import type { CommsEnvelope } from "./protocol.ts";
 import { CommsMessageLog } from "./message-log.ts";
@@ -120,21 +122,12 @@ export class CommsDelivery {
 	 *  read restores nothing: an empty cursor replays mail, a foreign one
 	 *  skips it. */
 	private restore(): void {
-		let entries: Array<Record<string, unknown>> | undefined;
-		try {
-			const branch = this.ctx?.sessionManager?.getBranch?.();
-			if (Array.isArray(branch)) entries = branch;
-		} catch {
-			entries = undefined;
-		}
+		const entries = CommsBranch.readable(this.ctx);
 		const cursors = new Map<string, number>();
 		const persisted = new Map<string, number>();
-		for (const entry of entries ?? []) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_CURSOR) continue;
-			const data = entry.data as Record<string, unknown> | undefined;
-			const mailbox = typeof data?.mailbox === "string" ? data.mailbox : "";
-			const sequence = data?.sequence;
+		for (const data of CommsBranch.data(entries, COMMS_CURSOR)) {
+			const mailbox = typeof data.mailbox === "string" ? data.mailbox : "";
+			const sequence = data.sequence;
 			if (mailbox && typeof sequence === "number") {
 				cursors.set(mailbox, sequence);
 				persisted.set(mailbox, sequence);
@@ -152,7 +145,7 @@ export class CommsDelivery {
 		for (const record of this.ledger.pending()) {
 			const id = record.messageId;
 			if (this.presented.has(id)) continue;
-			const payload = CommsMessageLog.receivedEntries(this.ctx)
+			const payload = CommsBranchLog.of(this.ctx).received()
 				.find((entry) => entry.messageId === id)?.payload;
 			const envelope: CommsEnvelope = {
 				messageId: id,

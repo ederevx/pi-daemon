@@ -33,6 +33,7 @@ import { CommsMessageLog } from "./message-log.ts";
 import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import { BoundedText } from "../shared/bounded-text.ts";
 import { CommsAnswer } from "./answer.ts";
+import { CommsBranchLog } from "./branch-log.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsExit } from "./exit.ts";
 import {
@@ -494,7 +495,7 @@ export class CommsTools {
 			{ signal });
 		const report = await this.ingest(outcome, ctx);
 		return this.result(outcome, {
-			presented: report?.presented ?? CommsMessageLog.receivedIds(ctx),
+			presented: report?.presented ?? CommsBranchLog.of(ctx as never).receivedIds(),
 		});
 	}
 

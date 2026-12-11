@@ -41,13 +41,12 @@ import {
 	CommsAckProtocol,
 } from "./ack-protocol.ts";
 import { CommsAnswer } from "./answer.ts";
+import { CommsBranchLog } from "./branch-log.ts";
+import { CommsBranch } from "./branch.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsExit } from "./exit.ts";
 import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
-import {
-	COMMS_LOG,
-	CommsMessageLog,
-} from "./message-log.ts";
+import type { CommsMessageLog } from "./message-log.ts";
 import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 
 /** The custom entry type acknowledgement progress is stored under. */
@@ -144,13 +143,7 @@ export class CommsAcknowledgements {
 	 *  unreadable branch leaves the gate closed until it can be read. */
 	attach(ctx?: ExtensionContext): void {
 		this.generation += 1;
-		let entries: Array<Record<string, unknown>> | undefined;
-		try {
-			const branch = ctx?.sessionManager?.getBranch?.();
-			if (Array.isArray(branch)) entries = branch;
-		} catch {
-			entries = undefined;
-		}
+		const entries = CommsBranch.readable(ctx);
 		this.pendingMap.clear();
 		if (!entries) {
 			// The branch could not be read: an obligation it holds cannot
@@ -159,15 +152,12 @@ export class CommsAcknowledgements {
 			return;
 		}
 		this.unreadable = false;
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_ACK_STATE) continue;
-			const data = entry.data as Record<string, unknown> | undefined;
+		for (const data of CommsBranch.data(entries, COMMS_ACK_STATE)) {
 			const record = CommsAcknowledgements.record(data);
 			if (!record) continue;
 			this.pendingMap.set(record.messageId, record);
 		}
-		this.reconcile(ctx, entries);
+		this.reconcile(entries);
 	}
 
 	/** Close the gap between the traffic log and the acknowledgement
@@ -175,15 +165,9 @@ export class CommsAcknowledgements {
 	 *  was lost is re-armed — reusing the reply request id a recorded
 	 *  reply entry carried, so no acknowledgement mail is duplicated —
 	 *  while protocol acknowledgements stay outside the gate. */
-	private reconcile(
-		ctx: ExtensionContext | undefined,
-		entries: Array<Record<string, unknown>>,
-	): void {
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			const data = (entry.data ?? {}) as Record<string, unknown>;
-			if (data.direction === "sent") continue;
+	private reconcile(entries: Array<Record<string, unknown>>): void {
+		const branch = new CommsBranchLog(entries);
+		for (const data of branch.received()) {
 			const envelope = data as unknown as CommsEnvelope;
 			if (typeof envelope.messageId !== "string" || !envelope.messageId) {
 				continue;
@@ -191,8 +175,7 @@ export class CommsAcknowledgements {
 			if (CommsAckProtocol.matches(envelope) || this.pendingMap.has(envelope.messageId)) {
 				continue;
 			}
-			const replyRequestId =
-				CommsMessageLog.replyRequestIdFor(envelope.messageId, ctx);
+			const replyRequestId = branch.replyRequestIdFor(envelope.messageId);
 			this.markPending(envelope, replyRequestId, !!replyRequestId);
 		}
 	}
