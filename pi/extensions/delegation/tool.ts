@@ -22,6 +22,7 @@ import {
 } from "./contract.ts";
 import type { DelegationLedger, DelegationReceipt } from "./ledger.ts";
 import { DelegationRegistry } from "./registry.ts";
+import { DelegationRoutes } from "./routes.ts";
 import type { TaskSizer } from "./task-size.ts";
 
 /** The receipt this call recorded, when it stood. */
@@ -37,6 +38,7 @@ export class PreDelegationTool {
 		private readonly ledger: DelegationLedger,
 		private readonly sizer: TaskSizer,
 		private readonly contract: DelegationContract,
+		private readonly routes: DelegationRoutes = new DelegationRoutes(),
 	) {}
 
 	/** Register the tool and its escape declaration. */
@@ -157,7 +159,7 @@ export class PreDelegationTool {
 		};
 		const text = [
 			this.contract.recorded(receipt, size),
-			this.contract.routes(receipt, snapshot.receipt, registry),
+			this.routes.render(receipt, snapshot.receipt, registry),
 			...(snapshot.receipt && !snapshot.compacted
 				? [] : [this.contract.catalog()]),
 		].filter(Boolean).join("\n\n");

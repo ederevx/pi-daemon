@@ -9,6 +9,7 @@
 
 import type { DelegationReceipt, DelegationUnit } from "./ledger.ts";
 import type { DelegatedSession, DelegationRegistry } from "./registry.ts";
+import { DelegationRoutes } from "./routes.ts";
 import type { TaskSize } from "./task-size.ts";
 
 /** What one unit of an assessment declares. */
@@ -230,45 +231,6 @@ export class DelegationContract {
 		].join("\n");
 	}
 
-	/** How each unit of a split is reached, and what else is running. */
-	routes(
-		receipt: DelegationReceipt,
-		previous: DelegationReceipt | undefined,
-		registry: DelegationRegistry,
-	): string {
-		const lines: string[] = [];
-		const named = new Set(receipt.units.map((unit) => unit.agentId));
-		for (const { id, agentId } of receipt.units) {
-			if (!agentId) continue;
-			const session = registry.session(agentId);
-			lines.push(session
-				? `- ${id}: reuse. ${this.reach(session)}`
-				: `- ${id}: spawn. comms_spawn with agentId and requestId ` +
-					`both "${agentId}".`);
-		}
-		for (const session of registry.all()) {
-			if (named.has(session.agentId)) continue;
-			const unit = registry.unit(session.agentId);
-			lines.push(`- also yours: ${session.agentId}` +
-				(unit ? ` (unit ${unit.id}: ${unit.work})` : "") +
-				(unit ? ". If it fits this work, call again with its unit id."
-					: "."));
-		}
-		for (const { id, agentId } of previous?.units ?? []) {
-			if (agentId && !named.has(agentId) && !registry.session(agentId)) {
-				lines.push(`- never started: ${id}.`);
-			}
-		}
-		return lines.length === 0 ? "" : ["Sessions:", ...lines].join("\n");
-	}
-
-	/** How to reach one recorded session, for a live one or a stopped one. */
-	reach(session: DelegatedSession): string {
-		const node = session.node ? `, node "${session.node}"` : "";
-		return `comms_reach action "open", name "${session.name}"${node}; ` +
-			`then comms_send to "${session.agentId}"${node}.`;
-	}
-
 	/** Why a replacement claim is not allowed, or undefined when it stands. */
 	private freshFault(
 		request: DelegationRequest,
@@ -313,7 +275,7 @@ export class DelegationContract {
 	duplicate(session: DelegatedSession): string {
 		return `pi-daemon: comms_spawn is blocked: "${session.agentId}" was ` +
 			"already launched by this conversation. Reuse it: " +
-			`${this.reach(session)} If comms_reach finds no session or file, ` +
+			`${DelegationRoutes.reach(session)} If comms_reach finds no session or file, ` +
 			"or this work must be independent, call pre_delegation again with " +
 			"fresh on that unit. Nothing was launched.";
 	}
