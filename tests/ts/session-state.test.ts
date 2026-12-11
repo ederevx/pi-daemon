@@ -117,25 +117,33 @@ test("session-state: a reload keeps publishing, with one climbing seq", async ()
 		"seq keeps climbing, so no publisher is dropped as stale");
 });
 
-test("session-state: a reload continues the record the process holds", async () => {
+test("session-state: a reload continues the record an older release left", async () => {
 	// An upgrade reloads new code over the record an older release left, so
-	// its key and fields are a contract between releases.
-	const held = (globalThis as any)[
-		Symbol.for("pi-daemon.session-state.publisher")];
+	// its key and fields are a contract between releases - including the ones
+	// that release never wrote.
+	const key = Symbol.for("pi-daemon.session-state.publisher");
+	const held = (globalThis as any)[key];
 	const before = held.seq as number;
-	const copy = await import(
-		"../../pi/extensions/session-state/publisher.ts?copy=upgrade");
-	const { calls, exec } = recorder();
-	await copy.RunStatePublisher.shared.publish(exec, "pi-h", "busy");
-	assertEq(Number(calls[0][4]), before, "the held counter is continued");
-	assertEq(held.seq, before + 1, "and advanced in place");
-	held.stopped = true;
+	const legacy = { seq: held.seq, stopped: false };
+	(globalThis as any)[key] = legacy;
 	try {
+		const copy = await import(
+			"../../pi/extensions/session-state/publisher.ts?copy=legacy");
+		const { calls, exec } = recorder();
+		assertEq(copy.RunStatePublisher.shared.beginTurn(), 1,
+			"a record without a turn counter begins at one");
+		await copy.RunStatePublisher.shared.publish(exec, "pi-h", "busy");
+		assertEq(calls.length, 1, "the reload publishes");
+		assertEq(Number(calls[0][4]), before, "the held counter is continued");
+		assertEq(calls[0].join(" ").includes("--turn 1"), true,
+			"the turn it began is published");
+		assertEq(legacy.stopped, false, "the held stop flag survives");
+		legacy.stopped = true;
 		await copy.RunStatePublisher.shared.publish(exec, "pi-h", "idle");
+		assertEq(calls.length, 1, "the held stop flag is obeyed");
 	} finally {
-		held.stopped = false;
+		(globalThis as any)[key] = held;
 	}
-	assertEq(calls.length, 1, "the held stop flag is obeyed");
 });
 
 test("session-state: a constructed publisher is isolated", async () => {

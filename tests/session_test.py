@@ -1837,12 +1837,15 @@ class ReapTests(unittest.TestCase):
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
         self.settle(record, "busy")
-        self.settle(record, "idle")
-        # A second model turn of the same run: the offer was raised for the
-        # first one, so this turn inherits no consent.
+        # The agent run is unchanged, so this is the second model turn of the
+        # same one: the offer was raised for the first, which no longer binds.
+        first = self.store.reap_candidate(record.name)
         self.settle(record, "busy")
-        self.assertEqual(self.store.reap_candidate(record.name)["run"],
-                         record.id, "the run itself never changed")
+        second = self.store.reap_candidate(record.name)
+        self.assertEqual(second["run"], first["run"],
+                         "the run itself never changed")
+        self.assertEqual(second["turn"], first["turn"] + 1,
+                         "only the model turn advanced")
         self.assertEqual(
             self.reaper.acknowledge(name, request["requestId"], record.id,
                                     record.generation),

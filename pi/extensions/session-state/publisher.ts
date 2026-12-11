@@ -75,11 +75,14 @@ export class RunStatePublisher implements RunStateSink {
 			turn: 0 },
 	) {}
 
-	/** The one record in this process, whichever module copy asks. */
+	/** The one record in this process, whichever module copy asks. A
+	 *  record an older release left may lack a field this one adds. */
 	private static processLifecycle(): RunLifecycle {
 		const holder = globalThis as unknown as Record<symbol, RunLifecycle>;
-		return holder[RunStatePublisher.KEY]
+		const state = holder[RunStatePublisher.KEY]
 			??= { seq: 0, stopped: false, turn: 0 };
+		state.turn ??= 0;
+		return state;
 	}
 
 	/** A model turn begins: its number is what an offer binds to. */
