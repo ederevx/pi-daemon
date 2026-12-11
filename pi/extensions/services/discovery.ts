@@ -14,6 +14,8 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
+import { ControlEndpoint } from "../control/endpoint.ts";
+
 const SERVICE = "session-host";
 const PROTOCOL = "pi-pty-host/1";
 
@@ -69,12 +71,8 @@ function pidAlive(pid: unknown): boolean {
 function dialable(path: unknown): boolean {
 	if (typeof path !== "string" || !path) return false;
 	try {
-		if (!statSync(path).isFile()) return false;
-		const data = JSON.parse(readFileSync(path, "utf8")) as {
-			host?: unknown;
-			port?: unknown;
-		};
-		return Boolean(data?.host) && Boolean(data?.port);
+		return statSync(path).isFile()
+			&& new ControlEndpoint(path).published() !== null;
 	} catch {
 		return false;
 	}

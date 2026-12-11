@@ -8,10 +8,10 @@
  * degrades to a tool message instead of breaking the turn.
  */
 
-import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 
 import { endpointPath } from "../daemon.ts";
+import { ControlEndpoint, type EndpointCoordinates } from "./endpoint.ts";
 
 /** A control reply, or a locally synthesized failure. */
 export type ControlResponse = Record<string, unknown>;
@@ -20,13 +20,6 @@ export type ControlResponse = Record<string, unknown>;
  *  and tests inject a stub. */
 export interface ControlRequester {
 	request(cmd: Record<string, unknown>): Promise<ControlResponse>;
-}
-
-/** The daemon's loopback endpoint as written by `RuntimeLayout`. */
-interface Endpoint {
-	host: string;
-	port: number;
-	token: string;
 }
 
 /** One-shot authenticated client of the daemon control socket. */
@@ -41,7 +34,7 @@ export class ControlClient implements ControlRequester {
 
 	/** Send one command and return its reply, or a failure value. */
 	async request(cmd: Record<string, unknown>): Promise<ControlResponse> {
-		const endpoint = this.readEndpoint();
+		const endpoint = new ControlEndpoint(this.path).typed();
 		if (endpoint === null) return { ok: false, error: "no-daemon" };
 		try {
 			return await this.exchange(endpoint, cmd);
@@ -54,23 +47,9 @@ export class ControlClient implements ControlRequester {
 		}
 	}
 
-	/** Parse and validate the endpoint file; null when unusable. */
-	private readEndpoint(): Endpoint | null {
-		let raw: Endpoint;
-		try {
-			raw = JSON.parse(readFileSync(this.path, "utf8")) as Endpoint;
-		} catch {
-			return null;
-		}
-		if (typeof raw?.host !== "string" || typeof raw?.port !== "number") {
-			return null;
-		}
-		return raw;
-	}
-
 	/** Perform the handshake and the command on one connection. */
 	private exchange(
-		endpoint: Endpoint,
+		endpoint: EndpointCoordinates,
 		cmd: Record<string, unknown>,
 	): Promise<ControlResponse> {
 		return new Promise<ControlResponse>((resolve, reject) => {
