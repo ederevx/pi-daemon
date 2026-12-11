@@ -12,6 +12,7 @@
  */
 
 import type { TicketStream } from "./ticket-stream.ts";
+import { StreamFold } from "./stream-fold.ts";
 import {
 	TicketOutcome,
 	type FeedTicket,
@@ -46,7 +47,6 @@ interface Section {
 export class TicketFeed {
 	private static readonly MAX_BYTES = 16 * 1024;
 	private static readonly MAX_LINE_BYTES = 400;
-	private static readonly MAX_STREAMS = 8;
 
 	private readonly order: string[];
 	private readonly tickets = new Map<string, FeedTicket>();
@@ -99,7 +99,7 @@ export class TicketFeed {
 
 	private snapshot(): string {
 		const sections: Section[] = [];
-		for (const id of this.order.slice(0, TicketFeed.MAX_STREAMS)) {
+		for (const id of StreamFold.shown(this.order)) {
 			const section = this.section(id);
 			if (section) sections.push(section);
 		}
@@ -110,12 +110,10 @@ export class TicketFeed {
 			bytes -= Buffer.byteLength(longest.lines.shift()!, "utf8") + 1;
 		}
 		const out = sections.map((s) => [s.header, ...s.lines].join("\n"));
-		if (this.order.length > TicketFeed.MAX_STREAMS) {
-			const extra = this.order
-				.slice(TicketFeed.MAX_STREAMS)
-				.map((id) => `${id}(${this.tickets.get(id)?.status ?? "running"})`);
-			out.push(`+${extra.length} more: ${extra.join(", ")}`);
-		}
+		const folded = StreamFold.summary(this.order.map((id) => ({
+			id, state: this.tickets.get(id)?.status ?? "running",
+		})));
+		if (folded !== null) out.push(folded);
 		return out.join("\n");
 	}
 

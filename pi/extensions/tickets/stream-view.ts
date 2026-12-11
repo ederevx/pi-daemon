@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import type { StreamDetail } from "./ticket-feed.ts";
+import { StreamFold } from "./stream-fold.ts";
 import {
 	TicketOutcome,
 	type OutcomeRole,
@@ -33,8 +34,7 @@ import {
 const FALLBACK_PREVIEW_LINES = 10;
 /** Lines the live view shares across every stream. */
 const PARTIAL_LINES = 12;
-/** Streams the view draws before folding the rest onto a summary line. */
-const MAX_STREAMS = 8;
+/** Characters of a command a band shows. */
 const COMMAND_CHARS = 60;
 
 /** The part of pi's render context this view reads. */
@@ -83,12 +83,13 @@ export class TicketStreamView {
 		expanded: boolean,
 		theme: Theme,
 	): string {
-		const rendered = streams.slice(0, MAX_STREAMS);
+		const rendered = StreamFold.shown(streams);
 		const per = expanded
 			? Infinity
 			: Math.max(1, Math.floor(PARTIAL_LINES / rendered.length) - 1);
 		const out: string[] = [];
-		let hidden = streams.length > MAX_STREAMS;
+		const folded = StreamFold.summary(streams);
+		let hidden = folded !== null;
 		for (const stream of rendered) {
 			out.push([
 				theme.fg(outcomeColor(stream.state, stream.exit), "▌"),
@@ -101,11 +102,7 @@ export class TicketStreamView {
 			if (shown.length < lines.length || stream.behind) hidden = true;
 			for (const line of shown) out.push(theme.fg("toolOutput", line));
 		}
-		if (streams.length > MAX_STREAMS) {
-			const extra = streams.slice(MAX_STREAMS)
-				.map((stream) => `${stream.id}(${stream.state})`);
-			out.push(theme.fg("muted", `+${extra.length} more: ${extra.join(", ")}`));
-		}
+		if (folded !== null) out.push(theme.fg("muted", folded));
 		if (hidden && !expanded) {
 			out[0] += ` ${theme.fg("muted", "(")}` +
 				`${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
