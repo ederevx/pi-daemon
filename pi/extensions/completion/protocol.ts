@@ -112,7 +112,12 @@ export class CompletionMetadata {
 		payload: unknown,
 		version: number = COMPLETION_VERSION,
 	): ToolCompletion {
-		return { version, state: "pending", service: COMPLETION_SERVICE, payload };
+		return {
+			version,
+			state: "pending",
+			service: COMPLETION_SERVICE,
+			payload,
+		};
 	}
 
 	/** Merge one completion into a tool result's existing details, which
@@ -135,9 +140,13 @@ export class CompletionMetadata {
 		const raw = (details as CompletionDetails).toolCompletion;
 		if (raw === null || typeof raw !== "object") return undefined;
 		if (typeof raw.version !== "number") return undefined;
-		if (raw.state === "final") return { version: raw.version, state: "final" };
+		if (raw.state === "final") {
+			return { version: raw.version, state: "final" };
+		}
 		if (raw.state !== "pending") return undefined;
-		if (typeof raw.service !== "string" || raw.service === "") return undefined;
+		if (typeof raw.service !== "string" || raw.service === "") {
+			return undefined;
+		}
 		if (raw.payload === undefined || raw.payload === null) return undefined;
 		return {
 			version: raw.version,

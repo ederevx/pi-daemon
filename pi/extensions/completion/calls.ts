@@ -33,7 +33,8 @@ export class ToolCompletionCalls {
 			| ((...args: unknown[]) => Promise<{ details?: unknown }>)
 			| undefined;
 		if (typeof original !== "function") return;
-		tool.execute = (...args: unknown[]) => this.wrap(() => original(...args));
+		tool.execute = (...args: unknown[]) =>
+			this.wrap(() => original(...args));
 	}
 
 	/** Mark the call currently executing as pending on `payload`. Called by
