@@ -40,26 +40,44 @@ export type StateExec = (args: string[]) => Promise<unknown>;
 
 export type RunState = "busy" | "idle" | "waiting";
 
-/** The process-wide stamp counter and stop flag. */
-export class SharedState {
-	seq = 0;
-	stopped = false;
+/** What a run-state writer depends on. */
+export interface RunStateSink {
+	publish(
+		exec: StateExec,
+		session: string,
+		state: RunState,
+		aborted?: boolean,
+	): Promise<void>;
+	stop(reason?: string): void;
+	resume(): void;
 }
 
-const SHARED_KEY = Symbol.for("pi-daemon.session-state.publisher");
-
-/** The one SharedState in this process, whichever module instance asks. */
-function sharedState(): SharedState {
-	const holder = globalThis as unknown as Record<symbol, SharedState>;
-	holder[SHARED_KEY] ??= new SharedState();
-	return holder[SHARED_KEY];
+/** The record module copies share. Its key and fields outlive an upgrade:
+ *  a reload loads new code into a process that already holds one. */
+interface RunLifecycle {
+	seq: number;
+	stopped: boolean;
 }
 
-export class RunStatePublisher {
+export class RunStatePublisher implements RunStateSink {
+	private static readonly KEY =
+		Symbol.for("pi-daemon.session-state.publisher");
+
 	/** The instance the extensions publish through. */
-	static readonly shared = new RunStatePublisher();
+	static readonly shared = new RunStatePublisher(
+		RunStatePublisher.processLifecycle());
 
-	constructor(private readonly state: SharedState = sharedState()) {}
+	/** Without the process's record, a publisher is isolated. */
+	constructor(
+		private readonly state: RunLifecycle = { seq: 0, stopped: false },
+	) {}
+
+	/** The one record in this process, whichever module copy asks. */
+	private static processLifecycle(): RunLifecycle {
+		const holder = globalThis as unknown as Record<symbol, RunLifecycle>;
+		return holder[RunStatePublisher.KEY]
+			??= { seq: 0, stopped: false };
+	}
 
 	/** session_shutdown: only a quit ends the process. A reload, a new
 	 *  session, a resume or a fork replaces the session runtime inside the

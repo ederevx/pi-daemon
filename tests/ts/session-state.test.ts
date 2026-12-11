@@ -4,18 +4,17 @@
  *
  * The counter and the stop flag are process-wide on purpose (pi loads each
  * extension as its own module instance), so one test here drives two copies
- * of this module at once; the rest build their own SharedState.
+ * of this module at once; the rest build their own isolated publishers.
  */
 
 import { test, assert, assertEq, assertMatches } from "./harness.ts";
 import {
 	RunStatePublisher,
-	SharedState,
 } from "../../pi/extensions/session-state/publisher.ts";
 
 /** An isolated counter and stop flag: the shared one is process-wide. */
 function publisher(): RunStatePublisher {
-	return new RunStatePublisher(new SharedState());
+	return new RunStatePublisher();
 }
 
 function recorder(): {
@@ -48,8 +47,8 @@ test("session-state: two publishers share one counter", async () => {
 		"../../pi/extensions/session-state/publisher.ts?copy=2");
 	assert(copy.RunStatePublisher !== RunStatePublisher, "two module copies");
 	const { calls, exec } = recorder();
-	// One SharedState stands for the one globalThis object both module
-	// copies reach through the registered symbol.
+	// One process-wide record stands for the one globalThis object both
+	// module copies reach through the registered symbol.
 	await copy.RunStatePublisher.shared.publish(exec, "pi-b", "busy");
 	await RunStatePublisher.shared.publish(exec, "pi-b", "idle", true);
 	assertEq(Number(calls[1][4]), Number(calls[0][4]) + 1,
@@ -91,16 +90,48 @@ test("session-state: a quit stops every publisher", async () => {
 
 test("session-state: a reload keeps publishing, with one climbing seq", async () => {
 	const { calls, exec } = recorder();
-	const state = new SharedState();
 	// A reload or a session switch replaces the runtime inside the same
 	// process. Stopping there would silence every later turn for the life
 	// of the process, and an idle record is what a death then reads as.
 	for (const reason of ["reload", "new", "resume", "fork"]) {
-		new RunStatePublisher(state).stop(reason);
-		await new RunStatePublisher(state).publish(exec, "pi-f", "busy");
+		const copy = await import(
+			`../../pi/extensions/session-state/publisher.ts?copy=${reason}`);
+		copy.RunStatePublisher.shared.stop(reason);
+		await copy.RunStatePublisher.shared.publish(exec, "pi-f", "busy");
 	}
 	assertEq(calls.length, 4, "the replacement runtime publishes");
-	assertEq(calls.map((c) => Number(c[4])).join(","), "0,1,2,3",
+	const first = Number(calls[0][4]);
+	assertEq(calls.map((c) => Number(c[4]) - first).join(","), "0,1,2,3",
 		"seq keeps climbing, so no publisher is dropped as stale");
-	assertEq(state.stopped, false, "a reload never silences the process");
+});
+
+test("session-state: a reload continues the record the process holds", async () => {
+	// An upgrade reloads new code over the record an older release left, so
+	// its key and fields are a contract between releases.
+	const held = (globalThis as any)[
+		Symbol.for("pi-daemon.session-state.publisher")];
+	const before = held.seq as number;
+	const copy = await import(
+		"../../pi/extensions/session-state/publisher.ts?copy=upgrade");
+	const { calls, exec } = recorder();
+	await copy.RunStatePublisher.shared.publish(exec, "pi-h", "busy");
+	assertEq(Number(calls[0][4]), before, "the held counter is continued");
+	assertEq(held.seq, before + 1, "and advanced in place");
+	held.stopped = true;
+	try {
+		await copy.RunStatePublisher.shared.publish(exec, "pi-h", "idle");
+	} finally {
+		held.stopped = false;
+	}
+	assertEq(calls.length, 1, "the held stop flag is obeyed");
+});
+
+test("session-state: a constructed publisher is isolated", async () => {
+	const { calls, exec } = recorder();
+	const stopped = new RunStatePublisher();
+	stopped.stop("quit");
+	await stopped.publish(exec, "pi-g", "busy");
+	assertEq(calls.length, 0, "its own stop flag");
+	await publisher().publish(exec, "pi-g", "busy");
+	assertEq(calls[0][4], "0", "its own counter, unstopped");
 });

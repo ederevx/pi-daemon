@@ -46,7 +46,7 @@ if (missing.length > 0) {
   await import("./transcript.test.ts");
   await import("./sessions.test.ts");
   // Isolated from the process-wide state each test needs: this file drives
-  // its own SharedState instances, and its last test stops publishing.
+  // its own publishers, and lifts every stop it sets.
   await import("./session-state.test.ts");
 }
 
