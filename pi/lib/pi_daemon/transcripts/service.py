@@ -15,10 +15,11 @@ class TranscriptService:
 
     def __init__(self, config, store_root, live_files, recorded_file,
                  holders=None, revivable=None, collect=None,
-                 prune_records=None):
+                 prune_records=None, held_files=None):
         self._config = config
         self._root = os.path.abspath(store_root) if store_root else store_root
         self._live_files = live_files
+        self._held_files = held_files or live_files
         self._recorded_file = recorded_file
         self._holders = holders
         self._revivable = revivable
@@ -47,7 +48,7 @@ class TranscriptService:
             if self._config.transcript_index else 0.0)
         self._watch.start()
         self._retention = TranscriptRetention(
-            self._index, self._catalog, self._root, self._live_files,
+            self._index, self._catalog, self._root, self._held_files,
             self._collect, self._prune_records,
             self._revivable or (lambda _file: None),
             self._config.gc_idle_hours,

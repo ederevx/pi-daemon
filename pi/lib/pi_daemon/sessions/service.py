@@ -80,6 +80,9 @@ class SessionService:
     def live_files(self):
         return self._store.live_files()
 
+    def held_files(self):
+        return self._store.held_files()
+
     def recorded_file(self, name):
         canonical = self._store.resolve(name)
         return self._store.file_of(canonical) if canonical else None

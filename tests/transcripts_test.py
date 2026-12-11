@@ -328,7 +328,7 @@ class RetentionTest(unittest.TestCase):
             ServiceConfig(transcript_index_interval=0.0, **overrides),
             self.root, self.store.live_files, lambda name: None, None,
             self.store.stopped_holder, self.store.collect_unheld,
-            self.store.prune_records)
+            self.store.prune_records, self.store.held_files)
         service.start()
         return service
 
@@ -543,6 +543,23 @@ class RetentionTest(unittest.TestCase):
             self.assertIn("a.jsonl", deleted[0])
         finally:
             service.stop()
+
+    # -- the hold ----------------------------------------------------------
+
+    def test_the_sweep_keeps_an_unsealed_runs_conversation(self):
+        self.require_removal()
+        path = conversation(self.root, "unsealed")
+        record, _created = self.store.reserve(
+            "pi-unsealed", "/home/wire", ["pi"], 80, 24, {}, path, [], {})
+        self.store.publish("pi-unsealed", "busy")
+        # Recovery skipped the run it could not prove gone: it is exited and
+        # unsealed, so the file it backs is one nothing has accounted for.
+        self.store.recover("i-2", skip=[record.id])
+        mtime = self.NOW * 10 ** 9 - 1000 * self.HOUR_NS
+        os.utime(path, ns=(mtime, mtime))
+        self.assertEqual(self.review(), [])
+        self.assertEqual(self.retention.sweep(self.NOW)["deleted"], [])
+        self.assertTrue(os.path.isfile(path))
 
     # -- the interlock -----------------------------------------------------
 

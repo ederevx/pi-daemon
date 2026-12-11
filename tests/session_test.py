@@ -410,6 +410,38 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(other.get("pi-a").live())
         self.assertIsNone(other.run_state("pi-a")["ended"])
 
+    def test_an_unsealed_exited_run_holds_its_conversation(self):
+        conversation = os.path.join(self.base[0], "wire.jsonl")
+        record, _ = reserve(self.store, name="pi-a", file=conversation)
+        other = SessionStore(os.path.join(self.base[0], "sessions.json"),
+                             os.path.join(self.base[0], "runs"), self.config)
+        other.load()
+        self.assertEqual(other.recover("i-2", skip=[record.id]), 1)
+        self.assertEqual(other.live_files(), set(),
+                         "an exited record announces no live run")
+        self.assertIn(conversation, other.held_files())
+        self.assertEqual(
+            other.collect_unheld([conversation], lambda files: files), [])
+        # The hold is the record's, not the instance's that read it.
+        later = SessionStore(os.path.join(self.base[0], "sessions.json"),
+                             os.path.join(self.base[0], "runs"), self.config)
+        later.load()
+        self.assertIn(conversation, later.held_files())
+        self.assertEqual(
+            later.collect_unheld([conversation], lambda files: files), [])
+
+    def test_a_recovered_run_releases_the_conversation_it_backed(self):
+        conversation = os.path.join(self.base[0], "wire.jsonl")
+        reserve(self.store, name="pi-a", file=conversation)
+        other = SessionStore(os.path.join(self.base[0], "sessions.json"),
+                             os.path.join(self.base[0], "runs"), self.config)
+        other.load()
+        self.assertEqual(other.recover("i-2"), 1)
+        self.assertNotIn(conversation, other.held_files())
+        self.assertEqual(
+            other.collect_unheld([conversation], lambda files: files),
+            [conversation])
+
     def test_a_busy_transition_counts_a_run_once(self):
         reserve(self.store)
         self.store.publish("pi-a", "busy")

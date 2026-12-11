@@ -129,6 +129,33 @@ class SessionStore:
                 files.add(named)
         return files
 
+    def held_files(self):
+        """Files deletion must leave alone: the live ones, plus those of an
+        exited run nothing has proven over."""
+        with self._lock:
+            return self._held_files_locked()
+
+    def _held_files_locked(self):
+        files = self._live_files_locked()
+        for record in self._sessions.values():
+            if record.live() or not self._unsealed_locked(record):
+                continue
+            for file in (self.file_of(record.name),
+                         _named_file(record.argv, record.dir)):
+                if file:
+                    files.add(file)
+        return files
+
+    def _unsealed_locked(self, record):
+        """Whether an ended record's run may still be one nothing sealed.
+
+        A run state that cannot be read proves no ending, so it holds too.
+        """
+        state = self._run_state_for(record.id)
+        if state is None:
+            return True
+        return bool(state.get("open", not state.get("ended")))
+
     def inspect_snapshot(self, name):
         """One name's run, seal, path and its live paths, in one lock.
 
@@ -162,7 +189,7 @@ class SessionStore:
             }
 
     def collect_unheld(self, files, remove):
-        """Run `remove` over the files no live run can use, under one lock.
+        """Run `remove` over the files no run holds, under one lock.
 
         The holder check and the removal are a single locked step, so a
         reservation published meanwhile keeps its conversation; the caller
@@ -174,7 +201,7 @@ class SessionStore:
         with self._lock:
             if self._pending_selection_locked():
                 return []
-            live = {_canonical(file) for file in self._live_files_locked()}
+            live = {_canonical(file) for file in self._held_files_locked()}
             return list(remove([file for file in files
                                 if _canonical(file) not in live]) or ())
 
