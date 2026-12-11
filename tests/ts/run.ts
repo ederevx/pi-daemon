@@ -30,6 +30,7 @@ if (missing.length > 0) {
   await import("./daemon.test.ts");
   await import("./completion.test.ts");
   await import("./offload.test.ts");
+  await import("./offload-owners.test.ts");
   await import("./offload-policy.test.ts");
   await import("./pre-daemon.test.ts");
   await import("./delegation.test.ts");
