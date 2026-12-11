@@ -79,17 +79,17 @@ export class DelegationRegistry {
 	}
 
 	/** Whether an inspection taken after this id's launch proved it gone:
-	 *  no live run under the name, and no conversation left to resume. */
+	 *  no live run under that name on that node, and no conversation left.
+	 *  A launch whose node is unknown cannot be proved gone from here. */
 	gone(agentId: string): boolean {
 		const session = this.sessions.get(agentId);
 		const launched = this.launchedAt.get(agentId);
-		if (!session || launched === undefined) return false;
-		const seen = this.inspections.get(session.name);
+		if (!session || session.node === undefined || launched === undefined) {
+			return false;
+		}
+		const seen = this.inspections.get(DelegationRegistry.key(session));
 		if (seen === undefined || seen.at <= launched) return false;
-		// A node is known only when one was named; two known ones must agree.
-		const sameNode = seen.node === undefined || session.node === undefined
-			|| seen.node === session.node;
-		return sameNode && seen.entry !== undefined && this.branch.has(seen.entry)
+		return seen.entry !== undefined && this.branch.has(seen.entry)
 			&& seen.run === "inactive" && seen.conversation === "absent";
 	}
 
@@ -148,7 +148,7 @@ export class DelegationRegistry {
 	private launch(details: Record<string, unknown> | undefined, at: number): void {
 		const answer = details?.answer as {
 			status?: string;
-			agent?: { agentId?: string };
+			agent?: { agentId?: string; nodeId?: string };
 			session?: { name?: string };
 		} | undefined;
 		const agentId = answer?.agent?.agentId;
@@ -156,7 +156,7 @@ export class DelegationRegistry {
 		if (answer.status === "failed") this.failed.add(agentId);
 		this.launchedAt.set(agentId, at);
 		if (answer.status !== "spawned") return;
-		const node = (details?.argv as string[] | undefined)
+		const node = answer.agent?.nodeId ?? (details?.argv as string[] | undefined)
 			?.find((word) => word.startsWith("--at="))
 			?.slice("--at=".length);
 		this.sessions.set(agentId, {
@@ -166,29 +166,53 @@ export class DelegationRegistry {
 		});
 	}
 
-	/** One session inspection; the newest per name decides, and a failure
-	 *  leaves the newest standing one untouched because it proves nothing. */
+	/** One reach outcome on the branch: an inspection says what it found,
+	 *  and a failed recheck or any other reach withdraws an older absence. */
 	private inspection(
 		details: Record<string, unknown> | undefined,
 		at: number,
 		entry: unknown,
 	): void {
+		const reach = details?.reach as {
+			action?: string;
+			name?: string;
+			node?: string;
+		} | undefined;
+		if (!reach?.name) return;
 		const answer = details?.answer as {
 			kind?: string;
-			name?: string;
 			nodeId?: string;
 			run?: string;
 			conversation?: string;
 		} | undefined;
-		if (answer?.kind !== "session-inspection" || !answer.name) return;
+		const found = reach.action === "inspect"
+			&& answer?.kind === "session-inspection";
+		const node = found ? answer.nodeId ?? reach.node : reach.node;
+		const where = { name: reach.name, ...(node ? { node } : {}) };
 		const seen: Inspection = {
 			at,
-			name: answer.name,
-			...(answer.nodeId ? { node: answer.nodeId } : {}),
-			run: answer.run,
-			conversation: answer.conversation,
+			name: reach.name,
+			...(node ? { node } : {}),
+			run: found ? answer.run : "unknown",
+			conversation: found ? answer.conversation : "unknown",
 			entry,
 		};
-		this.inspections.set(seen.name, seen);
+		if (found) {
+			this.inspections.set(DelegationRegistry.key(seen), seen);
+			return;
+		}
+		// Without an answer there is no name in it to cite: every claim about
+		// the name this reach was aimed at stops counting.
+		for (const [key, held] of this.inspections) {
+			if (held.name !== reach.name) continue;
+			if (node !== undefined && held.node !== node) continue;
+			this.inspections.set(key, { ...held, at, entry, run: "unknown",
+				conversation: "unknown" });
+		}
+	}
+
+	/** One observation's key: the name, and the node when one is known. */
+	private static key(where: { name: string; node?: string }): string {
+		return `${where.node ?? ""}\u0000${where.name}`;
 	}
 }

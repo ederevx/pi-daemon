@@ -116,9 +116,12 @@ class Session {
   }
 
   /** One session inspection, as comms_reach records it. */
-  reach(answer: Record<string, unknown>): void {
-    this.result("comms_reach", { answer, command: "comms_reach",
-      argv: ["session", "inspect"], exitCode: 0 });
+  reach(answer: Record<string, unknown>, action = "inspect",
+    name = "one-session", node?: string, isError = false): void {
+    this.result("comms_reach", {
+      answer, command: "comms_reach", argv: ["session", action], exitCode: 0,
+      reach: { action, name, ...(node ? { node } : {}) },
+    }, isError);
   }
 
   compaction(): void {
@@ -596,6 +599,43 @@ test("fresh: gone needs an inspection that found no run and no conversation", as
   session.reach(inspection("live", "present"));
   const again = await assess(pi, session.ctx(), gone);
   assertEq(again.isError, true, "a newer positive result withdraws the absence");
+});
+
+test("only this node's fresh inspection proves a session gone", async () => {
+  const { pi } = owner();
+  const gone = { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "gone" as const },
+    SPLIT.units[1],
+  ] };
+  const launched = async () => {
+    const session = new Session();
+    const ids = agentIds(await assessed(pi, session, SPLIT));
+    session.spawn({
+      status: "spawned",
+      agent: { agentId: ids[0], nodeId: "node" },
+      session: { name: "one-session" },
+    });
+    return session;
+  };
+
+  const remote = await launched();
+  remote.reach({ ...inspection("inactive", "absent"), nodeId: "peer" },
+    "inspect", "one-session", "peer");
+  assertEq((await assess(pi, remote.ctx(), gone)).isError, true,
+    "an absence another node reported is not this launch's absence");
+
+  const failed = await launched();
+  failed.reach(inspection("inactive", "absent"));
+  failed.reach(undefined, "inspect", "one-session", undefined, true);
+  const rechecked = await assess(pi, failed.ctx(), gone);
+  assertEq(rechecked.isError, true, "a failed recheck withdraws the absence");
+  assertMatches(rechecked.content[0].text, /no inspection after its launch/);
+
+  const reopened = await launched();
+  reopened.reach(inspection("inactive", "absent"));
+  reopened.reach(undefined, "open");
+  assertEq((await assess(pi, reopened.ctx(), gone)).isError, true,
+    "an open may have revived it, so the absence stops counting");
 });
 
 test("an inspection before the launch proves nothing", async () => {

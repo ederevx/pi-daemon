@@ -1,6 +1,7 @@
 """The sessions domain's surface: one method per published operation."""
 
 import os
+import stat
 import threading
 import time
 
@@ -103,28 +104,43 @@ class SessionService:
     def inspect(self, name):
         """Whether one name runs, and whether its conversation survives.
 
-        Absence is claimed only from evidence: a stored path that is gone and
-        that no other live run holds. A name with no retained record, and one
-        whose path is unknown or unreadable, are unknown rather than absent.
+        Absence is claimed only from a coherent look at the record, its run
+        state and its holders: a sealed run under a name whose recorded
+        conversation is gone and which no other holder owns. A run without a
+        seal, an unreadable or unclassifiable path, and an unknown path are
+        unknown rather than absent.
         """
         canonical = self._store.resolve(name)
         if canonical is None:
             return {"name": name, "run": "inactive", "conversation": "unknown"}
         record = self._store.get(canonical)
-        run = "live" if record is not None and record.live() else "inactive"
+        live = record is not None and record.live()
+        run = "live" if live else "inactive"
         file = self._store.file_of(canonical)
         if not file:
             return {"name": canonical, "run": run, "conversation": "unknown"}
+        if not live:
+            if not self._sealed(canonical):
+                return {"name": canonical, "run": "unknown", "conversation": "unknown"}
         try:
-            present = os.path.isfile(file)
+            mode = os.stat(file).st_mode
+        except FileNotFoundError:
+            elsewhere = [held for held in self._store.holders(file)
+                         if held[0] != canonical]
+            return {"name": canonical, "run": run,
+                    "conversation": "present" if elsewhere else "absent"}
         except OSError:
             return {"name": canonical, "run": run, "conversation": "unknown"}
-        if present:
-            return {"name": canonical, "run": run, "conversation": "present"}
-        elsewhere = [held for held in self._store.holders(file)
-                     if held[0] != canonical]
-        return {"name": canonical, "run": run,
-                "conversation": "present" if elsewhere else "absent"}
+        if not stat.S_ISREG(mode):
+            return {"name": canonical, "run": run, "conversation": "unknown"}
+        return {"name": canonical, "run": run, "conversation": "present"}
+
+    def _sealed(self, name):
+        """Whether one name's ended run left the seal recovery trusts."""
+        state = self._store.run_state(name) or {}
+        ended = state.get("ended")
+        return isinstance(ended, dict) and bool(ended.get("cause")
+                                                or ended.get("verdict"))
 
     def attach_plan(self, name, cols, rows):
         """Resolve an attach without taking the socket yet."""

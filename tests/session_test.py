@@ -572,6 +572,44 @@ class ListingTests(unittest.TestCase):
                          "a live-only listing leaves them out")
         self.assertEqual(self.service().stopped_count(), 3)
 
+    def test_a_sealed_run_without_its_file_is_absent(self):
+        gone = os.path.join(self.base[0], "gone.jsonl")
+        self.stop("pi-a", gone)
+        self.assertEqual(self.service().inspect("a"),
+                         {"name": "pi-a", "run": "inactive",
+                          "conversation": "absent"})
+
+    def test_a_live_holder_of_the_path_is_no_absence(self):
+        shared = os.path.join(self.base[0], "held.jsonl")
+        self.stop("pi-a", shared)
+        reserve(self.store, "pi-host", shared)
+        self.assertFalse(os.path.exists(shared), "the holder has not written it")
+        answer = self.service().inspect("pi-a")
+        self.assertEqual(answer["run"], "inactive")
+        self.assertEqual(answer["conversation"], "present",
+                         "another run holds the path")
+
+    def test_a_run_that_ended_without_a_seal_is_unknown(self):
+        record, _ = reserve(self.store, "pi-a", self.saved)
+        record.phase = "exited"
+        answer = self.service().inspect("pi-a")
+        self.assertEqual(answer["run"], "unknown",
+                         "recovery may leave a process behind")
+        self.assertEqual(answer["conversation"], "unknown")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads an unreadable directory")
+    def test_an_unreadable_path_is_unknown(self):
+        folder = os.path.join(self.base[0], "hidden")
+        os.makedirs(folder)
+        hidden = os.path.join(folder, "conv.jsonl")
+        open(hidden, "w").close()
+        self.stop("pi-a", hidden)
+        os.chmod(folder, 0o000)
+        self.addCleanup(os.chmod, folder, 0o700)
+        answer = self.service().inspect("pi-a")
+        self.assertEqual(answer["conversation"], "unknown",
+                         "an unreadable path proves nothing")
+
     def test_a_recorded_name_answers_its_stored_spelling_and_directory(self):
         self.stop("pi-a", self.saved)
         self.assertEqual(self.service().recorded("a"),

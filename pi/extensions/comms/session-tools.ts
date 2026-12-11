@@ -246,7 +246,17 @@ export class CommsSessionTools {
 			CommsSessionTools.REACH,
 			CommsArgv.reach({ ...params, action }),
 			{ signal });
-		return CommsSessionTools.result(outcome);
+		const result = CommsSessionTools.result(outcome);
+		// The action and its target, kept beside the answer: a caller that
+		// records reach outcomes can match them without reading the text.
+		return {
+			...result,
+			details: {
+				...result.details,
+				reach: { action, ...(params.name ? { name: params.name } : {}),
+					...(params.node ? { node: params.node } : {}) },
+			},
+		};
 	}
 
 	private async input(
