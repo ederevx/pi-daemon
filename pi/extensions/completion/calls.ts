@@ -33,7 +33,8 @@ export class ToolCompletionCalls {
 			| ((...args: unknown[]) => Promise<{ details?: unknown }>)
 			| undefined;
 		if (typeof original !== "function") return;
-		tool.execute = (...args: unknown[]) => this.wrap(() => original(...args));
+		tool.execute = (...args: unknown[]) =>
+			this.wrap(() => original(...args));
 	}
 
 	/** Mark the call currently executing as pending on `payload`. Called by
@@ -50,7 +51,11 @@ export class ToolCompletionCalls {
 		const scope: CallScope = { completion: CompletionMetadata.final() };
 		return this.store.run(scope, async () => {
 			const result = await run();
-			return { ...result, details: CompletionMetadata.attach(result.details, scope.completion) };
+			return {
+				...result,
+				details: CompletionMetadata.attach(
+					result.details, scope.completion),
+			};
 		});
 	}
 }

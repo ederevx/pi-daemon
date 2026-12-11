@@ -34,6 +34,24 @@ export const COMPLETION_VERSION = 1;
 /** The method a consumer negotiates to learn the bindings. */
 export const COMPLETION_DESCRIBE = "completion.describe";
 
+/** The handshake method every pi-rpc provider answers. */
+export const COMPLETION_HELLO = "rpc.hello";
+
+/** The methods the hello advertisement names, in order. */
+export const COMPLETION_METHODS = [
+	COMPLETION_HELLO,
+	COMPLETION_DESCRIBE,
+] as const;
+
+/** The request channel the capability serves on. */
+export const COMPLETION_CHANNEL = `pi-rpc/${COMPLETION_SERVICE}`;
+
+/** The reply channel the capability publishes on. */
+export const COMPLETION_REPLY_CHANNEL = `${COMPLETION_CHANNEL}/reply`;
+
+/** The JSON-RPC version of the in-process profile. */
+export const COMPLETION_RPC_VERSION = "2.0";
+
 /** One producer tool and the registered continuation tool that resolves it. */
 export interface CompletionBinding {
 	/** The registered tool whose results carry `toolCompletion`. */
@@ -69,6 +87,19 @@ export interface CompletionMessage {
 	error?: { code: number; message: string };
 }
 
+/** The hello advertisement: the service, its version, methods and topics. */
+export interface CompletionHello {
+	service: typeof COMPLETION_SERVICE;
+	version: typeof COMPLETION_VERSION;
+	methods: Array<(typeof COMPLETION_METHODS)[number]>;
+	topics: [];
+}
+
+/** One reply payload: a result or a JSON-RPC error. */
+export type CompletionReply =
+	| { result: CompletionHello | CompletionDescription }
+	| { error: { code: number; message: string } };
+
 /** The metadata a producer attaches to a tool result. */
 export class CompletionMetadata {
 	/** The result is the tool's own completed output. */
@@ -77,14 +108,26 @@ export class CompletionMetadata {
 	}
 
 	/** The result is an acknowledgment; `payload` names the started work. */
-	static pending(payload: unknown, version: number = COMPLETION_VERSION): ToolCompletion {
-		return { version, state: "pending", service: COMPLETION_SERVICE, payload };
+	static pending(
+		payload: unknown,
+		version: number = COMPLETION_VERSION,
+	): ToolCompletion {
+		return {
+			version,
+			state: "pending",
+			service: COMPLETION_SERVICE,
+			payload,
+		};
 	}
 
 	/** Merge one completion into a tool result's existing details, which
 	 *  are preserved untouched: the field is additive. */
-	static attach(details: unknown, completion: ToolCompletion): CompletionDetails & Record<string, unknown> {
-		const base = details !== null && typeof details === "object" && !Array.isArray(details)
+	static attach(
+		details: unknown,
+		completion: ToolCompletion,
+	): CompletionDetails & Record<string, unknown> {
+		const base = details !== null && typeof details === "object" &&
+			!Array.isArray(details)
 			? details as Record<string, unknown>
 			: {};
 		return { ...base, toolCompletion: completion };
@@ -97,10 +140,19 @@ export class CompletionMetadata {
 		const raw = (details as CompletionDetails).toolCompletion;
 		if (raw === null || typeof raw !== "object") return undefined;
 		if (typeof raw.version !== "number") return undefined;
-		if (raw.state === "final") return { version: raw.version, state: "final" };
+		if (raw.state === "final") {
+			return { version: raw.version, state: "final" };
+		}
 		if (raw.state !== "pending") return undefined;
-		if (typeof raw.service !== "string" || raw.service === "") return undefined;
+		if (typeof raw.service !== "string" || raw.service === "") {
+			return undefined;
+		}
 		if (raw.payload === undefined || raw.payload === null) return undefined;
-		return { version: raw.version, state: "pending", service: raw.service, payload: raw.payload };
+		return {
+			version: raw.version,
+			state: "pending",
+			service: raw.service,
+			payload: raw.payload,
+		};
 	}
 }
