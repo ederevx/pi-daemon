@@ -11,55 +11,29 @@
  * the rest collapse onto one `+N more:` line.
  */
 
-import type { TicketStream } from "./ticket-stream.ts";
+import { FeedDelivery, type FeedFrame } from "./feed-delivery.ts";
+import { FeedObservations } from "./feed-observations.ts";
+import { FeedSection } from "./feed-section.ts";
+import { FeedSnapshot } from "./feed-snapshot.ts";
 import { StreamFold } from "./stream-fold.ts";
-import {
-	TicketOutcome,
-	type FeedTicket,
-} from "./ticket-state.ts";
-import { Utf8Tail } from "../shared/utf8-tail.ts";
+import type { FeedTicket } from "./ticket-state.ts";
+import type { TicketStream } from "./ticket-stream.ts";
 
+export type { FeedFrame } from "./feed-delivery.ts";
+export type { StreamDetail } from "./feed-observations.ts";
 export type { FeedTicket, TicketState } from "./ticket-state.ts";
 
-/** One stream as the TUI renderer draws it. */
-export interface StreamDetail {
-	id: string;
-	command: string;
-	state: TicketState;
-	exit: number | null;
-	runtimeSeconds: number;
-	waitSeconds: number;
-	tail: string;
-	behind: boolean;
-}
-
-/** One delivered revision: the model-facing text and the view's data. */
-export interface FeedFrame {
-	text: string;
-	streams: StreamDetail[];
-}
-
-interface Section {
-	header: string;
-	lines: string[];
-}
-
 export class TicketFeed {
-	private static readonly MAX_BYTES = 16 * 1024;
-	private static readonly MAX_LINE_BYTES = 400;
-
 	private readonly order: string[];
-	private readonly tickets = new Map<string, FeedTicket>();
-	private streams = new Map<string, TicketStream>();
-	private waitSeconds = 0;
-	private lastText = "";
-	private closed = false;
+	private readonly observed = new FeedObservations();
+	private readonly delivery: FeedDelivery;
 
 	constructor(
 		ids: readonly string[],
-		private readonly deliver: (frame: FeedFrame) => void,
+		deliver: (frame: FeedFrame) => void,
 	) {
 		this.order = [...ids];
+		this.delivery = new FeedDelivery(deliver);
 	}
 
 	/** Records the tick's statuses and the streams the wait is pulling. */
@@ -68,122 +42,38 @@ export class TicketFeed {
 		streams: ReadonlyMap<string, TicketStream>,
 		waitSeconds: number,
 	): void {
-		for (const ticket of tickets) this.tickets.set(ticket.id, ticket);
-		this.streams = new Map(streams);
-		this.waitSeconds = waitSeconds;
+		this.observed.update(tickets, streams, waitSeconds);
 	}
 
-	/** Delivers the current frame when its text changed. The host's
-	 *  callback must never be able to break the wait. */
+	/** Delivers the current frame when its text changed. */
 	deliverIfChanged(): void {
-		if (this.closed) return;
-		const frame = this.frame();
-		if (frame.text === this.lastText) return;
-		this.lastText = frame.text;
-		try {
-			this.deliver(frame);
-		} catch {
-			// The renderer owns its own failures; the wait goes on.
-		}
+		this.delivery.offer(() => this.frame());
 	}
 
 	/** The current bounded snapshot and its per-stream detail. */
 	frame(): FeedFrame {
-		return { text: this.snapshot(), streams: this.details() };
+		const now = Date.now() / 1000;
+		const streams = this.order.map((id) => this.observed.detail(id, now));
+		return {
+			text: FeedSnapshot.text(this.sections(), StreamFold.summary(streams)),
+			streams,
+		};
 	}
 
 	/** Stops delivering; the final tool result supersedes the feed. */
 	close(): void {
-		this.closed = true;
+		this.delivery.close();
 	}
 
-	private snapshot(): string {
-		const sections: Section[] = [];
+	/** The shown tickets observed so far, in the caller's order. */
+	private sections(): FeedSection[] {
+		const sections: FeedSection[] = [];
 		for (const id of StreamFold.shown(this.order)) {
-			const section = this.section(id);
-			if (section) sections.push(section);
+			const ticket = this.observed.ticket(id);
+			if (!ticket) continue;
+			sections.push(new FeedSection(
+				ticket, this.observed.tail(id), this.observed.waitSeconds));
 		}
-		let bytes = this.bytes(sections);
-		while (bytes > TicketFeed.MAX_BYTES) {
-			const longest = this.longest(sections);
-			if (!longest || longest.lines.length === 0) break;
-			bytes -= Buffer.byteLength(longest.lines.shift()!, "utf8") + 1;
-		}
-		const out = sections.map((s) => [s.header, ...s.lines].join("\n"));
-		const folded = StreamFold.summary(this.order.map((id) => ({
-			id, state: this.tickets.get(id)?.status ?? "running",
-		})));
-		if (folded !== null) out.push(folded);
-		return out.join("\n");
-	}
-
-	private section(id: string): Section | null {
-		const ticket = this.tickets.get(id);
-		if (!ticket) return null;
-		const tail = this.streams.get(id)?.tail() ?? "";
-		const lines = tail === ""
-			? []
-			: tail.split("\n").map((line) => this.clip(line));
-		if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-		return { header: this.header(ticket), lines };
-	}
-
-	/** The legacy running wording keeps the single-ticket snapshot
-	 *  byte-compatible with the old wait status line. */
-	private header(ticket: FeedTicket): string {
-		if (TicketOutcome.isRunning(ticket.status)) {
-			return `waiting for ticket ${ticket.id} ` +
-				`(${Math.round(this.waitSeconds)}s elapsed)`;
-		}
-		const parts = [`ticket ${ticket.id} ${ticket.status}`];
-		if (ticket.exit !== null) parts.push(`exit ${ticket.exit}`);
-		if (ticket.error) parts.push(`(${ticket.error})`);
-		return parts.join(" ");
-	}
-
-	private details(): StreamDetail[] {
-		const now = Date.now() / 1000;
-		return this.order.map((id) => {
-			const ticket = this.tickets.get(id);
-			const stream = this.streams.get(id);
-			return {
-				id,
-				command: ticket?.command ?? "",
-				state: ticket?.status ?? "running",
-				exit: ticket?.exit ?? null,
-				runtimeSeconds: ticket
-					? Math.max(0, now - ticket.started)
-					: this.waitSeconds,
-				waitSeconds: this.waitSeconds,
-				tail: stream?.tail() ?? "",
-				behind: stream?.behind ?? false,
-			};
-		});
-	}
-
-	private bytes(sections: readonly Section[]): number {
-		let total = 0;
-		for (const section of sections) {
-			total += Buffer.byteLength(section.header, "utf8") + 1;
-			for (const line of section.lines) {
-				total += Buffer.byteLength(line, "utf8") + 1;
-			}
-		}
-		return total;
-	}
-
-	private longest(sections: readonly Section[]): Section | undefined {
-		let best: Section | undefined;
-		for (const section of sections) {
-			if (!best || section.lines.length > best.lines.length) best = section;
-		}
-		return best;
-	}
-
-	/** Clip one over-long line to its newest MAX_LINE_BYTES bytes; the
-	 *  ellipsis marking the cut is not counted in them. */
-	private clip(text: string): string {
-		const tail = Utf8Tail.take(text, TicketFeed.MAX_LINE_BYTES);
-		return tail === text ? text : `\u2026${tail}`;
+		return sections;
 	}
 }
