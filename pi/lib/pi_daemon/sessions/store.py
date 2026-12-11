@@ -83,12 +83,15 @@ class SessionStore:
     def resolve(self, name):
         """The stored spelling for a name: exact, then the pi- variant."""
         with self._lock:
-            if name in self._sessions:
-                return name
-            alternate = name[3:] if name.startswith("pi-") else "pi-" + name
-            if alternate in self._sessions:
-                return alternate
-            return None
+            return self._resolve_locked(name)
+
+    def _resolve_locked(self, name):
+        if name in self._sessions:
+            return name
+        alternate = name[3:] if name.startswith("pi-") else "pi-" + name
+        if alternate in self._sessions:
+            return alternate
+        return None
 
     def live(self):
         with self._lock:
@@ -125,6 +128,37 @@ class SessionStore:
             if named:
                 files.add(named)
         return files
+
+    def inspect_snapshot(self, name):
+        """One name's run, seal, path and its live paths, in one lock.
+
+        The caller classifies the path outside the lock and compares this
+        snapshot with a second one afterwards: a run replaced, ended or
+        newly taken in between changes it, so the answer cannot claim an
+        absence the store no longer supports.
+        """
+        with self._lock:
+            canonical = self._resolve_locked(name)
+            if canonical is None:
+                return None
+            record = self._sessions.get(canonical)
+            if record is None:
+                return None
+            state = self._run_states.get(record.id)
+            if state is None:
+                state = self._run_state_for(record.id) or {}
+            ended = state.get("ended")
+            sealed = isinstance(ended, dict) and bool(ended.get("cause")
+                                                      or ended.get("verdict"))
+            return {
+                "name": canonical,
+                "runId": record.id,
+                "live": record.live(),
+                "phase": record.phase,
+                "sealed": sealed,
+                "path": record.file or self._files.get(canonical),
+                "holders": set(self._live_files_locked()),
+            }
 
     def collect_unheld(self, files, remove):
         """Run `remove` over the files no live run can use, under one lock.

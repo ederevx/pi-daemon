@@ -104,43 +104,50 @@ class SessionService:
     def inspect(self, name):
         """Whether one name runs, and whether its conversation survives.
 
-        Absence is claimed only from a coherent look at the record, its run
-        state and its holders: a sealed run under a name whose recorded
-        conversation is gone and which no other holder owns. A run without a
-        seal, an unreadable or unclassifiable path, and an unknown path are
-        unknown rather than absent.
+        Absence is claimed only from a coherent look at the store: a sealed
+        run under a canonical name whose recorded conversation is gone and
+        which no live path claims. An unconfirmed record, an unsealed run, an
+        unreadable or unclassifiable path, and a store that changed while the
+        path was classified are all unknown rather than absent.
         """
-        canonical = self._store.resolve(name)
-        if canonical is None:
+        first = self._store.inspect_snapshot(name)
+        if first is None:
             return {"name": name, "run": "inactive", "conversation": "unknown"}
-        record = self._store.get(canonical)
-        live = record is not None and record.live()
-        run = "live" if live else "inactive"
-        file = self._store.file_of(canonical)
-        if not file:
+        canonical = first["name"]
+        run = "live" if first["live"] else "inactive"
+        if not first["live"] and not first["sealed"]:
+            return {"name": canonical, "run": "unknown", "conversation": "unknown"}
+        path = first["path"]
+        if not path:
             return {"name": canonical, "run": run, "conversation": "unknown"}
-        if not live:
-            if not self._sealed(canonical):
-                return {"name": canonical, "run": "unknown", "conversation": "unknown"}
-        try:
-            mode = os.stat(file).st_mode
-        except FileNotFoundError:
-            elsewhere = [held for held in self._store.holders(file)
-                         if held[0] != canonical]
-            return {"name": canonical, "run": run,
-                    "conversation": "present" if elsewhere else "absent"}
-        except OSError:
+        seen = self._path_state(path, first["holders"])
+        if seen == "unknown":
             return {"name": canonical, "run": run, "conversation": "unknown"}
-        if not stat.S_ISREG(mode):
-            return {"name": canonical, "run": run, "conversation": "unknown"}
-        return {"name": canonical, "run": run, "conversation": "present"}
+        if seen == "present":
+            return {"name": canonical, "run": run, "conversation": "present"}
+        if not self._unchanged(first, self._store.inspect_snapshot(canonical)):
+            return {"name": canonical, "run": "unknown", "conversation": "unknown"}
+        return {"name": canonical, "run": run, "conversation": "absent"}
 
-    def _sealed(self, name):
-        """Whether one name's ended run left the seal recovery trusts."""
-        state = self._store.run_state(name) or {}
-        ended = state.get("ended")
-        return isinstance(ended, dict) and bool(ended.get("cause")
-                                                or ended.get("verdict"))
+    @staticmethod
+    def _path_state(path, holders):
+        """Whether a recorded path exists, is gone, or cannot be told."""
+        try:
+            mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            held = {os.path.realpath(one) for one in holders}
+            return "present" if os.path.realpath(path) in held else "missing"
+        except OSError:
+            return "unknown"
+        return "present" if stat.S_ISREG(mode) else "unknown"
+
+    @staticmethod
+    def _unchanged(first, second):
+        """Whether the store said the same thing about the run afterwards."""
+        if second is None:
+            return False
+        return all(first[field] == second[field] for field in
+                   ("runId", "live", "phase", "sealed", "path", "holders"))
 
     def attach_plan(self, name, cols, rows):
         """Resolve an attach without taking the socket yet."""

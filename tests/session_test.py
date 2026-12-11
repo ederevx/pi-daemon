@@ -597,18 +597,44 @@ class ListingTests(unittest.TestCase):
                          "recovery may leave a process behind")
         self.assertEqual(answer["conversation"], "unknown")
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads an unreadable directory")
     def test_an_unreadable_path_is_unknown(self):
-        folder = os.path.join(self.base[0], "hidden")
-        os.makedirs(folder)
-        hidden = os.path.join(folder, "conv.jsonl")
+        hidden = os.path.join(self.base[0], "conv.jsonl")
         open(hidden, "w").close()
         self.stop("pi-a", hidden)
-        os.chmod(folder, 0o000)
-        self.addCleanup(os.chmod, folder, 0o700)
-        answer = self.service().inspect("pi-a")
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch("os.stat", side_effect=denied):
+            answer = self.service().inspect("pi-a")
         self.assertEqual(answer["conversation"], "unknown",
                          "an unreadable path proves nothing")
+
+    def test_a_run_replaced_while_classifying_is_unknown(self):
+        old = os.path.join(self.base[0], "old.jsonl")
+        open(old, "w").close()
+        self.stop("pi-a", old)
+        store, base = self.store, self.base
+
+        def raced(path, holders):
+            fresh = os.path.join(base[0], "new.jsonl")
+            open(fresh, "w").close()
+            reserve(store, "pi-a", fresh)
+            os.remove(old)
+            return "missing"
+
+        with mock.patch.object(SessionService, "_path_state",
+                               staticmethod(raced)):
+            answer = self.service().inspect("pi-a")
+        self.assertEqual(answer["run"], "unknown",
+                         "the run changed while its path was classified")
+        self.assertEqual(answer["conversation"], "unknown")
+
+    def test_a_holder_reached_by_another_spelling_is_no_absence(self):
+        conv = os.path.join(self.base[0], "conv-hold.jsonl")
+        self.stop("pi-a", conv)
+        reserve(self.store, "pi-host", os.path.join(self.base[0], ".",
+                                                    "conv-hold.jsonl"))
+        answer = self.service().inspect("pi-a")
+        self.assertEqual(answer["conversation"], "present",
+                         "the same path, spelled differently, is held")
 
     def test_a_recorded_name_answers_its_stored_spelling_and_directory(self):
         self.stop("pi-a", self.saved)

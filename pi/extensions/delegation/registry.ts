@@ -167,7 +167,9 @@ export class DelegationRegistry {
 	}
 
 	/** One reach outcome on the branch: an inspection says what it found,
-	 *  and a failed recheck or any other reach withdraws an older absence. */
+	 *  and any other reach aimed at that session withdraws an older absence.
+	 *  The daemon answers to two spellings of a name, so an unreported target
+	 *  withdraws both. */
 	private inspection(
 		details: Record<string, unknown> | undefined,
 		at: number,
@@ -181,34 +183,54 @@ export class DelegationRegistry {
 		if (!reach?.name) return;
 		const answer = details?.answer as {
 			kind?: string;
+			name?: string;
 			nodeId?: string;
 			run?: string;
 			conversation?: string;
 		} | undefined;
 		const found = reach.action === "inspect"
 			&& answer?.kind === "session-inspection";
+		const canonical = answer?.name;
 		const node = found ? answer.nodeId ?? reach.node : reach.node;
-		const where = { name: reach.name, ...(node ? { node } : {}) };
-		const seen: Inspection = {
-			at,
-			name: reach.name,
-			...(node ? { node } : {}),
-			run: found ? answer.run : "unknown",
-			conversation: found ? answer.conversation : "unknown",
-			entry,
-		};
-		if (found) {
-			this.inspections.set(DelegationRegistry.key(seen), seen);
+		if (!found) {
+			const spellings = canonical ? [canonical]
+				: [reach.name, DelegationRegistry.alias(reach.name)];
+			for (const name of spellings) {
+				this.forget(name, node, at, entry);
+			}
 			return;
 		}
-		// Without an answer there is no name in it to cite: every claim about
-		// the name this reach was aimed at stops counting.
+		const name = canonical ?? reach.name;
+		const seen: Inspection = {
+			at,
+			name,
+			...(node ? { node } : {}),
+			run: answer.run,
+			conversation: answer.conversation,
+			entry,
+		};
+		this.inspections.set(DelegationRegistry.key(seen), seen);
+		// The other spelling must not keep an older claim alive.
+		this.forget(DelegationRegistry.alias(name), node, at, entry);
+	}
+
+	/** Withdraw every claim about one name, on one node when it is known. */
+	private forget(
+		name: string,
+		node: string | undefined,
+		at: number,
+		entry: unknown,
+	): void {
 		for (const [key, held] of this.inspections) {
-			if (held.name !== reach.name) continue;
+			if (held.name !== name) continue;
 			if (node !== undefined && held.node !== node) continue;
 			this.inspections.set(key, { ...held, at, entry, run: "unknown",
 				conversation: "unknown" });
 		}
+	}
+
+	private static alias(name: string): string {
+		return name.startsWith("pi-") ? name.slice(3) : `pi-${name}`;
 	}
 
 	/** One observation's key: the name, and the node when one is known. */

@@ -231,6 +231,17 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 5, completed.stderr)
             self.assertIn("no-session", completed.stderr)
 
+    def test_an_inspection_answers_its_run_and_conversation(self):
+        completed = self.fixture.run("session", "inspect", "--name", "ghost")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        answer = output(completed)
+        self.assertEqual(answer["kind"], "session-inspection")
+        self.assertTrue(answer["nodeId"], "the answer names its node")
+        self.assertEqual(answer["name"], "ghost")
+        self.assertEqual(answer["run"], "inactive")
+        self.assertEqual(answer["conversation"], "unknown",
+                         "an unknown name proves no absence")
+
     def test_an_open_needs_exactly_one_target(self):
         completed = self.fixture.run("session", "open")
         self.assertEqual(completed.returncode, 5, completed.stderr)

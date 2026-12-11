@@ -638,6 +638,36 @@ test("only this node's fresh inspection proves a session gone", async () => {
     "an open may have revived it, so the absence stops counting");
 });
 
+test("a reach by the other spelling withdraws the absence", async () => {
+  const { pi } = owner();
+  const gone = { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "gone" as const },
+    SPLIT.units[1],
+  ] };
+  const launched = async () => {
+    const session = new Session();
+    const ids = agentIds(await assessed(pi, session, SPLIT));
+    session.spawn({
+      status: "spawned",
+      agent: { agentId: ids[0], nodeId: "node" },
+      session: { name: "one-session" },
+    });
+    return session;
+  };
+
+  const alias = await launched();
+  alias.reach(inspection("inactive", "absent"));
+  alias.reach(undefined, "inspect", "pi-one-session", undefined, true);
+  assertEq((await assess(pi, alias.ctx(), gone)).isError, true,
+    "the alias names the same session, so its failure withdraws the absence");
+
+  const reopened = await launched();
+  reopened.reach(inspection("inactive", "absent"));
+  reopened.reach({ name: "one-session", status: "ok" }, "open");
+  assertEq((await assess(pi, reopened.ctx(), gone)).isError, true,
+    "an open names the session it revived, and that absence stops counting");
+});
+
 test("an inspection before the launch proves nothing", async () => {
   const { pi } = owner();
   const session = new Session();
