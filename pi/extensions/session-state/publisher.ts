@@ -57,6 +57,9 @@ export interface RunStateSink {
 interface RunLifecycle {
 	seq: number;
 	stopped: boolean;
+	/** The model turns this process has begun: the sequence a reap offer is
+	 *  bound to, so a later turn cannot answer an earlier one's offer. */
+	turn: number;
 }
 
 export class RunStatePublisher implements RunStateSink {
@@ -69,14 +72,21 @@ export class RunStatePublisher implements RunStateSink {
 
 	/** Without the process's record, a publisher is isolated. */
 	constructor(
-		private readonly state: RunLifecycle = { seq: 0, stopped: false },
+		private readonly state: RunLifecycle = { seq: 0, stopped: false,
+			turn: 0 },
 	) {}
 
 	/** The one record in this process, whichever module copy asks. */
 	private static processLifecycle(): RunLifecycle {
 		const holder = globalThis as unknown as Record<symbol, RunLifecycle>;
 		return holder[RunStatePublisher.KEY]
-			??= { seq: 0, stopped: false };
+			??= { seq: 0, stopped: false, turn: 0 };
+	}
+
+	/** A model turn begins: its number is what an offer binds to. */
+	beginTurn(): number {
+		this.state.turn += 1;
+		return this.state.turn;
 	}
 
 	/** session_shutdown: only a quit ends the process. A reload, a new
@@ -108,6 +118,7 @@ export class RunStatePublisher implements RunStateSink {
 		if (this.state.stopped) return Promise.resolve();
 		const args = [
 			"state", session, state, "--seq", String(this.state.seq++),
+			"--turn", String(this.state.turn),
 			"--pid", String(process.pid),
 		];
 		if (aborted) args.push("--aborted");

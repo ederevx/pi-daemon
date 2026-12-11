@@ -193,11 +193,12 @@ class SessionOperations:
             raise ValueError("a run state of busy, idle or waiting is required")
         seq = _optional_int(request.get("seq"), "seq")
         pid = _optional_int(request.get("pid"), "pid")
+        turn = _optional_int(request.get("turn"), "turn")
         aborted = request.get("aborted")
         if aborted is not None and not isinstance(aborted, bool):
             raise ValueError("aborted must be a boolean")
         return self._project(self._service.state, _name(request), value,
-                             seq, pid, aborted)
+                             seq, pid, aborted, turn)
 
     # -- conversations -----------------------------------------------------
 

@@ -263,12 +263,14 @@ class SessionService:
 
     # -- run state ---------------------------------------------------------
 
-    def state(self, name, state, seq=None, pid=None, aborted=None):
+    def state(self, name, state, seq=None, pid=None, aborted=None,
+              turn=None):
         if state not in STATES:
             raise ValueError("an unknown run state")
         record = self._record(name, live=True)
         accepted = self._store.publish(record.name, state, seq=seq, pid=pid,
-                                       aborted=aborted, now=time.time())
+                                       aborted=aborted, turn=turn,
+                                       now=time.time())
         return {"name": record.name, "accepted": accepted}
 
     def run_state(self, name):

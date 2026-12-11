@@ -1330,12 +1330,14 @@ def cmd_state(args, client):
 	# working or idle in this hosted session; surfaced by ls and attach.
 	# --seq orders two publishers in one session (the extension's
 	# monotonic stamp), --aborted records that the turn was interrupted,
-	# which is what separates a run-aborted from a settle, and --pid names
+	# which is what separates a run-aborted from a settle, --turn is the
+	# model-turn sequence a reap offer binds to, and --pid names
 	# the publisher: the daemon refuses a state from a child it has already
 	# replaced, and the client can outlive the pi that launched it.
 	seq = None
 	aborted = None
 	pid = None
+	turn = None
 	rest = []
 	i = 0
 	while i < len(args):
@@ -1357,6 +1359,13 @@ def cmd_state(args, client):
 			aborted = True
 			i += 1
 			continue
+		if args[i] == "--turn" and i + 1 < len(args):
+			try:
+				turn = int(args[i + 1])
+			except ValueError:
+				usage_error("--turn takes an integer")
+			i += 2
+			continue
 		rest.append(args[i])
 		i += 1
 	if len(rest) != 2:
@@ -1371,6 +1380,8 @@ def cmd_state(args, client):
 		req["pid"] = pid
 	if aborted is not None:
 		req["aborted"] = aborted
+	if turn is not None:
+		req["turn"] = turn
 	resp = client.control(req)
 	if not resp.get("ok"):
 		die("state failed: %s" % resp.get("error"))

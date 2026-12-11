@@ -34,8 +34,20 @@ test("session-state: a publish carries the state, a seq and no abort", async () 
 	const { calls, exec } = recorder();
 	await publisher().publish(exec, "pi-a", "busy");
 	assertEq(calls.length, 1, "one call");
-	assertMatches(calls[0].join(" "), /^state pi-a busy --seq \d+ --pid \d+$/,
-		"state, session, state, seq, the publishing process");
+	assertMatches(calls[0].join(" "),
+		/^state pi-a busy --seq \d+ --turn \d+ --pid \d+$/,
+		"state, session, state, seq, its model turn, the publishing process");
+});
+
+test("session-state: a begun model turn is the number a publish carries", async () => {
+	const { calls, exec } = recorder();
+	const writer = publisher();
+	assertEq(writer.beginTurn(), 1, "the first model turn is turn one");
+	await writer.publish(exec, "pi-a", "busy");
+	assertEq(writer.beginTurn(), 2, "a later turn of the same run climbs");
+	await writer.publish(exec, "pi-a", "busy");
+	assertMatches(calls[0].join(" "), / --turn 1 /, "the first turn's number");
+	assertMatches(calls[1].join(" "), / --turn 2 /, "the second turn's number");
 });
 
 test("session-state: two publishers share one counter", async () => {

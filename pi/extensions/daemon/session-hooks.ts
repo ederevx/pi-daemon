@@ -58,6 +58,13 @@ export class SessionHooks {
 		this.pi.on("agent_start", async (_event, ctx) => {
 			await this.app.setState("busy", false, ctx);
 		});
+		// Every model turn begins here, including the second and later turns
+		// of one run: the number it takes is published, so a reap offer binds
+		// to the turn it was raised for and a later turn cannot answer it.
+		this.pi.on("turn_start", async (_event, ctx) => {
+			this.app.beginModelTurn();
+			await this.app.setState("busy", false, ctx);
+		});
 		// A run reports idle only once it has really settled: retries,
 		// compaction recovery and queued follow-ups continue the run after
 		// agent_end without re-firing before_agent_start, so publishing there

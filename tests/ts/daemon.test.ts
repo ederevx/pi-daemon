@@ -1144,6 +1144,40 @@ test("daemon: a reap offer is spent once, by the turn it was raised for", async 
   });
 });
 
+test("daemon: an offer does not survive the model turn that could answer it", async () => {
+  const state = join(scratchDir(), "gc-reap-turn-end");
+  await hosted("pi-gcturnend", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      // The daemon refuses: nothing here may end the session.
+      pi.exec = async (file: string, args: string[]) => {
+        pi.execCalls.push({ file, args });
+        return { code: 1, stdout: "", stderr: "refused", killed: false };
+      };
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "reap-offers",
+        "pi-gcturnend.json");
+      writeReapRequest(sig, "turn-end-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      await answerTurn(pi);
+      // The turn that bound the offer ends unanswered, and another model
+      // turn of the same run arrives: the consent does not carry over.
+      await pi.fire("turn_end", {}, undefined);
+      await lastListener(pi, "turn_start")?.({ turnIndex: 1 }, undefined);
+      const tool = pi.tools.get("daemon_gc_reap");
+      const c = ctx();
+      const result = await tool.execute(
+        "call-1", {}, undefined, undefined, c as never);
+      assert(String(result.content[0].text).includes("no reap request"),
+        "the offer is spent with the turn that could answer it");
+      assertEq(c.shutdownCalled, undefined, "no later turn ends a session");
+      assert(!pi.execCalls.some((call) => call.args.includes("gc-reap-ack")),
+        "nothing was answered");
+    });
+  });
+});
+
 test("daemon: an offer raised mid-run is never answered", async () => {
   const state = join(scratchDir(), "gc-reap-busy");
   await hosted("pi-gcbusy", async () => {

@@ -332,6 +332,13 @@ export class RcBackground {
 		RunStatePublisher.shared.stop(reason);
 	}
 
+	/** A model turn begins: the number it takes is what a reap offer raised
+	 *  before it binds to, so the published state names the turn it belongs
+	 *  to and a later turn cannot answer an earlier offer. */
+	beginModelTurn(): number {
+		return RunStatePublisher.shared.beginTurn();
+	}
+
 	/** Publish whether the model is working so other terminals can see
 	 *  the state in `pi-rc ls` and attach notices without attaching.
 	 *  Skipped without a session file: hosted `--no-session` children

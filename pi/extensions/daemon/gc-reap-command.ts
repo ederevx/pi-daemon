@@ -108,9 +108,18 @@ export class GcReapCommand {
 		});
 		this.pi.on("turn_start", async () => {
 			// A second turn is work this run had already begun: whatever it
-			// delivers is steering, not the prompt that started the run.
+			// delivers is steering, not the prompt that started the run, and
+			// an offer the first turn bound is spent unanswered.
 			this.turns += 1;
-			if (this.turns > 1) this.opened = true;
+			if (this.turns > 1) {
+				this.opened = true;
+				this.spend();
+			}
+		});
+		this.pi.on("turn_end", async () => {
+			// The model turn that could answer the offer has ended. An offer
+			// it left unanswered is spent, so no later turn answers it.
+			this.spend();
 		});
 		this.pi.on("before_provider_request", async () => {
 			// The model began answering: the initiating prompt is behind us.
@@ -122,6 +131,11 @@ export class GcReapCommand {
 			// it was consumed, and one whose turn passed is already spent.
 			this.pending = null;
 		});
+	}
+
+	/** Drop an offer the model turn that could answer it has left behind. */
+	private spend(): void {
+		if (this.pending?.bound) this.pending = null;
 	}
 
 	/** Register the one GC reaper tool: calling it answers the daemon's
