@@ -100,8 +100,20 @@ class SessionStore:
 
     def snapshot(self, include_stopped=False):
         with self._lock:
-            return [record.view() for record in self._sessions.values()
-                    if include_stopped or record.live()]
+            views = []
+            for record in self._sessions.values():
+                if not include_stopped and not record.live():
+                    continue
+                view = record.view()
+                if not record.live():
+                    # A stopped row carries the seal its run earned, so a
+                    # caller can tell a clean ending from an unfinished
+                    # one without reading the run state itself.
+                    state = self._run_states.get(record.id) \
+                        or self._run_state_for(record.id) or {}
+                    view["ended"] = state.get("ended")
+                views.append(view)
+            return views
 
     def stopped_count(self):
         """How many records a stopped-session listing would add."""

@@ -632,6 +632,31 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(answer["conversation"], "present",
                          "another run holds the path")
 
+    def started(self, name):
+        record, _ = reserve(self.store, name, self.saved)
+        self.store.mark_started(record.id, os.getpid(),
+                                ProcessIdentity.current(os.getpid()))
+        self.store.publish(name, "busy", seq=1)
+        return record
+
+    def test_a_consented_reap_is_listed_as_finished(self):
+        record = self.started("pi-a")
+        self.assertTrue(self.store.mark_reap(record.id, record.generation, 0))
+        self.store.finish(record.id, "reap", 0)
+        [row] = self.service().sessions(include_stopped=True)
+        self.assertEqual(row["desired"], "running",
+                         "the lifecycle intent is preserved")
+        self.assertEqual(row["ended"]["verdict"], "settled")
+        self.assertEqual(row["ended"]["cause"], "reap")
+
+    def test_a_reap_that_crashed_is_listed_as_unfinished(self):
+        record = self.started("pi-b")
+        self.assertTrue(self.store.mark_reap(record.id, record.generation, 0))
+        self.store.finish(record.id, "reap", -9)
+        [row] = self.service().sessions(include_stopped=True)
+        self.assertNotEqual(row["ended"]["verdict"], "settled",
+                            "consent is not an ending that crashed")
+
     def test_a_run_that_ended_without_a_seal_is_unknown(self):
         record, _ = reserve(self.store, "pi-a", self.saved)
         record.phase = "exited"

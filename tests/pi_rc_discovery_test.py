@@ -402,6 +402,24 @@ class ListingTests(unittest.TestCase):
         self.assertIn("stopped:resumable:unfinished", out)
         self.assertEqual(errors, "", "nothing is left out to mention")
 
+    def test_a_clean_reap_is_not_reported_unfinished(self):
+        out, errors, _client = self.listing({"ok": True, "sessions": [
+            {"name": "pi-reaped", "dir": "/s", "pid": None,
+             "phase": "exited", "desired": "running", "attached": False,
+             "clients": 0, "state": "idle", "file": "/s/conv.jsonl",
+             "fileExists": True,
+             "ended": {"verdict": "settled", "cause": "reap"}},
+            {"name": "pi-crashed", "dir": "/s", "pid": None,
+             "phase": "exited", "desired": "running", "attached": False,
+             "clients": 0, "state": "busy", "file": "/s/crashed.jsonl",
+             "fileExists": True,
+             "ended": {"verdict": "died_mid_run", "cause": "signal"}},
+        ]}, ["--all"])
+        self.assertIn("reaped\t/s\t-\t-\tstopped:resumable\t", out)
+        self.assertIn("crashed\t/s\t-\t-\tstopped:resumable:unfinished",
+                      out)
+        self.assertEqual(errors, "")
+
     def test_a_double_prefixed_record_is_printed_under_its_own_name(self):
         # pi-pi-x is the twin a pre-fix client created; printed as "pi-x"
         # its neighbour's live session would be attached instead, so the

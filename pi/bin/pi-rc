@@ -1223,7 +1223,7 @@ def cmd_ls(args, client):
 			# A stopped record has no process to report; what matters is
 			# whether the name still has a conversation to resume.
 			state = "stopped:%s" % _revive_status(s)
-			if s.get("desired") == "running":
+			if s.get("desired") == "running" and not _settled(s):
 				state += ":unfinished"
 			print("%s\t%s\t-\t-\t%s\t%s"
 				  % (typable_name(s.get("name", "")), s.get("dir") or "-",
@@ -1241,6 +1241,13 @@ def cmd_ls(args, client):
 		print("pi-rc: %d stopped session(s) not shown (pi-rc ls --all; "
 			  "resume one by name: pi-rc attach <name>)"
 			  % resp["stopped"], file=sys.stderr)
+
+
+def _settled(view):
+	# A run that sealed its own clean ending is finished, whatever
+	# the record's desired state still says: consent is an ending.
+	ended = view.get("ended") or {}
+	return ended.get("verdict") == "settled"
 
 
 def _revive_status(view):
