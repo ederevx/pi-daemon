@@ -22,6 +22,7 @@ import { Type } from "typebox";
 
 import { CommsCli, type CommsOutcome } from "./client.ts";
 import { CommsArgv } from "./argv.ts";
+import { CommsDir } from "./dir.ts";
 import { CommsExit } from "./exit.ts";
 import {
 	type CommsInputParams,
@@ -30,22 +31,18 @@ import {
 	type CommsSessionsParams,
 } from "./protocol.ts";
 import { SessionWaitFeed, type SessionWaitPage } from "./session-wait-feed.ts";
+import {
+	CommsToolOutput,
+	type CommsToolResult,
+	type CommsToolUpdate,
+} from "./tool-output.ts";
 import { BoundedText } from "../shared/bounded-text.ts";
 
 /** One tool's answer, already rendered for pi. */
-interface SessionToolResult {
-	content: Array<{ type: "text"; text: string }>;
-	structuredContent?: unknown;
-	details: Record<string, unknown>;
-	isError?: boolean;
-}
+type SessionToolResult = CommsToolResult;
 
 /** The wait's streamed tool-window update. */
-type ToolUpdate = (update: {
-	content: Array<{ type: "text"; text: string }>;
-	details: Record<string, unknown>;
-}) => void;
-
+type ToolUpdate = CommsToolUpdate;
 /** What the composition may wire in; all of it is optional. */
 export interface CommsSessionOptions {
 	/** Publishes "waiting" for a session wait; the tool restores on exit. */
@@ -69,6 +66,8 @@ export class CommsSessionTools {
 
 	/** The wait's live-update cadence, presentational only. */
 	private static readonly UPDATE_MS = 250;
+
+	private readonly output = CommsToolOutput.session();
 
 	constructor(
 		private readonly cli: CommsCli,
@@ -211,14 +210,13 @@ export class CommsSessionTools {
 		ctx: ExtensionToolContext | undefined,
 	): Promise<SessionToolResult> {
 		// A relative directory is the caller's, resolved before it is sent.
-		const dir = params.dir && !params.node
-			? resolve(ctx?.cwd ?? process.cwd(), params.dir)
+		const dir = params.dir ? CommsDir.local(params.dir, params.node, ctx)
 			: params.dir;
 		const outcome = await this.cli.run(
 			CommsSessionTools.SESSIONS,
 			CommsArgv.sessions({ ...params, dir }),
 			{ signal });
-		return CommsSessionTools.result(outcome);
+		return this.output.result(outcome);
 	}
 
 	private async reach(
@@ -230,23 +228,23 @@ export class CommsSessionTools {
 			.filter((value) => value !== undefined && value !== "");
 		if (action === "stop") {
 			if (!params.name) {
-				return CommsSessionTools.refusal(
+				return CommsToolOutput.refusal(
 					"comms_reach action stop takes the hosted session's name.");
 			}
 		} else if (action === "inspect") {
 			if (!params.name) {
-				return CommsSessionTools.refusal(
+				return CommsToolOutput.refusal(
 					"comms_reach action inspect takes the hosted session's name.");
 			}
 		} else if (named.length !== 1) {
-			return CommsSessionTools.refusal(
+			return CommsToolOutput.refusal(
 				"comms_reach takes exactly one of name, file or sessionId.");
 		}
 		const outcome = await this.cli.run(
 			CommsSessionTools.REACH,
 			CommsArgv.reach({ ...params, action }),
 			{ signal });
-		const result = CommsSessionTools.result(outcome);
+		const result = this.output.result(outcome);
 		// The action and its target, kept beside the answer: a caller that
 		// records reach outcomes can match them without reading the text.
 		return {
@@ -265,7 +263,7 @@ export class CommsSessionTools {
 	): Promise<SessionToolResult> {
 		const outcome = await this.cli.run(
 			CommsSessionTools.INPUT, CommsArgv.input(params), { signal });
-		return CommsSessionTools.result(outcome);
+		return this.output.result(outcome);
 	}
 
 	/** Hold on one session until it settles, streaming what it does. */
@@ -322,7 +320,8 @@ export class CommsSessionTools {
 			return CommsSessionTools.stopped("abort", feed, end.cursor);
 		}
 		if (end.failed) {
-			return CommsSessionTools.failure(end.failed, feed, end.cursor);
+			return this.output.failure(end.failed, { cursor: end.cursor },
+				feed.result("failed", end.cursor, BoundedText.TEXT_CHARS));
 		}
 		return {
 			content: [{
@@ -404,77 +403,6 @@ export class CommsSessionTools {
 			}],
 			structuredContent: { status: "yielded", stoppedBy, cursor },
 			details: { stoppedBy, cursor },
-		};
-	}
-
-	private static refusal(text: string): SessionToolResult {
-		return {
-			content: [{ type: "text", text }],
-			isError: true,
-			details: {},
-		};
-	}
-
-	/** Render one outcome: the answer on success, the CLI's stderr and exit
-	 *  code on failure, with the answer kept in details either way. */
-	private static result(outcome: CommsOutcome): SessionToolResult {
-		if (outcome.exitCode !== CommsExit.OK || outcome.answer === undefined) {
-			return CommsSessionTools.failure(outcome);
-		}
-		return {
-			content: [{
-				type: "text",
-				text: CommsSessionTools.answer(outcome.answer),
-			}],
-			structuredContent: outcome.answer,
-			details: {
-				command: outcome.command,
-				argv: outcome.argv,
-				exitCode: outcome.exitCode,
-				answer: outcome.answer,
-			},
-		};
-	}
-
-	private static answer(value: unknown): string {
-		let text: string;
-		try {
-			text = JSON.stringify(value);
-		} catch {
-			text = String(value);
-		}
-		return BoundedText.truncate(text, BoundedText.TEXT_CHARS,
-			"\n… truncated");
-	}
-
-	private static failure(
-		outcome: CommsOutcome,
-		feed?: SessionWaitFeed,
-		cursor?: unknown,
-	): SessionToolResult {
-		const head = outcome.missingBinary
-			? `pi-comms not found at ${outcome.missingBinary}`
-			: `pi-comms ${outcome.command} failed: exit ${outcome.exitCode} ` +
-				`(${outcome.killed ? "cancelled" : CommsExit.label(outcome.exitCode)})`;
-		const lines = [head];
-		if (outcome.stderr.trim()) lines.push(outcome.stderr.trim());
-		if (outcome.answer !== undefined) {
-			lines.push(CommsSessionTools.answer(outcome.answer));
-		}
-		if (feed) {
-			lines.push(feed.result("failed", cursor,
-				BoundedText.TEXT_CHARS));
-		}
-		return {
-			content: [{ type: "text", text: lines.join("\n") }],
-			isError: true,
-			details: {
-				command: outcome.command,
-				argv: outcome.argv,
-				exitCode: outcome.exitCode,
-				answer: outcome.answer,
-				cursor,
-			},
 		};
 	}
 }

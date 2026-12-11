@@ -19,7 +19,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import type {
 	ExtensionAPI,
 	ExtensionToolContext,
@@ -31,11 +30,16 @@ import { type CommsAcknowledgements } from "./acknowledgements.ts";
 import { type CommsDelivery } from "./delivery.ts";
 import { CommsMessageLog } from "./message-log.ts";
 import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
-import { BoundedText } from "../shared/bounded-text.ts";
 import { CommsAnswer } from "./answer.ts";
 import { CommsBranchLog } from "./branch-log.ts";
 import { CommsArgv } from "./argv.ts";
+import { CommsDir } from "./dir.ts";
 import { CommsExit } from "./exit.ts";
+import {
+	CommsToolOutput,
+	type CommsToolResult,
+	type CommsToolUpdate,
+} from "./tool-output.ts";
 import {
 	type CommsAckParams,
 	type CommsPeersParams,
@@ -45,19 +49,8 @@ import {
 	type CommsWaitParams,
 } from "./protocol.ts";
 
-/** One tool's answer, already rendered for pi. */
-interface CommsToolResult {
-	content: Array<{ type: "text"; text: string }>;
-	structuredContent?: unknown;
-	details: Record<string, unknown>;
-	isError?: boolean;
-}
-
 /** The wait's streamed tool-window update. */
-type ToolUpdate = (update: {
-	content: Array<{ type: "text"; text: string }>;
-	details: Record<string, unknown>;
-}) => void;
+type ToolUpdate = CommsToolUpdate;
 
 /** The optional machinery the composition wires in: the background
  *  receiver, the acknowledgement ledger, and the session-state hook the
@@ -87,6 +80,8 @@ export class CommsTools {
 
 	/** The wait's live-update cadence, presentational only. */
 	private static readonly WAIT_UPDATE_MS = 250;
+
+	private readonly output = CommsToolOutput.mail();
 
 	constructor(
 		private readonly cli: CommsCli,
@@ -576,7 +571,7 @@ export class CommsTools {
 		ctx: ExtensionToolContext | undefined,
 	): Promise<CommsToolResult> {
 		if (typeof params.agentId !== "string" || !params.agentId.trim()) {
-			return CommsTools.refusal(
+			return CommsToolOutput.refusal(
 				"comms_spawn names the session it launches: pass the agent id " +
 				"the unit was given.");
 		}
@@ -586,12 +581,10 @@ export class CommsTools {
 			? params.argv
 			: undefined;
 		if ((params.task === undefined) === (argv === undefined)) {
-			return CommsTools.refusal(
+			return CommsToolOutput.refusal(
 				"comms_spawn takes exactly one of argv or task.");
 		}
-		const dir = params.node
-			? params.dir
-			: resolve(ctx?.cwd ?? process.cwd(), params.dir);
+		const dir = CommsDir.local(params.dir, params.node, ctx);
 		const requestId = params.requestId || randomUUID();
 		const outcome = await this.cli.run(
 			CommsTools.SPAWN,
@@ -618,61 +611,12 @@ export class CommsTools {
 		return this.result(outcome, {});
 	}
 
-	/** Render one outcome: the JSON answer on success, the CLI's stderr and
-	 *  exit code on failure, with the answer kept in details either way. */
+	/** Render one outcome through the shared tool-output owner. */
 	private result(
 		outcome: CommsOutcome,
 		extra: Record<string, unknown>,
 		accepted = false,
 	): CommsToolResult {
-		const ok = (outcome.exitCode === CommsExit.OK
-			&& outcome.answer !== undefined) || accepted;
-		const details = {
-			command: outcome.command,
-			argv: outcome.argv,
-			exitCode: outcome.exitCode,
-			stderr: outcome.stderr,
-			answer: outcome.answer,
-			...extra,
-		};
-		if (!ok) {
-			return {
-				content: [{ type: "text", text: CommsTools.failure(outcome) }],
-				isError: true,
-				details,
-			};
-		}
-		return {
-			content: [{ type: "text", text: CommsTools.answer(outcome.answer) }],
-			structuredContent: outcome.answer,
-			details,
-		};
-	}
-
-	/** The success text: the service's answer, compactly. */
-	private static answer(value: unknown): string {
-		if (value === undefined) return "ok";
-		let text: string;
-		try {
-			text = JSON.stringify(value);
-		} catch {
-			text = String(value);
-		}
-		return BoundedText.truncate(text, BoundedText.TEXT_CHARS,
-			`\n… truncated (${text.length} chars)`);
-	}
-
-	/** The failure text: what failed, the exit code, and the CLI's stderr. */
-	private static failure(outcome: CommsOutcome): string {
-		const head = outcome.missingBinary
-			? `pi-comms not found at ${outcome.missingBinary}`
-			: `pi-comms ${outcome.command} failed: exit ${outcome.exitCode} ` +
-				`(${outcome.killed ? "cancelled" : CommsExit.label(outcome.exitCode)})`;
-		const lines = [head];
-		if (outcome.stderr.trim()) lines.push(outcome.stderr.trim());
-		if (outcome.answer !== undefined) {
-			lines.push(CommsTools.answer(outcome.answer));
-		}
-		return lines.join("\n");
+		return this.output.result(outcome, extra, accepted);
 	}
 }
