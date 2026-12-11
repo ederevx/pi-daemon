@@ -55,7 +55,7 @@ export class TicketFeed {
 	private static readonly MAX_LINE_BYTES = 400;
 	private static readonly MAX_STREAMS = 8;
 
-	private readonly order: string[] = [];
+	private readonly order: string[];
 	private readonly tickets = new Map<string, FeedTicket>();
 	private streams = new Map<string, TicketStream>();
 	private waitSeconds = 0;
@@ -66,7 +66,7 @@ export class TicketFeed {
 		ids: readonly string[],
 		private readonly deliver: (frame: FeedFrame) => void,
 	) {
-		for (const id of ids) this.order.push(id);
+		this.order = [...ids];
 	}
 
 	/** Records the tick's statuses and the streams the wait is pulling. */
