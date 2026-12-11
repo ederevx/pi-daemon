@@ -656,15 +656,17 @@ class ListingTests(unittest.TestCase):
             self.assertTrue(self.store.inspect_snapshot(name)
                             ["pendingSelection"],
                             "%s is read past the launcher's shell seam" % flag)
-        for arguments, why in (
-                (launcher.pi_argv([]), "no arguments selects nothing"),
-                (launcher.pi_argv(["--", "-r"]),
-                 "an argument after the separator is Pi's own"),
-                (["sh", "-c", "true"], "a shell's -c is not a resume"),
-                (["sh", "-c", "true", "-r"], "nor a trailing -r")):
-            record, _ = self.store.reserve(
-                "pi-neg", "/tmp", arguments, 80, 24, None, None, arguments,
-                owner())
+        negatives = (
+            (launcher.pi_argv([]), "no arguments selects nothing"),
+            (launcher.pi_argv(["--", "-r"]),
+             "an argument after the separator is Pi's own"),
+            (["sh", "-c", "true"], "a shell's -c is not a resume"),
+            (["sh", "-c", "true", "-r"], "nor a trailing -r"))
+        for index, (arguments, why) in enumerate(negatives):
+            record, created = self.store.reserve(
+                "pi-neg-%d" % index, "/tmp", arguments, 80, 24, None, None,
+                arguments, owner())
+            self.assertTrue(created, why)
             self.assertFalse(record.selection_pending, why)
 
     def test_a_launch_that_has_not_named_its_conversation_is_no_absence(self):
