@@ -3,10 +3,9 @@
  * The composition and event order move here as each owner lands.
  */
 
-import { mkdirSync, readFileSync, rmSync, watch } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import { CommsCli } from "./comms/client.ts";
 import { CommsAcknowledgements } from "./comms/acknowledgements.ts";
 import { CommsDelivery } from "./comms/delivery.ts";
@@ -17,144 +16,22 @@ import { CommsPolicy } from "./settings/comms-policy.ts";
 import { DaemonSettingsPresenter } from "./settings/presenter.ts";
 import { RcBackground } from "./daemon/background.ts";
 import { commandArgs } from "./daemon/command-args.ts";
-import { RuntimeLayout, stateHome } from "./daemon/paths.ts";
+import { GcReapCommand } from "./daemon/gc-reap-command.ts";
+import { settledAborted } from "./daemon/gc-reap.ts";
+import { stateHome } from "./daemon/paths.ts";
 import { ProcessRunner } from "./daemon/process-runner.ts";
 import { ReloadCommand } from "./daemon/reload-command.ts";
 
 export { RcBackground } from "./daemon/background.ts";
 export { commandArgs };
+export { GcReapWatcher } from "./daemon/gc-reap.ts";
+export { settledAborted };
 export { HandoverHold } from "./daemon/handover.ts";
 export { windowlessCandidates } from "./daemon/interpreter.ts";
 export { resolvePiRc, stateHome, reloadSignalDir } from "./daemon/paths.ts";
 export { ProcessRunner };
 export { HostedReloadWatcher } from "./daemon/reload-watcher.ts";
 export { DaemonSupervisor } from "./daemon/supervisor.ts";
-
-/** A GC reap request the daemon left for this session. */
-interface GcReapRequest {
-	id?: unknown;
-	ts?: unknown;
-	requestId?: unknown;
-	run?: unknown;
-	generation?: unknown;
-}
-
-/** Watches the daemon's per-session GC reap-request file and steers the
- *  agent to reap itself.
- *
- *  When a hosted session has been detached and model-idle past its reap
- *  window, the daemon writes <state>/reap-offers/<session>.json naming the run,
- *  its generation and the offer. This class watches the directory: on a
- *  request for its own run it steers one message telling the agent to call
- *  the daemon_gc_reap tool. Each offer fires once (per requestId): a watcher
- *  restart never re-asks a surfaced offer, a request for another run is
- *  ignored, and the tool only shuts the session down after the daemon
- *  positively answered. The watcher is session-scoped: stopped on
- *  session_shutdown and session switches, re-armed by the next session_start. */
-export class GcReapWatcher {
-	private watcher: ReturnType<typeof watch> | null = null;
-	/** requestId of the offer already surfaced to the agent. */
-	private surfaced: string | null = null;
-
-	constructor(
-		private readonly requestFile: string,
-		private readonly request: (name: string, path: string,
-			requestId: string) => void,
-		private readonly run: string = process.env.PI_DAEMON_RUN_ID || "",
-		private readonly generation: string =
-			process.env.PI_DAEMON_RUN_GENERATION || "",
-	) {}
-
-	/** Watch the request directory; a file written before this point
-	 *  (between daemon write and watcher registration) is picked up by
-	 *  the initial peek. No-op outside hosting (empty request path). */
-	start(): void {
-		if (!this.requestFile) return;
-		this.stop();
-		try {
-			mkdirSync(dirname(this.requestFile), { recursive: true });
-			this.watcher = watch(dirname(this.requestFile),
-				(_event, filename) => {
-					// filename can be null on some platforms: peek is
-					// cheap and harmless, it reads only our own file.
-					if (!filename || filename === basename(this.requestFile)) {
-						this.peek();
-					}
-				});
-			// Peek only after the watch is armed: the daemon writes each
-			// request exactly once, so a write landing between an earlier
-			// peek and the watch would be lost forever.
-			this.peek();
-		} catch {
-			// Missing or unwatchable directory: the request is simply
-			// never surfaced and the session stays (the daemon never
-			// force-kills); we just never ask.
-			this.watcher = null;
-		}
-	}
-
-	/** Stop watching (session_shutdown / session switch): never leaves
-	 *  a leaked watcher behind when the runtime is torn down. */
-	stop(): void {
-		if (this.watcher === null) return;
-		try {
-			this.watcher.close();
-		} catch {
-			// Already gone.
-		}
-		this.watcher = null;
-	}
-
-	get watching(): boolean {
-		return this.watcher !== null;
-	}
-
-	/** Read the request file and surface a fresh offer exactly once. */
-	private peek(): void {
-		let record: GcReapRequest;
-		try {
-			record = JSON.parse(
-				readFileSync(this.requestFile, "utf8")) as GcReapRequest;
-		} catch {
-			return; // gone or unreadable: nothing pending
-		}
-		const id = record.id, requestId = record.requestId;
-		if (typeof id !== "string" || typeof requestId !== "string"
-			|| !requestId) return;
-		// A request belongs to this run only when it names it: an unhosted
-		// runtime has no identity, and a successor must not answer its
-		// predecessor's offer.
-		if (!this.run || !this.generation) return;
-		if (record.run !== this.run
-			|| record.generation !== this.generation) return;
-		if (requestId === this.surfaced) return;
-		this.surfaced = requestId;
-		this.request(id, this.requestFile, requestId);
-	}
-}
-
-/** True when the run that just settled was interrupted: pi records a
- *  user abort as `stopReason: "aborted"` on the assistant message it was
- *  producing, and `agent_settled` itself carries no payload. Only an
- *  unreadable branch reads as a clean finish - the record then says
- *  settled, which is the conservative claim: it never invents an abort. */
-export function settledAborted(ctx?: any): boolean {
-	try {
-		const manager = ctx?.sessionManager;
-		const entries: any[] = manager?.getBranch?.()
-			?? manager?.getEntries?.() ?? [];
-		for (let i = entries.length - 1; i >= 0; i--) {
-			const entry = entries[i];
-			if (entry?.type !== "message") continue;
-			const message = entry.message;
-			if (message?.role !== "assistant") continue;
-			return message.stopReason === "aborted";
-		}
-	} catch {
-		// A branch this extension cannot read is not evidence of an abort.
-	}
-	return false;
-}
 
 export default function (pi: ExtensionAPI) {
 	const app = new RcBackground((file, args) => pi.exec(file, args));
@@ -168,77 +45,9 @@ export default function (pi: ExtensionAPI) {
 	// writing a per-session request file; the watcher surfaces one turn
 	// telling the agent to call the daemon_gc_reap tool, which answers the
 	// offer and only then shuts the session down.
-	let pendingReap: string | null = null;
-	const gcReapWatcher = new GcReapWatcher(
-		new RuntimeLayout().gcReapRequest(), (_name, path, requestId) => {
-			// The turn this starts publishes its own busy state through the
-			// agent_start hook, so the record never reads idle while the
-			// agent answers the offer.
-			pendingReap = requestId;
-			// A custom message, not a user prompt: pi takes an object here,
-			// and a bare string reaches the model as an empty turn.
-			void pi.sendMessage({
-				customType: "daemon-gc-reap",
-				display: true,
-				content: "pi-daemon: this session has been detached and " +
-					"model-idle past its reap window. Call the `daemon_gc_reap` " +
-					"tool to answer this offer, or keep working to stay alive; " +
-					`the request at \`${path}\` stays until the daemon consumes ` +
-					"or withdraws it.",
-			}, { triggerTurn: true, deliverAs: "steer" });
-		});
-	pi.on("session_start", async () => {
-		pendingReap = null;
-		gcReapWatcher.start();
-	});
-	pi.on("session_shutdown", async () => {
-		pendingReap = null;
-		gcReapWatcher.stop();
-	});
-
-	// The one GC reaper tool: calling it answers the daemon's offer, and
-	// only a positive answer ends this session. An unhosted runtime, a
-	// stale offer or an unreachable daemon leaves it running.
-	pi.registerTool({
-		name: "daemon_gc_reap",
-		label: "daemon gc reap",
-		description:
-			"Answer a pi-daemon reap offer for this hosted session. Call " +
-			"pre_daemon for the pi-daemon catalog and conventions.",
-		promptGuidelines: [
-			"Call daemon_gc_reap only in answer to a pi-daemon reap " +
-				"request; it ends this session.",
-		],
-		parameters: Type.Object({}),
-		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-			const requestId = pendingReap;
-			if (!requestId) {
-				return {
-					content: [{
-						type: "text",
-						text: "no reap request is pending",
-					}],
-					details: undefined,
-				};
-			}
-			if (!await app.acknowledgeGcReap(requestId)) {
-				return {
-					content: [{
-						type: "text",
-						text: "the daemon did not accept this reap request; " +
-							"the session stays running",
-					}],
-					details: undefined,
-				};
-			}
-			pendingReap = null;
-			ctx.shutdown();
-			return {
-				content: [{ type: "text", text: "reaping this session" }],
-				details: undefined,
-			};
-		},
-	});
+	const gcReap = new GcReapCommand(pi, app);
+	gcReap.start();
+	gcReap.register();
 
 	// Agent comms: the documented operator CLI is the only client, so the
 	// tools shell out to it and return its JSON answer unchanged. The
