@@ -42,7 +42,7 @@ export class DelegationRoutes {
 	): string[] {
 		if (!agentId) return [];
 		const session = registry.session(agentId);
-		if (session?.report !== undefined && session.stop?.state !== "ended") {
+		if (session && registry.owesClose(session)) {
 			return [`- ${id}: close. ${DelegationContract.closeInstruction(session)}`];
 		}
 		return [session
@@ -57,7 +57,7 @@ export class DelegationRoutes {
 		session: DelegatedSession,
 		registry: DelegationRegistry,
 	): string {
-		if (session.report !== undefined && session.stop?.state !== "ended") {
+		if (registry.owesClose(session)) {
 			return `- also yours: ${session.agentId}. ` +
 				DelegationContract.closeInstruction(session);
 		}

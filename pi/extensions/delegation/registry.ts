@@ -64,7 +64,8 @@ interface Report {
 	to?: { agentId?: string; nodeId?: string };
 }
 
-/** One session_stop result, attributed to the call that made it. */
+/** One stop result - a session_stop or a comms_reach stop - attributed to
+ *  the call that made it. */
 interface CloseEvidence {
 	agentId: string;
 	at: number;
@@ -80,6 +81,9 @@ type Evidence =
 	| { readonly at: number; readonly notice: string };
 
 export class DelegationRegistry {
+	/** The daemon's code for a name it holds no record of. */
+	private static readonly NO_SESSION = "no-session";
+
 	/** Every agent id a unit was given, oldest first. */
 	private readonly given = new Map<string, string[]>();
 	private readonly units = new Map<string, DelegationUnit>();
@@ -142,6 +146,8 @@ export class DelegationRegistry {
 			}
 			if (message.toolName === "comms_reach") {
 				registry.inspection(details, at, entry);
+				const close = registry.reachClose(details, at);
+				if (close) evidence.push({ at, close });
 			}
 			if (message.toolName === "session_stop") {
 				const close = registry.close(message, at, entry, byId, calls);
@@ -236,13 +242,17 @@ export class DelegationRegistry {
 	/** Launches that reported and whose close is not yet confirmed ended. */
 	awaitingClose(unitIds?: ReadonlySet<string>): DelegatedSession[] {
 		return [...this.sessions.values()].filter((session) =>
-			session.report !== undefined
-			&& session.stop?.state !== "ended"
+			this.owesClose(session)
 			&& (unitIds === undefined
 				|| (session.unit !== undefined && unitIds.has(session.unit))));
 	}
 
-	/** Every assistant tool call, and the first spawn call of each id. */
+	/** Whether a launch reported and its run is not yet confirmed ended. */
+	owesClose(session: DelegatedSession): boolean {
+		return session.report !== undefined && session.stop?.state !== "ended";
+	}
+
+	/** Every assistant tool call. */
 	private calls(
 		calls: Array<{
 			id: string; name?: string; args?: Record<string, unknown>; at: number;
@@ -403,10 +413,44 @@ export class DelegationRegistry {
 			const reason = typeof details.response?.message === "string"
 				? `${details.error}: ${details.response.message}`
 				: details.error;
-			return { agentId: target.agentId, at, ended: false,
-				error: details.error, reason };
+			return this.refused(target.agentId, at, details.error, reason);
 		}
 		return undefined;
+	}
+
+	/** A refused stop: a name with no record has no run left to end. */
+	private refused(
+		agentId: string,
+		at: number,
+		error: string,
+		reason: string = error,
+	): CloseEvidence {
+		return error === DelegationRegistry.NO_SESSION
+			? { agentId, at, ended: true }
+			: { agentId, at, ended: false, error, reason };
+	}
+
+	/** One comms_reach stop, attributed to the launch on the node it named. */
+	private reachClose(
+		details: Record<string, unknown> | undefined,
+		at: number,
+	): CloseEvidence | undefined {
+		const reach = details?.reach as {
+			action?: string; name?: string; node?: string; error?: string;
+		} | undefined;
+		if (reach?.action !== "stop" || !reach.name) return undefined;
+		const answer = details?.answer as {
+			name?: string; nodeId?: string; alive?: boolean;
+		} | undefined;
+		const target = this.named(answer?.name ?? reach.name, reach.node);
+		if (!target) return undefined;
+		if (reach.error !== undefined) {
+			return this.refused(target.agentId, at, reach.error);
+		}
+		if (typeof answer?.alive !== "boolean") return undefined;
+		if (target.node !== undefined && answer.nodeId !== undefined
+			&& target.node !== answer.nodeId) return undefined;
+		return { agentId: target.agentId, at, ended: !answer.alive };
 	}
 
 	/** One entry's ancestor chain, newest first, through persisted ids. */
@@ -476,9 +520,7 @@ export class DelegationRegistry {
 			?? this.launchTimes.get(report.agentId) ?? 0;
 		if (report.at < lower) return;
 		if (session.report?.messageId === report.messageId) return;
-		if (session.report !== undefined && session.stop?.state !== "ended") {
-			return;
-		}
+		if (this.owesClose(session)) return;
 		session.report = { messageId: report.messageId, at: report.at };
 		session.stop = undefined;
 		session.noticeAt = undefined;

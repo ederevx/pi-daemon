@@ -11,6 +11,9 @@ import type { DelegationRequest, DelegationUnitRequest } from "./contract.ts";
 import type { DelegationRegistry } from "./registry.ts";
 
 export class DelegationReplacement {
+	/** The only reasons a unit may replace its recorded session. */
+	static readonly REASONS = ["gone", "independent-audit"] as const;
+
 	/** Why a replacement claim is not allowed, or undefined when all stand. */
 	refusal(
 		request: DelegationRequest,
@@ -70,3 +73,5 @@ export class DelegationReplacement {
 			&& seen.run === "inactive" && seen.conversation === "absent";
 	}
 }
+
+export type FreshReason = (typeof DelegationReplacement.REASONS)[number];

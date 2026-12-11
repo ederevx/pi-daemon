@@ -22,6 +22,7 @@ import {
 import { DelegationBinder } from "./binder.ts";
 import type { DelegationLedger, DelegationReceipt } from "./ledger.ts";
 import { DelegationRegistry } from "./registry.ts";
+import { DelegationReplacement } from "./replacement.ts";
 import { DelegationRoutes } from "./routes.ts";
 import type { TaskSizer } from "./task-size.ts";
 
@@ -70,11 +71,14 @@ export class PreDelegationTool {
 						description:
 							"What this unit must wait for; empty when it can start now.",
 					}),
-					fresh: Type.Optional(Type.String({
+					fresh: Type.Optional(Type.Union(
+						DelegationReplacement.REASONS.map((reason) =>
+							Type.Literal(reason)),
+						{ description: "Why this unit's recorded session cannot serve." },
+					)),
+					independenceReason: Type.Optional(Type.String({
 						minLength: 1,
-						description:
-							"Why this unit's recorded session cannot serve: it is gone, " +
-							"or the work must be independent of it.",
+						description: "For independent-audit: what the work must not learn.",
 					})),
 				}), {
 					minItems: 1,

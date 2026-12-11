@@ -18,14 +18,7 @@ import type { TaskSize } from "./task-size.ts";
 export interface DelegationUnitRequest extends DelegationUnit {
 	/** The unit ids this one must wait for; empty when it can start now. */
 	after: string[];
-	/** Why this unit's recorded session cannot serve, and the evidence. */
-	fresh?: FreshReason;
-	/** Why an independent audit must not learn from the session it replaces. */
-	independenceReason?: string;
 }
-
-/** The only reasons a unit may replace its recorded session. */
-export type FreshReason = "gone" | "independent-audit";
 
 /** What one assessment declares. */
 export interface DelegationRequest {
@@ -38,16 +31,17 @@ export interface DelegationRequest {
 
 export class DelegationContract {
 	/** Bump when the terms change; receipts of an older version stop counting. */
-	static readonly VERSION = 7;
+	static readonly VERSION = 8;
 	/** The one tool that records an assessment. */
 	static readonly TOOL = "pre_delegation";
 	/** The custom message that carries the one close notice. */
 	static readonly CLOSE_NOTICE = "pi-delegation-close";
 	/** The closing obligation every launch carries. */
 	static readonly CLOSING =
-		"When a unit reports, close every session launched for it with " +
-		"`session_stop` on its agent ID. The unit stays unsettled until the " +
-		"stop confirms the run ended.";
+		"When a unit reports, close every session launched for it: " +
+		"`session_stop` on its name here, `comms_reach` action \"stop\" with " +
+		"its node on a peer. The unit stays unsettled until the stop confirms " +
+		"the run ended.";
 	/** The fewest agents a split runs at the same time. */
 	static readonly PARALLEL = 2;
 	/** Why a large task stays in this session. */
@@ -71,23 +65,23 @@ export class DelegationContract {
 		return receipt?.version === DelegationContract.VERSION;
 	}
 
-	/** The one actionable close instruction for a launch, or the peer gap. */
+	/** The one actionable close instruction for a launch, here or on a peer. */
 	static closeInstruction(session: DelegatedSession): string {
-		if (session.peerTarget !== undefined) {
-			return `Delegated agent "${session.agentId}" reported from node ` +
-				`"${session.peerTarget}". A stop here can only address the ` +
-				"local daemon. The unit stays unsettled until a stop on the " +
-				"owning node is confirmed.";
-		}
+		const peer = session.peerTarget;
+		const from = peer === undefined ? "" : ` from node "${peer}"`;
+		const call = peer === undefined
+			? `session_stop ${JSON.stringify({ name: session.name })}`
+			: `comms_reach ${JSON.stringify({
+				action: "stop", name: session.name, node: peer })}`;
 		const stop = session.stop?.state;
 		const tail = stop === "pending"
 			? " The stop is pending. Repeat the same call after the run exits."
 			: stop === "refused"
 				? ` The last stop was refused (${session.stop?.reason ?? "unknown"}).`
 				: "";
-		return `Delegated agent "${session.agentId}" reported. Close it with ` +
-			`session_stop ${JSON.stringify({ name: session.name })}. The unit ` +
-			"stays unsettled until the run is confirmed ended." + tail;
+		return `Delegated agent "${session.agentId}" reported${from}. Close it ` +
+			`with ${call}. The unit stays unsettled until the run is confirmed ` +
+			"ended." + tail;
 	}
 
 	/** What the model reads before it calls the assessment tool. */
@@ -96,7 +90,8 @@ export class DelegationContract {
 			"split across spawned agents or kept here. List every " +
 			"bounded unit; a large task with two or more " +
 			"units that can run at the same time is split with comms_spawn " +
-			"unless an exemption applies; anything else is kept. The first " +
+			"unless an exemption applies; an independent audit is a split of " +
+			"one; anything else is kept. The first " +
 			"call returns the delegation contract; call again when the gate " +
 			"asks or the task changes. Call it after the session's other " +
 			"prerequisites, whose reading otherwise counts as growth. " +
@@ -124,8 +119,10 @@ export class DelegationContract {
 			"  assessment, and a zero band turns off the growth-based re-arming ",
 			"  alone. Start one session per unit with comms_spawn, all at once, ",
 			"  and give each its directory, its task and where to report.",
+			"- An independent audit is the exception: a split of that one ",
+			"  unit, with fresh \"independent-audit\", stands at any size.",
 			"- Keep every other task here. Spawn no agent outside an accepted ",
-			"  split unless the user asks for that agent.",
+			"  split; one the user asks for needs delegation.enabled turned off.",
 			"- Keep planning, integration, conflict resolution and final ",
 			"  validation here. Read a worker's artifacts before using them.",
 			"- Reuse before spawning. A unit keeps its id, and its id keeps one ",
@@ -152,7 +149,7 @@ export class DelegationContract {
 			"  comms_send and kind \"report\"; use other kinds for progress and ",
 			"  questions. Acknowledge the report as required by comms. " +
 			DelegationContract.CLOSING,
-			"- A launch stays open until session_stop confirms the run ended. ",
+			"- A launch stays open until its stop confirms the run ended. ",
 			"  Reusing a reported unit waits for that close; acknowledging its ",
 			"  report does not settle it.",
 			"- Keep a large task that has parallel units, or has outgrown its ",
@@ -209,14 +206,19 @@ export class DelegationContract {
 		const ready = request.units.filter((unit) => unit.after.length === 0);
 		const parallel = ready.length >= DelegationContract.PARALLEL;
 		if (request.decision === "split") {
+			// An independent audit is one fresh session, whatever the size.
+			if (request.units.length === 1 && ready.length === 1
+				&& request.units[0]?.fresh === "independent-audit") {
+				return undefined;
+			}
 			// Only sessions that already exist: nothing new is delegated.
 			if (request.units.every((unit) => held.includes(unit)
 				&& !unit.fresh)) return undefined;
 			if (!parallel || ready.length < request.units.length) {
 				return "pre_delegation: a split names two or more units that can " +
 					"all run at the same time, or only units that already have a " +
-					"session. Leave out a unit that waits on another until its " +
-					"input exists, or declare keep.";
+					"session, or one independent audit. Leave out a unit that waits " +
+					"on another until its input exists, or declare keep.";
 			}
 			if (size.large === false) {
 				return "pre_delegation: this task is too small to split: " +
@@ -247,12 +249,14 @@ export class DelegationContract {
 
 	/** The measurement, stated so the model can judge it. */
 	figure(size: TaskSize): string {
+		const used = size.reading
+			? `${size.reading.tokens} of ${size.reading.window} ` +
+				"context tokens are in use"
+			: "context usage is unavailable";
 		if (size.compacted) {
-			return "the conversation was compacted since the last assessment";
+			return "the conversation was compacted since the last assessment; " +
+				used;
 		}
-		if (!size.reading) return "context usage is unavailable";
-		const used = `${size.reading.tokens} of ${size.reading.window} ` +
-			"context tokens are in use";
 		return size.grownPercent === undefined ? used
 			: `${used}, grown ${size.grownPercent.toFixed(1)}% of the window ` +
 				"since the last assessment";
@@ -294,8 +298,9 @@ export class DelegationContract {
 	unassigned(agentId: string): string {
 		return `pi-daemon: comms_spawn is blocked: "${agentId}" is not a unit of ` +
 			"an accepted split. Call pre_delegation, wait for it to return, and " +
-			"launch the ids it assigns; a launch the user asks for directly needs " +
-			"delegation.enabled turned off. Nothing was launched. " +
+			"launch the ids it assigns; an independent audit is one unit with " +
+			"fresh \"independent-audit\"; a launch the user asks for directly " +
+			"needs delegation.enabled turned off. Nothing was launched. " +
 			DelegationContract.CLOSING;
 	}
 
