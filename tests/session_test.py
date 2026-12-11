@@ -133,6 +133,17 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(self.seal("idle", True, "lost", None)["verdict"],
                          "lost-at-prompt")
 
+    def test_an_abnormal_consented_reap_is_not_settled(self):
+        crashed = self.seal("idle", True, "reap", -9)
+        self.assertEqual((crashed["verdict"], crashed["cause"],
+                          crashed["signal"]),
+                         ("crashed-at-prompt", "signal", "SIGKILL"))
+        died = self.seal("busy", True, "reap", 1)
+        self.assertEqual((died["verdict"], died["cause"]),
+                         ("died-mid-run", "exit"))
+        self.assertNotEqual(self.seal("idle", True, "reap", None)["verdict"],
+                            "settled", "an unobserved exit proves nothing")
+
 
 class IdentityTests(unittest.TestCase):
     def test_a_live_process_matches_itself(self):
