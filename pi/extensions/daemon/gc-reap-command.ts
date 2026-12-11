@@ -7,9 +7,13 @@ import { RuntimeLayout } from "./paths.ts";
 
 /** Owns the daemon's reap offer and the `daemon_gc_reap` tool. */
 export class GcReapCommand {
-	/** The surfaced offer, and whether the run carrying it has begun. */
-	private pending: { requestId: string; bound: boolean } | null = null;
+	/** The surfaced offer: the daemon's request, whether the session
+	 *  has been asked to answer it, and whether its turn has begun. */
+	private pending: { requestId: string; path: string;
+		surfaced: boolean; bound: boolean } | null = null;
 	private running = false;
+	/** Whether the starting run is the courtesy turn of the offer. */
+	private courtesy = false;
 	private readonly watcher: GcReapWatcher;
 
 	constructor(
@@ -18,22 +22,32 @@ export class GcReapCommand {
 	) {
 		this.watcher = new GcReapWatcher(
 			new RuntimeLayout().gcReapRequest(), (_name, path, requestId) => {
-				// The turn this starts publishes its own busy state through
-				// the agent_start hook, so the record never reads idle while
-				// the agent answers the offer.
-				this.pending = { requestId, bound: this.running };
-				// A custom message, not a user prompt: pi takes an object
-				// here, and a bare string reaches the model as an empty turn.
-				void this.pi.sendMessage({
-					customType: "daemon-gc-reap",
-					display: true,
-					content: "pi-daemon: this session has been detached and " +
-						"model-idle past its reap window. Call the " +
-						"`daemon_gc_reap` tool to answer this offer, or keep " +
-						"working to stay alive; the request at `" + path +
-						"` stays until the daemon consumes or withdraws it.",
-				}, { triggerTurn: true, deliverAs: "steer" });
+				// An offer that lands mid-run is held, not steered: the run
+				// already in progress raised no offer, and a turn that did
+				// not raise one may not answer it.
+				this.pending = { requestId, path, surfaced: false,
+					bound: false };
+				this.surface();
 			});
+	}
+
+	/** Ask an idle session to answer the offer it is holding. */
+	private surface(): void {
+		const offer = this.pending;
+		if (this.running || offer === null || offer.surfaced
+			|| offer.bound) return;
+		offer.surfaced = true;
+		// A custom message, not a user prompt: pi takes an object here,
+		// and a bare string reaches the model as an empty turn.
+		void this.pi.sendMessage({
+			customType: "daemon-gc-reap",
+			display: true,
+			content: "pi-daemon: this session has been detached and " +
+				"model-idle past its reap window. Call the " +
+				"`daemon_gc_reap` tool to answer this offer, or keep " +
+				"working to stay alive; the request at `" + offer.path +
+				"` stays until the daemon consumes or withdraws it.",
+		}, { triggerTurn: true, deliverAs: "steer" });
 	}
 
 	/** Watch for a reap offer for the lifetime of the session runtime;
@@ -43,6 +57,7 @@ export class GcReapCommand {
 		this.pi.on("session_start", async () => {
 			this.pending = null;
 			this.running = false;
+			this.courtesy = false;
 			this.watcher.start();
 		});
 		this.pi.on("session_shutdown", async () => {
@@ -54,13 +69,30 @@ export class GcReapCommand {
 	/** Tie an offer to one agent run. Registered after the session hooks,
 	 *  whose listener positions are part of their contract. */
 	bindTurns(): void {
+		this.pi.on("before_agent_start", async (event) => {
+			// A user prompt is not the courtesy turn the offer raised: the
+			// offer is spent unasked rather than answered by that turn.
+			if (event.messageType !== "custom") {
+				this.courtesy = false;
+				if (this.pending?.surfaced) this.pending = null;
+				return;
+			}
+			this.courtesy = this.pending !== null;
+		});
 		this.pi.on("agent_start", async () => {
 			this.running = true;
-			if (this.pending) this.pending.bound = true;
+			if (this.pending && this.courtesy) this.pending.bound = true;
+			this.courtesy = false;
 		});
 		this.pi.on("agent_settled", async () => {
 			this.running = false;
-			if (this.pending?.bound) this.pending = null;
+			if (this.pending?.bound) {
+				this.pending = null;
+				return;
+			}
+			// An offer raised while the session was busy is asked now: its
+			// courtesy turn could not start during that run.
+			this.surface();
 		});
 	}
 
@@ -80,11 +112,8 @@ export class GcReapCommand {
 			],
 			parameters: Type.Object({}),
 			execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => {
-				// Taken before the answer: one offer, one attempt. A refusal
-				// hands the claim back, so nothing is left to retry.
 				const offer = this.pending;
-				this.pending = null;
-				if (!offer) {
+				if (offer === null) {
 					return {
 						content: [{
 							type: "text",
@@ -93,6 +122,21 @@ export class GcReapCommand {
 						details: undefined,
 					};
 				}
+				if (!offer.bound) {
+					// Only the turn the offer raised may answer it, and the
+					// offer stays pending for that turn.
+					return {
+						content: [{
+							type: "text",
+							text: "this turn did not raise the reap request; " +
+								"the session stays running",
+						}],
+						details: undefined,
+					};
+				}
+				// Taken before the answer: one offer, one attempt. A refusal
+				// hands the claim back, so nothing is left to retry.
+				this.pending = null;
 				if (!await this.app.acknowledgeGcReap(offer.requestId)) {
 					return {
 						content: [{

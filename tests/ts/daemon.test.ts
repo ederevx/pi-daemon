@@ -178,6 +178,33 @@ function writeReapRequest(
   }));
 }
 
+/** The reap command registers its hooks after the session hooks, so its
+ *  own listeners are the last of each event; only they are driven here. */
+function lastListener(pi: MockPi, event: string) {
+  const handlers = pi.handlers.get(event) ?? [];
+  return handlers[handlers.length - 1];
+}
+
+/** Begin a run the session did not raise itself, like a user prompt. */
+async function startRun(pi: MockPi): Promise<void> {
+  await lastListener(pi, "before_agent_start")?.(
+    { messageType: "user", prompt: "work" }, undefined);
+  await lastListener(pi, "agent_start")?.({}, undefined);
+}
+
+/** The run settles. */
+async function settleRun(pi: MockPi): Promise<void> {
+  await lastListener(pi, "agent_settled")?.({}, undefined);
+}
+
+/** Begin the courtesy turn an offer raised: pi reports a custom message as
+ *  what started the run, and the run then reports agent_start. */
+async function answerTurn(pi: MockPi): Promise<void> {
+  await lastListener(pi, "before_agent_start")?.(
+    { messageType: "custom" }, undefined);
+  await lastListener(pi, "agent_start")?.({}, undefined);
+}
+
 async function hosted(session: string, fn: () => Promise<void>): Promise<void> {
   // Point the endpoint at a scratch path so the handover hold never
   // reaches a real daemon running on the test host.
@@ -391,7 +418,9 @@ test("daemon: factory wires the command and events", () => {
   assertEq(pi.onCalls.get("session_start") ?? 0, 5,
     "five session_start listeners");
   assertEq(pi.onCalls.get("session_shutdown") ?? 0, 4);
-  assertEq(pi.onCalls.get("before_agent_start") ?? 0, 1);
+  // One holds the gate, one belongs to the reap command: an offer is only
+  // bound by the turn it raised.
+  assertEq(pi.onCalls.get("before_agent_start") ?? 0, 2);
   // Only a settled run publishes idle: agent_end fires before retries,
   // compaction recovery and queued follow-ups have finished.
   assertEq(pi.onCalls.get("agent_end") ?? 0, 0);
@@ -999,6 +1028,7 @@ test("daemon: daemon_gc_reap acknowledges and shuts the session down", async () 
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gctool.json");
       writeReapRequest(sig, "tool-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      await answerTurn(pi);
       const tool = pi.tools.get("daemon_gc_reap");
       assert(tool !== undefined, "gc reap tool registered");
       const c = ctx();
@@ -1030,6 +1060,7 @@ test("daemon: a refused reap offer keeps the session running", async () => {
         "pi-gcrefused.json");
       writeReapRequest(sig, "refused-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      await answerTurn(pi);
       const tool = pi.tools.get("daemon_gc_reap");
       const c = ctx();
       const result = await tool.execute(
@@ -1059,6 +1090,7 @@ test("daemon: a reap offer is spent once, by the turn it was raised for", async 
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcturn.json");
       writeReapRequest(sig, "turn-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      await answerTurn(pi);
       const tool = pi.tools.get("daemon_gc_reap");
       assert(tool !== undefined, "gc reap tool registered");
       const c = ctx();
@@ -1071,13 +1103,16 @@ test("daemon: a reap offer is spent once, by the turn it was raised for", async 
       assert(String(again.content[0].text).includes("no reap request"),
         "one offer is one attempt");
       assertEq(c.shutdownCalled, undefined, "a refusal keeps the session");
-      // A second offer is raised, and the turn carrying it settles: the
-      // offer is gone rather than answered by whatever turn comes next.
-      writeReapRequest(sig, "turn-2");
-      await waitFor(() => pi.messages.length === 2, "a new offer is raised");
-      for (const handler of pi.handlers.get("agent_start") ?? []) {
+      // The turn that carried the first offer ends before another starts.
+      for (const handler of pi.handlers.get("agent_settled") ?? []) {
         await handler({}, undefined);
       }
+      // A second offer is raised while idle; its courtesy turn begins and
+      // then settles: the offer is gone rather than answered by whatever
+      // turn comes next.
+      writeReapRequest(sig, "turn-2");
+      await waitFor(() => pi.messages.length === 2, "a new offer is raised");
+      await answerTurn(pi);
       for (const handler of pi.handlers.get("agent_settled") ?? []) {
         await handler({}, undefined);
       }
@@ -1086,6 +1121,42 @@ test("daemon: a reap offer is spent once, by the turn it was raised for", async 
       assert(String(settled.content[0].text).includes("no reap request"),
         "the turn that carried the offer has settled");
       assertEq(c.shutdownCalled, undefined, "no turn ends this session");
+    });
+  });
+});
+
+test("daemon: an offer raised mid-run never steers that run", async () => {
+  const state = join(scratchDir(), "gc-reap-busy");
+  await hosted("pi-gcbusy", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      // A user prompt already owns the run when the daemon's offer lands.
+      // Only the reap command's own hook is driven here: it is the last
+      // listener to register, and the daemon's publishers are not this
+      // test's subject.
+      await startRun(pi);
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcbusy.json");
+      writeReapRequest(sig, "busy-1");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assertEq(pi.messages.length, 0, "a running turn is never steered");
+      const tool = pi.tools.get("daemon_gc_reap");
+      assert(tool !== undefined, "gc reap tool registered");
+      const c = ctx();
+      const early = await tool.execute(
+        "call-1", {}, undefined, undefined, c as never);
+      assert(String(early.content[0].text).includes("did not raise"),
+        "a turn that raised no offer cannot answer one");
+      assertEq(c.shutdownCalled, undefined, "nothing ends this session");
+      // The run settles: only now is the held offer surfaced, and only its
+      // own courtesy turn may answer it.
+      await settleRun(pi);
+      await waitFor(() => pi.messages.length === 1,
+        "the held offer is surfaced at idle");
+      await answerTurn(pi);
+      await tool.execute("call-2", {}, undefined, undefined, c as never);
+      assertEq(c.shutdownCalled, true, "its own turn answers the offer");
     });
   });
 });
