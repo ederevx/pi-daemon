@@ -4,8 +4,8 @@
  * One responsibility: at a completed turn boundary, write one persisted,
  * actionable notice for each reported launch whose close is not confirmed,
  * and ask for the continuation that lets the parent act. The notice is the
- * deduplication marker: once it is on the file, the launch is never noticed
- * again, whatever happens to the close afterwards.
+ * deduplication marker: that report is never noticed again, and only a new
+ * report after a confirmed close earns another.
  */
 
 import type {
@@ -21,7 +21,7 @@ import { DelegationRegistry } from "./registry.ts";
 
 export class DelegationCloseNotice {
 	constructor(
-		private readonly policy: Pick<DelegationPolicy, "enabled" | "spawned">,
+		private readonly policy: Pick<DelegationPolicy, "enabled">,
 	) {}
 
 	/** Register the turn boundary that carries the notice. */
@@ -34,7 +34,7 @@ export class DelegationCloseNotice {
 		event: TurnEndEvent,
 		ctx: ExtensionContext,
 	): TurnEndEventResult | undefined {
-		if (!this.policy.enabled() || this.policy.spawned()) return undefined;
+		if (!this.policy.enabled()) return undefined;
 		if (event.outcome !== "completed") return undefined;
 		const open = DelegationRegistry.read(ctx).awaitingClose()
 			.filter((session) => session.noticeAt === undefined);
