@@ -46,23 +46,48 @@ export class ReuseGate {
 		if (event.toolName !== "comms_spawn"
 			&& event.toolName !== "comms_send"
 			&& event.toolName !== "comms_reach") return undefined;
-		if (!this.policy.enabled() || this.policy.spawned()) return undefined;
+		if (!this.policy.enabled()) return undefined;
 		if (!DeclaredTool.offered(pi, DelegationContract.TOOL)) return undefined;
 		const input = event.input as Record<string, unknown> | undefined;
 		const registry = DelegationRegistry.read(ctx);
+		const owed = this.owed(event.toolName, input, registry, ctx);
+		if (owed !== undefined) return owed;
+		// A session comms_spawn started carries no receipt of its own: it owes
+		// every launch it made a close, and is otherwise left unassessed.
+		if (this.policy.spawned()) return undefined;
 		if (event.toolName === "comms_spawn") {
 			return this.spawn(input?.agentId, registry, ctx);
 		}
-		if (event.toolName === "comms_send") {
-			const node = input?.node ?? input?.at;
-			return this.continuation(input?.to, node, registry, "send");
-		}
-		if ((input?.action ?? "open") !== "open") return undefined;
-		const node = input?.node ?? input?.at;
-		return this.continuation(input?.name, node, registry, "reach");
+		return undefined;
 	}
 
-	/** One launch the split assigned but has not closed. */
+	/** The close a call still owes for a launch that already reported. */
+	private owed(
+		name: string,
+		input: Record<string, unknown> | undefined,
+		registry: DelegationRegistry,
+		ctx: Pick<ExtensionContext, "sessionManager" | "getContextUsage">,
+	): ToolCallEventResult | undefined {
+		if (name === "comms_spawn") {
+			const agentId = input?.agentId;
+			if (typeof agentId !== "string") return undefined;
+			const unit = this.ledger.snapshot(ctx).receipt?.units
+				.find((candidate) => candidate.agentId === agentId)?.id;
+			const open = registry.awaitingClose()
+				.filter((session) => session.agentId === agentId
+					|| (unit !== undefined && session.unit === unit));
+			return open.length === 0 ? undefined : this.close(open);
+		}
+		if (name === "comms_reach" && (input?.action ?? "open") !== "open") {
+			return undefined;
+		}
+		const node = input?.node ?? input?.at;
+		return name === "comms_send"
+			? this.continuation(input?.to, node, registry, "send")
+			: this.continuation(input?.name, node, registry, "reach");
+	}
+
+	/** One launch, admitted only as a unit of the accepted split. */
 	private spawn(
 		agentId: unknown,
 		registry: DelegationRegistry,
@@ -70,13 +95,6 @@ export class ReuseGate {
 	): ToolCallEventResult | undefined {
 		if (typeof agentId !== "string") return undefined;
 		const snapshot = this.ledger.snapshot(ctx);
-		const unit = snapshot.receipt?.units
-			.find((candidate) => candidate.agentId === agentId)?.id;
-		const open = registry.awaitingClose(
-			unit ? new Set([unit]) : undefined)
-			.filter((session) => session.agentId === agentId
-				|| session.unit === unit);
-		if (open.length > 0) return this.close(open);
 		const session = registry.session(agentId);
 		if (session) return { block: true, reason: this.contract.duplicate(session) };
 		if (!snapshot.receipt) {
