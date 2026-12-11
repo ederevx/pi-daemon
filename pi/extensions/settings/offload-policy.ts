@@ -9,23 +9,36 @@
  * in a module they both import cannot make that guarantee.
  */
 
+import { FlagPolicy } from "./flag-policy.ts";
 import { SettingsStore } from "./store.ts";
 
 export class OffloadPolicy {
+	static readonly DEFAULTS = Object.freeze({ enabled: true } as const);
+	static readonly ENV = Object.freeze({ enabled: "PI_OFFLOAD" } as const);
+
+	private readonly flag: FlagPolicy;
+
 	constructor(
-		private readonly store: Pick<SettingsStore, "section"> = new SettingsStore(),
-	) {}
+		store: Pick<SettingsStore, "section"> = new SettingsStore(),
+	) {
+		this.flag = new FlagPolicy(store, {
+			env: OffloadPolicy.ENV.enabled,
+			section: "offload",
+			fallback: OffloadPolicy.DEFAULTS.enabled,
+		});
+	}
 
 	/** Whether offloading is enabled: `PI_OFFLOAD` (any non-empty value
 	 *  other than `off`) then the setting, then enabled. */
 	enabled(): boolean {
-		const env = process.env.PI_OFFLOAD;
-		if (env !== undefined && env !== "") return env !== "off";
-		const offload = this.store.section().offload;
-		if (!offload || typeof offload !== "object" || Array.isArray(offload)) {
-			return true;
-		}
-		const value = (offload as Record<string, unknown>).enabled;
-		return typeof value === "boolean" ? value : true;
+		return this.flag.enabled();
+	}
+
+	/** The dock's permissive flag spellings. */
+	resolve(
+		readStored?: () => unknown,
+		decodeStored?: (raw: unknown) => boolean | null,
+	) {
+		return this.flag.resolve(decodeStored, readStored);
 	}
 }
