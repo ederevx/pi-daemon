@@ -21,7 +21,7 @@ import { DeclaredTool } from "../guards/declared-tool.ts";
 import type { DelegationPolicy } from "../settings/delegation-policy.ts";
 import { DelegationContract } from "./contract.ts";
 import type { DelegationLedger } from "./ledger.ts";
-import { DelegationRegistry } from "./registry.ts";
+import { DelegationRegistry, type DelegatedSession } from "./registry.ts";
 import type { TaskSizer } from "./task-size.ts";
 
 export class ReuseGate {
@@ -37,22 +37,48 @@ export class ReuseGate {
 		pi.on("tool_call", (event, ctx) => this.decide(pi, event, ctx));
 	}
 
-	/** The decision for one `comms_spawn` call. */
+	/** The decision for one spawn, or a continuation of a reported launch. */
 	decide(
 		pi: Pick<ExtensionAPI, "getActiveTools">,
 		event: ToolCallEvent,
 		ctx: Pick<ExtensionContext, "sessionManager" | "getContextUsage">,
 	): ToolCallEventResult | undefined {
-		if (event.toolName !== "comms_spawn") return undefined;
+		if (event.toolName !== "comms_spawn"
+			&& event.toolName !== "comms_send"
+			&& event.toolName !== "comms_reach") return undefined;
 		if (!this.policy.enabled() || this.policy.spawned()) return undefined;
 		if (!DeclaredTool.offered(pi, DelegationContract.TOOL)) return undefined;
-		const agentId = (event.input as Record<string, unknown> | undefined)
-			?.agentId;
-		if (typeof agentId !== "string") return undefined;
+		const input = event.input as Record<string, unknown> | undefined;
 		const registry = DelegationRegistry.read(ctx);
+		if (event.toolName === "comms_spawn") {
+			return this.spawn(input?.agentId, registry, ctx);
+		}
+		if (event.toolName === "comms_send") {
+			const node = input?.node ?? input?.at;
+			return this.continuation(input?.to, node, registry, "send");
+		}
+		if ((input?.action ?? "open") !== "open") return undefined;
+		const node = input?.node ?? input?.at;
+		return this.continuation(input?.name, node, registry, "reach");
+	}
+
+	/** One launch the split assigned but has not closed. */
+	private spawn(
+		agentId: unknown,
+		registry: DelegationRegistry,
+		ctx: Pick<ExtensionContext, "sessionManager" | "getContextUsage">,
+	): ToolCallEventResult | undefined {
+		if (typeof agentId !== "string") return undefined;
+		const snapshot = this.ledger.snapshot(ctx);
+		const unit = snapshot.receipt?.units
+			.find((candidate) => candidate.agentId === agentId)?.id;
+		const open = registry.awaitingClose(
+			unit ? new Set([unit]) : undefined)
+			.filter((session) => session.agentId === agentId
+				|| session.unit === unit);
+		if (open.length > 0) return this.close(open);
 		const session = registry.session(agentId);
 		if (session) return { block: true, reason: this.contract.duplicate(session) };
-		const snapshot = this.ledger.snapshot(ctx);
 		if (!snapshot.receipt) {
 			return { block: true, reason: this.contract.unassigned(agentId) };
 		}
@@ -64,5 +90,34 @@ export class ReuseGate {
 		return assigned
 			? undefined
 			: { block: true, reason: this.contract.unassigned(agentId) };
+	}
+
+	/** A send or open aimed at a reported launch still awaiting its close. */
+	private continuation(
+		target: unknown,
+		node: unknown,
+		registry: DelegationRegistry,
+		kind: "send" | "reach",
+	): ToolCallEventResult | undefined {
+		if (typeof target !== "string" || target.trim() === "") return undefined;
+		const at = typeof node === "string" ? node : undefined;
+		const session = kind === "send"
+			? registry.sentTo(target, at)
+			: registry.named(target.trim(), at);
+		if (session?.report === undefined || session.stop?.state === "ended") {
+			return undefined;
+		}
+		return this.close([session]);
+	}
+
+	/** The refusal that names the one close still owed. */
+	private close(
+		sessions: readonly DelegatedSession[],
+	): ToolCallEventResult {
+		return {
+			block: true,
+			reason: sessions.map((session) =>
+				DelegationContract.closeInstruction(session)).join("\n"),
+		};
 	}
 }

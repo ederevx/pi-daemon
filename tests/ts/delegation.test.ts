@@ -17,6 +17,7 @@ import {
 	withEnv,
 } from "./harness.ts";
 import { DelegationContract } from "../../pi/extensions/delegation/contract.ts";
+import { DelegationCloseNotice } from "../../pi/extensions/delegation/close-notice.ts";
 import { DelegationGate } from "../../pi/extensions/delegation/gate.ts";
 import { DelegationLedger } from "../../pi/extensions/delegation/ledger.ts";
 import { ReuseGate } from "../../pi/extensions/delegation/reuse-gate.ts";
@@ -54,6 +55,14 @@ class MockPi {
     return this.active;
   }
 
+  /** Run one event through its handlers, last answer wins. */
+  emit(name: string, event: unknown, ctx: unknown): any {
+    const handlers = this.handlers.get(name) ?? [];
+    let answer: any;
+    for (const handler of handlers) answer = handler(event, ctx) ?? answer;
+    return answer;
+  }
+
   /** Every gate decision this extension registered, first refusal wins. */
   gate(event: { toolName: string; input?: Record<string, unknown> }, ctx: unknown) {
     const handlers = this.handlers.get("tool_call") ?? [];
@@ -71,6 +80,7 @@ class MockPi {
 class Session {
   readonly entries: any[] = [];
   readonly branch: any[] = [];
+  private seq = 0;
   /** A reading the model window reports; a test that needs none clears it. */
   usage: { tokens: number | null; contextWindow: number; percent: number | null }
     | undefined = { tokens: 1000, contextWindow: 100000, percent: null };
@@ -95,14 +105,27 @@ class Session {
     this.usage = { tokens, contextWindow: window, percent: null };
   }
 
+  /** Record one entry with an id and its parent on the active branch. */
+  append(entry: Record<string, unknown>, onBranch = true,
+    parentId: string | null = this.branch.at(-1)?.id ?? null): any {
+    const full = { ...entry, id: `e${++this.seq}`, parentId };
+    this.entries.push(full);
+    if (onBranch) this.branch.push(full);
+    return full;
+  }
+
+  /** One assistant tool call on the branch, for call-id correlation. */
+  callTool(id: string, name: string, args: Record<string, unknown>): any {
+    return this.append({ type: "message", message: { role: "assistant",
+      content: [{ type: "toolCall", id, name, arguments: args }] } });
+  }
+
   /** One tool result, on the file and on the branch. */
   result(toolName: string, details: unknown, isError = false): void {
-    const entry = {
+    this.append({
       type: "message",
       message: { role: "toolResult", toolName, isError, details },
-    };
-    this.entries.push(entry);
-    this.branch.push(entry);
+    });
   }
 
   /** A receipt as the assessment tool records it. */
@@ -111,8 +134,49 @@ class Session {
   }
 
   /** A launch answer as the comms tool records it. */
-  spawn(answer: Record<string, unknown>, argv: string[] = ["spawn"]): void {
-    this.result("comms_spawn", { answer, argv });
+  spawn(answer: Record<string, unknown>, argv: string[] = ["spawn"],
+    callId?: string): void {
+    const full = { parent: { agentId: "parent" }, ...answer };
+    this.append({
+      type: "message",
+      message: { role: "toolResult", toolName: "comms_spawn",
+        ...(callId ? { toolCallId: callId } : {}), details: { answer: full, argv } },
+    });
+  }
+
+  /** One worker report, as comms records a received envelope. */
+  report(agentId: string, kind = "report", messageId = "m-1",
+    nodeId?: string, toAgentId = "parent"): void {
+    const entry = {
+      type: "custom",
+      customType: "pi-agent-comms-log",
+      data: {
+        direction: "received",
+        kind,
+        messageId,
+        from: { agentId, ...(nodeId ? { nodeId } : {}) },
+        to: { agentId: toAgentId },
+        payload: "done",
+      },
+    };
+    this.append(entry);
+  }
+
+  /** One session_stop call and its result, correlated by tool call id. */
+  stop(name: string, ended = true, failure?: string, callId = "stop-1"): void {
+    this.callTool(callId, "session_stop", { name });
+    this.append({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "session_stop",
+        toolCallId: callId,
+        isError: failure !== undefined,
+        details: failure !== undefined
+          ? { ok: false, error: failure, response: { message: "refused" } }
+          : { ok: true, name, ended },
+      },
+    });
   }
 
   /** A reach with only a selector, as an open by file records it. */
@@ -131,9 +195,7 @@ class Session {
   }
 
   compaction(): void {
-    const entry = { type: "compaction" };
-    this.entries.push(entry);
-    this.branch.push(entry);
+    this.append({ type: "compaction" });
   }
 }
 
@@ -162,6 +224,7 @@ function owner(options: Options = {}) {
   new PreDelegationTool(ledger, sizer, contract).register(pi);
   new DelegationGate(policy, ledger, sizer, contract).register(pi);
   new ReuseGate(policy, contract, ledger, sizer).register(pi);
+  new DelegationCloseNotice(policy).register(pi);
   return { pi, ledger, sizer, contract, policy };
 }
 
@@ -1149,4 +1212,261 @@ test("routes list assignments, then other sessions, then the never started", asy
   ] });
   assertMatches(answer.content[0].text,
     /Sessions:\n- one: reuse\.[^\n]*\n- four: spawn\.[^\n]*\n- also yours: ad-hoc\.\n- never started: two\./);
+});
+
+/** One completed turn boundary, with the drafts it returns persisted. */
+function boundary(pi: MockPi, session: Session): any {
+  const answer = pi.emit("turn_end", {
+    type: "turn_end", turnIndex: 1, outcome: "completed",
+    entries: [], continue: false,
+  }, session.ctx());
+  for (const entry of answer?.entries ?? []) {
+    session.entries.push(entry);
+    session.branch.push(entry);
+  }
+  return answer;
+}
+
+test("a reported launch earns one close notice and the close silences it", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one, two] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.spawn({ status: "spawned", agent: { agentId: two, nodeId: "local" },
+    session: { name: two } });
+  session.report(one, "report", "m-0", undefined, "stranger");
+  assertEq(boundary(pi, session), undefined,
+    "a report addressed elsewhere earns no notice");
+  session.report(one);
+
+  const first = boundary(pi, session);
+  assertEq(first?.entries?.length, 1, "one notice for the reported launch");
+  assertEq(first?.continue, true, "the notice asks for a continuation");
+  assertMatches(first.entries[0].content, /session_stop \{"name":/);
+  assertMatches(first.entries[0].content, new RegExp(one), "names the agent");
+  assertEq(boundary(pi, session), undefined, "the persisted notice never repeats");
+
+  session.stop(one);
+  assertEq(boundary(pi, session), undefined, "the close silences the notice");
+});
+
+test("an unclosed reported launch unsettles the unit and blocks its reuse", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.report(one);
+
+  const again = await assess(pi, session.ctx(), SPLIT);
+  assert(again.isError, "re-assessment is refused while the close is open");
+  assertMatches(again.content[0].text, /session_stop \{"name":/);
+  assertMatches(again.content[0].text, new RegExp(one));
+
+  const kept = await assess(pi, session.ctx(), {
+    ...SPLIT, decision: "keep", exemption: "indivisible",
+    units: [{ id: "one", work: "first unit", after: [] }],
+  });
+  assert(kept.isError, "an exemption does not discharge a reported run");
+
+  const spawn = pi.gate({ toolName: "comms_spawn", input: { agentId: one } },
+    session.ctx());
+  assert(spawn?.block, "the same unit cannot relaunch before its close");
+  assertMatches(String(spawn.reason), /session_stop/);
+  assert(pi.gate({ toolName: "comms_send", input: { to: one } },
+    session.ctx())?.block, "a continuation waits for the close");
+  assert(pi.gate({ toolName: "comms_reach",
+    input: { action: "open", name: one } }, session.ctx())?.block,
+  "reopening a reported launch waits for the close");
+  assertEq(pi.gate({ toolName: "comms_ack", input: {} }, session.ctx()),
+    undefined, "the report stays acknowledgeable");
+  assertEq(pi.gate({ toolName: "session_stop", input: { name: one } },
+    session.ctx()), undefined, "the close stays reachable");
+  assertEq(pi.gate({ toolName: "comms_send", input: { to: "someone-else" } },
+    session.ctx()), undefined, "other mail is untouched");
+});
+
+test("a pending stop stays open and a refusal names why", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.report(one);
+  assertEq(boundary(pi, session)?.entries?.length, 1, "one notice first");
+  session.stop(one, false);
+  let refused = await assess(pi, session.ctx(), SPLIT);
+  assert(refused.isError, "a queued stop does not settle the unit");
+  assertMatches(refused.content[0].text, /Repeat the same call/);
+
+  session.stop(one, false, "no-session", "stop-2");
+  refused = await assess(pi, session.ctx(), SPLIT);
+  assert(refused.isError, "a refused stop keeps the unit open");
+  assertMatches(refused.content[0].text, /no-session: refused/);
+  assertEq(boundary(pi, session), undefined, "no second notice");
+});
+
+test("an already ended run closes on the first stop and reuse resumes", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one, two] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.spawn({ status: "spawned", agent: { agentId: two, nodeId: "local" },
+    session: { name: two } });
+  session.report(one);
+  session.stop(one);
+  const reuse = await assess(pi, session.ctx(), SPLIT);
+  assert(!reuse.isError, "a confirmed close settles the unit again");
+  assertMatches(reuse.content[0].text, /reuse/);
+  assert(pi.gate({ toolName: "comms_spawn", input: { agentId: one } },
+    session.ctx())?.block, "the launched id is never spawned twice");
+});
+
+test("progress mail and a peer report never settle a local launch", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one, two] = agentIds(answer);
+  session.spawn({ status: "spawned",
+    agent: { agentId: one, nodeId: "peer" }, session: { name: one } },
+  ["--at=peer", "spawn"]);
+  session.spawn({ status: "spawned",
+    agent: { agentId: two, nodeId: "local" }, session: { name: two } });
+  session.report(one, "progress");
+  assertEq(boundary(pi, session), undefined, "progress is not a report");
+  session.report(one, "report", "m-2", "other-node");
+  assertEq(boundary(pi, session), undefined, "a report from another node is ignored");
+  session.report(one, "report", "m-3", "peer");
+  const notice = boundary(pi, session);
+  assertEq(notice?.entries?.length, 1, "the peer report is noticed");
+  assertMatches(notice.entries[0].content, /can only address the local daemon/);
+  assert(pi.gate({ toolName: "session_stop", input: { name: one } },
+    session.ctx()) === undefined, "the stop tool itself stays reachable");
+  session.stop(one);
+  const again = await assess(pi, session.ctx(), SPLIT);
+  assert(again.isError, "a same-named local stop never closes the peer launch");
+  session.report(one, "report", "m-4", "peer", "stranger");
+  assertEq(boundary(pi, session), undefined, "mail to another parent is ignored");
+  session.report(two);
+  assertEq(boundary(pi, session)?.entries?.length, 1,
+    "the local report earns its own notice");
+  assert(pi.gate({ toolName: "comms_reach", input: { name: two } },
+    session.ctx())?.block, "a reach without an action still counts as open");
+  assertEq(pi.gate({ toolName: "comms_send",
+    input: { to: two, node: "elsewhere" } }, session.ctx()), undefined,
+  "another node's same id is not this launch");
+  assert(pi.gate({ toolName: "comms_send",
+    input: { to: two, node: "local" } }, session.ctx())?.block,
+  "the route's printed node still finds the local launch");
+  assert(pi.gate({ toolName: "comms_reach",
+    input: { name: two, node: "local" } }, session.ctx())?.block,
+  "the route's printed node still finds the local launch");
+});
+
+test("a v5 receipt no longer admits work and its ids survive the next assessment", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  session.receipt({ ...SPLIT, version: 5,
+    units: [{ id: "one", work: "first unit", agentId: "old-one" },
+      { id: "two", work: "second unit", agentId: "old-two" }] });
+  assert(pi.gate({ toolName: "edit", input: {} }, session.ctx())?.block,
+    "an older contract does not admit gated work");
+  const answer = await assessed(pi, session, SPLIT);
+  assertEq(answer.details.receipt.version, DelegationContract.VERSION);
+  assertEq(agentIds(answer)[0], "old-one", "the v5 id survives the new receipt");
+  const [one] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.report(one);
+  assertEq(boundary(pi, session)?.entries?.length, 1,
+    "the new receipt recognizes the launch and its report");
+});
+
+test("a report that arrives before the spawn result still settles the launch", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one] = agentIds(answer);
+  session.callTool("spawn-1", "comms_spawn", { agentId: one });
+  session.report(one);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } }, ["spawn"], "spawn-1");
+  assertEq(boundary(pi, session)?.entries?.length, 1,
+    "the report is matched once the launch is known");
+  const late = new Session();
+  const other = await assessed(pi, late, SPLIT);
+  const [id] = agentIds(other);
+  late.report(id);
+  late.callTool("spawn-2", "comms_spawn", { agentId: id });
+  late.spawn({ status: "spawned", agent: { agentId: id, nodeId: "local" },
+    session: { name: id } }, ["spawn"], "spawn-2");
+  assertEq(boundary(pi, late), undefined,
+    "a report before the spawn call is not launch evidence");
+});
+
+test("a sibling call with the same id never attributes a stop", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one, two] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.spawn({ status: "spawned", agent: { agentId: two, nodeId: "local" },
+    session: { name: two } });
+  const root = session.branch.at(-1).id;
+  session.callTool("same", "session_stop", { name: one });
+  session.append({ type: "message", message: { role: "assistant",
+    content: [{ type: "toolCall", id: "same", name: "session_stop",
+      arguments: { name: two } }] } }, false, root);
+  session.append({ type: "message", message: { role: "toolResult",
+    toolName: "session_stop", toolCallId: "same", isError: false,
+    details: { ok: true, name: one, ended: true } } });
+  session.report(one);
+  const reuse = await assess(pi, session.ctx(), SPLIT);
+  assert(!reuse.isError, "the stop on the same branch closes the launch");
+  assertEq(boundary(pi, session), undefined,
+    "no close notice survives the confirmed stop");
+});
+
+test("a report after a branch move still earns its close notice", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one] = agentIds(answer);
+  const cut = session.branch.length;
+  session.callTool("spawn-branch", "comms_spawn", { agentId: one });
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } }, ["spawn"], "spawn-branch");
+  session.branch.length = cut;
+  session.report(one);
+  assertEq(boundary(pi, session)?.entries?.length, 1,
+    "a report from the retargeted branch is still the launch's");
+});
+
+test("a stop result finds its call among several blocks", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.report(one);
+  session.append({ type: "message", message: { role: "assistant",
+    content: [
+      { type: "toolCall", id: "other", name: "comms_send", arguments: {} },
+      { type: "toolCall", id: "stop-9", name: "session_stop",
+        arguments: { name: one } },
+    ] } });
+  session.append({ type: "message", message: { role: "toolResult",
+    toolName: "session_stop", toolCallId: "stop-9", isError: false,
+    details: { ok: true, name: one, ended: true } } });
+  const reuse = await assess(pi, session.ctx(), SPLIT);
+  assert(!reuse.isError, "the second block still attributes the result");
+  assertEq(boundary(pi, session), undefined, "no notice survives the close");
 });

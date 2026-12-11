@@ -8,6 +8,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { DelegationCloseNotice } from "./delegation/close-notice.ts";
 import { DelegationContract } from "./delegation/contract.ts";
 import { DelegationGate } from "./delegation/gate.ts";
 import { DelegationLedger } from "./delegation/ledger.ts";
@@ -24,4 +25,5 @@ export default function (pi: ExtensionAPI) {
 	new PreDelegationTool(ledger, sizer, contract).register(pi);
 	new DelegationGate(policy, ledger, sizer, contract).register(pi);
 	new ReuseGate(policy, contract, ledger, sizer).register(pi);
+	new DelegationCloseNotice(policy).register(pi);
 }

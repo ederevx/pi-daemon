@@ -5,6 +5,7 @@
  * which other sessions and unstarted units this conversation still has.
  */
 
+import { DelegationContract } from "./contract.ts";
 import type { DelegationReceipt, DelegationUnit } from "./ledger.ts";
 import type { DelegatedSession, DelegationRegistry } from "./registry.ts";
 
@@ -41,8 +42,12 @@ export class DelegationRoutes {
 	): string[] {
 		if (!agentId) return [];
 		const session = registry.session(agentId);
+		if (session?.report !== undefined && session.stop?.state !== "ended") {
+			return [`- ${id}: close. ${DelegationContract.closeInstruction(session)}`];
+		}
 		return [session
-			? `- ${id}: reuse. ${DelegationRoutes.reach(session)}`
+			? `- ${id}: reuse. ${DelegationRoutes.reach(session)} ` +
+				DelegationContract.CLOSING
 			: `- ${id}: spawn. comms_spawn with agentId and requestId ` +
 				`both "${agentId}".`];
 	}
@@ -52,6 +57,10 @@ export class DelegationRoutes {
 		session: DelegatedSession,
 		registry: DelegationRegistry,
 	): string {
+		if (session.report !== undefined && session.stop?.state !== "ended") {
+			return `- also yours: ${session.agentId}. ` +
+				DelegationContract.closeInstruction(session);
+		}
 		const unit = registry.unit(session.agentId);
 		return `- also yours: ${session.agentId}` + (unit
 			? ` (unit ${unit.id}: ${unit.work})` +
