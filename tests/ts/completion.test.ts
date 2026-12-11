@@ -150,7 +150,7 @@ test("completion: the service answers hello and describe before any await", () =
 
 test("completion: the resolver waits for the ticket and returns its real output", async () => {
 	const client = new ScriptedClient(["running", "done"], "bridge-final-output\n");
-	const tool = new ToolCompletionTool({ client } as never, 1);
+	const tool = new ToolCompletionTool({ client }, 1);
 	const result = await tool.execute({ version: 1, payload: { ticket: "t-1" } });
 	assertEq(result.content[0].text, "bridge-final-output\n");
 	assertEq(result.isError, undefined, "a clean exit is not an error");
@@ -160,7 +160,7 @@ test("completion: the resolver waits for the ticket and returns its real output"
 
 test("completion: a failed command keeps its output and reports the failure", async () => {
 	const client = new ScriptedClient(["failed"], "boom-out\n", 3, "signal 9");
-	const tool = new ToolCompletionTool({ client } as never, 1);
+	const tool = new ToolCompletionTool({ client }, 1);
 	const result = await tool.execute({ version: 1, payload: { ticket: "t-1" } });
 	assertMatches(result.content[0].text, /boom-out/);
 	assertMatches(result.content[0].text, /\[failed exit 3 signal 9\]/);
@@ -168,7 +168,7 @@ test("completion: a failed command keeps its output and reports the failure", as
 });
 
 test("completion: an unsupported version or an empty payload fails loudly", async () => {
-	const tool = new ToolCompletionTool({ client: new ScriptedClient(["done"], "") } as never, 1);
+	const tool = new ToolCompletionTool({ client: new ScriptedClient(["done"], "") }, 1);
 	let versionError = "";
 	try {
 		await tool.execute({ version: 2, payload: { ticket: "t-1" } });
@@ -191,7 +191,7 @@ test("completion: the resolver registers as a codemode tool, never model-facing"
 	const pi = {
 		registerTool: (tool: { name: string; exposure?: string; execute?: unknown }) => registered.push(tool),
 	};
-	new ToolCompletionTool({ client: new ScriptedClient(["done"], "") } as never, 1).register(pi as never);
+	new ToolCompletionTool({ client: new ScriptedClient(["done"], "") }, 1).register(pi as never);
 	assertEq(registered.length, 1);
 	assertEq(registered[0].name, ToolCompletionTool.NAME);
 	assertEq(registered[0].exposure, "codemode");
@@ -202,7 +202,7 @@ test("completion: the resolver card and schema are pinned", async () => {
 	const registered: Array<Record<string, unknown>> = [];
 	const pi = { registerTool: (tool: Record<string, unknown>) => registered.push(tool) };
 	const client = new ScriptedClient(["done"], "bridge-final-output\n");
-	new ToolCompletionTool({ client } as never, 7).register(pi as never);
+	new ToolCompletionTool({ client }, 7).register(pi as never);
 	assertEq(registered.length, 1);
 	const card = registered[0];
 	assertEq(card.name, "tool_completion");
@@ -231,13 +231,13 @@ test("completion: the resolver card and schema are pinned", async () => {
 
 test("completion: resolver bytes, empty output, and failure notes are pinned", async () => {
 	const clean = await new ToolCompletionTool(
-		{ client: new ScriptedClient(["done"], "") } as never, 1)
+		{ client: new ScriptedClient(["done"], "") }, 1)
 		.execute({ version: 1, payload: { ticket: "t-1" } });
 	assertEq(clean.content[0].text, "(no output)");
 	assertEq(clean.isError, undefined);
 
 	const failed = await new ToolCompletionTool(
-		{ client: new ScriptedClient(["failed"], "", 3, "signal 9") } as never, 1)
+		{ client: new ScriptedClient(["failed"], "", 3, "signal 9") }, 1)
 		.execute({ version: 1, payload: { ticket: "t-1" } });
 	assertEq(failed.content[0].text, "(no output)\n[failed exit 3 signal 9]");
 	assertEq(failed.isError, true);
@@ -246,7 +246,7 @@ test("completion: resolver bytes, empty output, and failure notes are pinned", a
 test("completion: truncation keeps the tail and its exact footer", async () => {
 	const lines = Array(DEFAULT_MAX_LINES + 1).fill("x").join("\n");
 	const result = await new ToolCompletionTool(
-		{ client: new ScriptedClient(["done"], lines) } as never, 1)
+		{ client: new ScriptedClient(["done"], lines) }, 1)
 		.execute({ version: 1, payload: { ticket: "t-1" } });
 	const expected = Array(DEFAULT_MAX_LINES).fill("x").join("\n") +
 		`\n[Output truncated: ${DEFAULT_MAX_LINES} of ${DEFAULT_MAX_LINES + 1} lines kept]`;
@@ -268,7 +268,7 @@ test("completion: cancellation stops before any output read", async () => {
 			return "never";
 		},
 	};
-	const tool = new ToolCompletionTool({ client } as never, 1);
+	const tool = new ToolCompletionTool({ client }, 1);
 	let message = "";
 	try {
 		await tool.execute(
