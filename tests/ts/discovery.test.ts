@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { test, assert, assertEq, withEnv, scratchDir } from "./harness.ts";
 import { EndpointResolver } from "../../pi/extensions/services/discovery.ts";
 import { ServiceDiscovery } from "../../pi/extensions/services/service-discovery.ts";
-import { endpointPath, HandoverHold } from "../../pi/extensions/daemon.ts";
+import { HandoverHold } from "../../pi/extensions/daemon.ts";
 
 function endpointFile(path: string, coordinates: object = {
 	host: "127.0.0.1", port: 1, token: "t",
@@ -121,7 +121,8 @@ test("discovery: an empty root falls back to the legacy path", async () => {
 	const runtime = join(scratchDir(), "legacy-runtime");
 	await withEnv({ PI_SERVICES_DIR: root, PI_DAEMON_ENDPOINT: undefined,
 		XDG_RUNTIME_DIR: runtime }, () => {
-		assertEq(endpointPath("linux"), join(runtime, "pi-pty-host.sock"));
+		assertEq(new EndpointResolver(process.env, "linux").resolve(),
+			join(runtime, "pi-pty-host.sock"));
 	});
 });
 
@@ -129,7 +130,7 @@ test("discovery: legacy win32 keeps its own layout rule", async () => {
 	await withEnv({ PI_SERVICES_DIR: join(scratchDir(), "win-empty"),
 		PI_DAEMON_ENDPOINT: undefined, XDG_RUNTIME_DIR: undefined,
 		TEMP: "C:\\Temp" }, () => {
-		assertEq(endpointPath("win32"),
+		assertEq(new EndpointResolver(process.env, "win32").resolve(),
 			join("C:\\Temp", "pi-daemon", "pi-pty-host.sock"));
 	});
 });
@@ -142,9 +143,10 @@ test("discovery: resolution happens at use, not at import", async () => {
 		PI_DAEMON_ENDPOINT: undefined,
 		XDG_RUNTIME_DIR: join(scratchDir(), "lazy-runtime"),
 	}, () => {
-		const legacy = endpointPath("linux");
+		const legacy = new EndpointResolver(process.env, "linux").resolve();
 		descriptor(root, "late", baseFields(live));
-		assertEq(endpointPath("linux"), live, "descriptor published later");
+		assertEq(new EndpointResolver(process.env, "linux").resolve(), live,
+			"descriptor published later");
 		assert(legacy !== live, "the first call saw no descriptor");
 	});
 });

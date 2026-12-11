@@ -107,7 +107,7 @@ import { CommsTools } from "./comms/tools.ts";
 import { CommsPolicy } from "./settings/comms-policy.ts";
 import { DaemonSettingsPresenter } from "./settings/presenter.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
-import { resolveEndpointPath } from "./services/discovery.ts";
+import { EndpointResolver } from "./services/discovery.ts";
 import { ControlEndpoint } from "./control/endpoint.ts";
 import { ControlExchange } from "./control/exchange.ts";
 
@@ -122,13 +122,6 @@ export function resolvePiRc(): string {
 /** The daemon entry: the installed launcher for the same reason. */
 function resolveDaemon(): string {
 	return join(process.env.HOME || homedir(), ".local", "bin", "pi-daemon");
-}
-
-/** The control endpoint file: explicit override, the live session-host
- *  descriptor, then the legacy RuntimeLayout path. `platform` is
- *  injectable so the Windows branches are testable. */
-export function endpointPath(platform: string = process.platform): string {
-	return resolveEndpointPath(undefined, platform);
 }
 
 /** The daemon's state home for the log path, mirroring RuntimeLayout. */
@@ -285,7 +278,7 @@ export class HandoverHold {
 	async open(file: string, dir: string): Promise<boolean> {
 		try {
 			const endpoint = new ControlEndpoint(
-				this.path ?? endpointPath()).published();
+				this.path ?? new EndpointResolver().resolve()).published();
 			if (endpoint === null) return false;
 			const exchange = new ControlExchange(endpoint);
 			const reply = await exchange.run(
@@ -407,7 +400,7 @@ export class DaemonSupervisor {
 	}
 
 	private async ensureDetached(): Promise<boolean> {
-		if (existsSync(endpointPath())) return false;
+		if (existsSync(new EndpointResolver().resolve())) return false;
 		if (this.starting) return false;
 		this.starting = true;
 		try {
@@ -837,10 +830,11 @@ export class RcBackground {
 			// The windowless spawn publishes the endpoint asynchronously;
 			// give it a bounded window to come up.
 			const deadline = Date.now() + 5000;
-			while (!existsSync(endpointPath()) && Date.now() < deadline) {
+			while (!existsSync(new EndpointResolver().resolve())
+				&& Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 100));
 			}
-			if (!existsSync(endpointPath())) {
+			if (!existsSync(new EndpointResolver().resolve())) {
 				throw new Error("daemon did not come back up");
 			}
 			return;

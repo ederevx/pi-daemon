@@ -228,7 +228,7 @@ present, and makes them itself otherwise.
   `service_registry.py`) publishes and reads the descriptor above, with
   its control protocol kept at `pi-pty-host/1`.
 - **Adopted:** the daemon client resolves its control endpoint by
-  discovery: `pi-rc` and the extension's `endpointPath()` take an
+  discovery: `pi-rc` and the extension's `EndpointResolver` take an
   explicit `--endpoint`/`PI_DAEMON_ENDPOINT` first, then the
   highest-version live `session-host` descriptor, then the legacy
   runtime path. The client resolves when the endpoint is used

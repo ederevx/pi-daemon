@@ -21,16 +21,21 @@ import {
   RcBackground,
   ProcessRunner,
   DaemonSupervisor,
-  endpointPath,
   stateHome,
   reloadSignalDir,
   windowlessCandidates,
   settledAborted,
   default as factory,
 } from "../../pi/extensions/daemon.ts";
+import { EndpointResolver } from "../../pi/extensions/services/discovery.ts";
 import { COMMS_ACK_STATE } from "../../pi/extensions/comms/acknowledgements.ts";
 import { COMMS_CURSOR } from "../../pi/extensions/comms/delivery.ts";
 import { execProcess, recorded, stub } from "./comms-stub.ts";
+
+/** The control endpoint under this process's environment. */
+function endpointPath(platform: string = process.platform): string {
+  return new EndpointResolver(process.env, platform).resolve();
+}
 
 /** The run identity the daemon gives every hosted child. */
 const RUN_ID = "run-1";
