@@ -12,8 +12,6 @@ export class GcReapCommand {
 	private pending: { requestId: string; path: string;
 		surfaced: boolean; bound: boolean } | null = null;
 	private running = false;
-	/** Whether the starting run is the courtesy turn of the offer. */
-	private courtesy = false;
 	private readonly watcher: GcReapWatcher;
 
 	constructor(
@@ -39,9 +37,12 @@ export class GcReapCommand {
 		offer.surfaced = true;
 		// A custom message, not a user prompt: pi takes an object here,
 		// and a bare string reaches the model as an empty turn.
+		// The request id rides with the message: the turn it starts is
+		// proven to be this offer's own by the message it was started from.
 		void this.pi.sendMessage({
 			customType: "daemon-gc-reap",
 			display: true,
+			details: { requestId: offer.requestId },
 			content: "pi-daemon: this session has been detached and " +
 				"model-idle past its reap window. Call the " +
 				"`daemon_gc_reap` tool to answer this offer, or keep " +
@@ -57,7 +58,6 @@ export class GcReapCommand {
 		this.pi.on("session_start", async () => {
 			this.pending = null;
 			this.running = false;
-			this.courtesy = false;
 			this.watcher.start();
 		});
 		this.pi.on("session_shutdown", async () => {
@@ -69,20 +69,27 @@ export class GcReapCommand {
 	/** Tie an offer to one agent run. Registered after the session hooks,
 	 *  whose listener positions are part of their contract. */
 	bindTurns(): void {
-		this.pi.on("before_agent_start", async (event) => {
-			// A user prompt is not the courtesy turn the offer raised: the
-			// offer is spent unasked rather than answered by that turn.
-			if (event.messageType !== "custom") {
-				this.courtesy = false;
-				if (this.pending?.surfaced) this.pending = null;
-				return;
+			this.pi.on("message_start", async (event) => {
+			const message = event?.message;
+			if (message?.role !== "custom"
+				|| message.customType !== "daemon-gc-reap") return;
+			// Only the offer this message names is bound: another extension's
+			// custom message leaves it unbound.
+			const offer = this.pending;
+			if (offer && message.details?.requestId === offer.requestId) {
+				offer.bound = true;
 			}
-			this.courtesy = this.pending !== null;
+		});
+		this.pi.on("before_agent_start", async () => {
+			// A user prompt is the one run no custom message starts: it takes
+			// the turn the offer was waiting for, so the offer is spent
+			// unasked rather than answered by that turn.
+			if (this.pending?.surfaced && !this.pending.bound) {
+				this.pending = null;
+			}
 		});
 		this.pi.on("agent_start", async () => {
 			this.running = true;
-			if (this.pending && this.courtesy) this.pending.bound = true;
-			this.courtesy = false;
 		});
 		this.pi.on("agent_settled", async () => {
 			this.running = false;
