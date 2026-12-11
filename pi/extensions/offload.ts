@@ -49,8 +49,6 @@ import {
 	createBashTool,
 	createLocalBashOperations,
 	truncateTail,
-	DEFAULT_MAX_BYTES,
-	DEFAULT_MAX_LINES,
 	DynamicBorder,
 	getSettingsListTheme,
 	getShellConfig,
@@ -78,6 +76,8 @@ import { OffloadPolicy } from "./settings/offload-policy.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
 import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
 import { SessionKey } from "./offload/session-key.ts";
+import type { Ticket } from "./offload/ticket-record.ts";
+import { TicketResult } from "./offload/ticket-result.ts";
 import { TicketClient } from "./offload/ticket-client.ts";
 import type {
 	Ticket,
@@ -102,29 +102,9 @@ export { TicketClient };
 export type { Ticket, TicketCost, TicketUsage } from "./offload/ticket-record.ts";
 
 
-/** Formats one completed ticket + its output as agent-facing text. */
+/** The entry adapter the tests import. */
 export function formatResult(ticket: Ticket, output: string): string {
-	const cost = ticket.cost?.total ?? ticket.usage?.cost?.total;
-	const costStr = typeof cost === "number" && cost > 0 ? ` · $${cost.toFixed(4)}` : "";
-	const tokens = ticket.totalTokens ?? ticket.usage?.totalTokens;
-	const tokStr = typeof tokens === "number" && tokens > 0 ? ` · ${tokens} tok` : "";
-	const header = [
-		`ticket ${ticket.id} ${ticket.status}`,
-		ticket.exit !== null ? `exit ${ticket.exit}` : null,
-		ticket.error ? `(${ticket.error})` : null,
-	]
-		.filter(Boolean)
-		.join(" ") + costStr + tokStr;
-	if (!output) return header;
-	const truncation = truncateTail(output, {
-		maxLines: DEFAULT_MAX_LINES,
-		maxBytes: DEFAULT_MAX_BYTES,
-	});
-	let text = truncation.content || "(no output)";
-	if (truncation.truncated) {
-		text += `\n[Output truncated: ${truncation.outputLines} of ${truncation.totalLines} lines kept]`;
-	}
-	return `${header}\n${text}`;
+	return TicketResult.format(ticket, output);
 }
 
 /** The most tickets one call may block on: each waits on its own stream
