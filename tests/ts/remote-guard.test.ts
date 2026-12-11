@@ -328,3 +328,26 @@ test("remote classifier: verdicts for the command shapes", () => {
 	assertEq(classifier.classify("pi -p x")[0], "headless-pi");
 	assertEq(classifier.classify("pi update").length, 0);
 });
+
+test("remote classifier: verdict order, duplicates, and the depth bound", () => {
+	const classifier = new RemoteWorkClassifier();
+	const verdicts = (command: string): string =>
+		classifier.classify(command).join(" ");
+	assertEq(verdicts("echo $(scp a h:b) $(bash -c 'ssh -V'); ssh host make; "
+		+ "bash -c 'pi -p x; ssh host'; rsync a h:b"),
+		"transfer ssh-info ssh-exec headless-pi ssh-shell transfer",
+		"nested bodies first, then each command in order");
+	assertEq(verdicts("bash -c \"echo $(ssh host ls)\""),
+		"ssh-exec ssh-exec", "seen as a substitution and in the script");
+	const nest = (command: string, levels: number): string => {
+		let text = command;
+		for (let level = 0; level < levels; level++) text = `echo $(${text})`;
+		return text;
+	};
+	assertEq(verdicts(nest("ssh host", 4)), "ssh-shell", "depth 4 is read");
+	assertEq(verdicts(nest("ssh host", 5)), "", "depth 5 is not");
+	assertEq(verdicts(nest("bash -c 'ssh host'", 3)), "ssh-shell",
+		"a script is one level below its command");
+	assertEq(verdicts(nest("bash -c 'ssh host'", 4)), "",
+		"a script counts toward the bound");
+});
