@@ -79,9 +79,9 @@ export class DelegationContract {
 			"  A session launched moments ago may have no file to open yet: ",
 			"  send to it.",
 			"- A launch that went unanswered is retried with the same ids and ",
-			"  the same task. After a failed one, call pre_delegation again and ",
-			"  use the ids it gives. One refused as request-conflict or ",
-			"  name-taken already exists: reuse it.",
+			"  the same task. After a failed one, call pre_delegation again, ",
+			"  naming the units still running too, and use the ids it gives. One ",
+			"  refused as request-conflict or name-taken already exists: reuse it.",
 			"- Give a unit fresh, with the reason, only when its session is gone ",
 			"  or the work must be independent of it. An independent audit that ",
 			"  is delegated is always fresh.",
@@ -128,10 +128,6 @@ export class DelegationContract {
 			return "pre_delegation: name at least one unit of the task.";
 		}
 		const held = request.units.filter((unit) => registry.running(unit.id));
-		if (request.units.some((unit) => !Array.isArray(unit.after))) {
-			return "pre_delegation: each unit says in after what it waits for, an " +
-				"empty list when it can start now.";
-		}
 		const ready = request.units.filter((unit) => unit.after.length === 0);
 		const parallel = ready.length >= DelegationContract.PARALLEL;
 		if (request.decision === "split") {

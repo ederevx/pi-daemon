@@ -2,10 +2,10 @@
  * pi-daemon — effective delegation-gate policy.
  *
  * One responsibility: answer whether the delegation gate is on, how much
- * growth one assessment covers, and whether this session was itself
- * launched by `comms_spawn`, resolving the environment, then the
- * `piDaemon.delegation` setting, then the built-in default on every
- * decision and never caching any of it.
+ * growth one assessment covers, how much of the window counts as large, and
+ * whether this session was itself launched by `comms_spawn`, resolving the
+ * environment, then the `piDaemon.delegation` setting, then the built-in
+ * default on every decision and never caching any of it.
  */
 
 import { SettingsStore } from "./store.ts";

@@ -228,8 +228,9 @@ export class CommsTools {
 				"a fresh `pi`, under the agent id that names the session it " +
 				"launches, and a caller-chosen request id so a lost answer " +
 				"retries instead of launching twice. Use it to run the " +
-				"independently bounded units of one task in parallel sessions, " +
-				"comms_send, comms_wait and comms_replay. It is the stand-in " +
+				"parallel units of one large task in separate sessions, " +
+				"coordinated by comms_send, comms_wait and comms_replay. It is " +
+				"the stand-in " +
 				"for the in-session child-agent tool, and the more independent " +
 				"one: a spawned session keeps its own conversation and can be " +
 				"reached again after it answers.",
@@ -576,7 +577,7 @@ export class CommsTools {
 		signal: AbortSignal | undefined,
 		ctx: ExtensionToolContext | undefined,
 	): Promise<CommsToolResult> {
-		if (!params.agentId.trim()) {
+		if (typeof params.agentId !== "string" || !params.agentId.trim()) {
 			return CommsTools.refusal(
 				"comms_spawn names the session it launches: pass the agent id " +
 				"the unit was given.");

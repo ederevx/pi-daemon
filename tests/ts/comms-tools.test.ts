@@ -382,6 +382,21 @@ test("comms_spawn: a generated request id is returned so a retry reuses it", asy
 	});
 });
 
+test("comms_spawn: a launch without a name is refused before any CLI runs", async () => {
+	const env = invocation({ status: "spawned" });
+	await withEnv(env, async () => {
+		for (const agentId of [undefined, "", "  "]) {
+			const result = await call("comms_spawn", {
+				agentId, dir: "sub", task: "audit this",
+			});
+			assertEq(result.isError, true, `${JSON.stringify(agentId)} is a refusal`);
+			assert(result.content[0].text.includes("names the session it launches"),
+				"the refusal says a launch is named");
+		}
+		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
+	});
+});
+
 test("comms_spawn: one task is sent as --task before the directory, with no argv", async () => {
 	const env = invocation({ status: "spawned" });
 	await withEnv(env, async () => {

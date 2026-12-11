@@ -47,7 +47,7 @@ export class PreDelegationTool {
 			description:
 				"Call before implementation work to state whether the task is " +
 				"split across spawned agents or kept here. List every " +
-				"independently bounded unit; a large task with two or more " +
+				"bounded unit; a large task with two or more " +
 				"units that can run at the same time is split with comms_spawn " +
 				"unless an exemption applies; anything else is kept. The first " +
 				"call returns the delegation contract; call again when the gate " +

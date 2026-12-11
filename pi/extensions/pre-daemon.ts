@@ -125,7 +125,7 @@ export class PreDaemonTool {
 			"- ssh from this session is for moving files only (scp, sftp, rsync); the remote-work guard refuses a remote shell or remote work.",
 			"",
 			"Delegation:",
-			"- When a **large** task has two or more units **that can run at the same time**, spawn one session per unit with comms_spawn instead of working them in series; give each its own directory, the argv to run there, and the agent id pre_delegation gave it, and name the parent agent id it reports back to.",
+			"- When a large task has two or more units that can run at the same time, spawn one session per unit with comms_spawn instead of working them in series; give each its own directory, the argv to run there, and the agent id pre_delegation gave it, and name the parent agent id it reports back to.",
 			"- Record that decision with pre_delegation before implementation work; it returns the delegation contract.",
 			"- Keep integration, verification, and every write to shared state in the spawning session; a spawned agent works its own directory and reports by mail (comms_send), and never writes memory.",
 			"- Follow a worker with comms_wait, comms_replay and comms_send: a unit that has not reported is followed up, never assumed finished, and its artifacts are read and verified before they are used.",
