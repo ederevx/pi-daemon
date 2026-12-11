@@ -18,6 +18,8 @@ import {
 
 export class CommsSessionReachTool {
 	static readonly NAME = "comms_reach";
+	/** The CLI's line for a name the node holds no record of. */
+	private static readonly NO_SESSION = /^pi-comms: no-session \[code /m;
 
 	private readonly output = CommsToolOutput.session();
 
@@ -94,7 +96,9 @@ export class CommsSessionReachTool {
 			details: {
 				...result.details,
 				reach: { action, ...(params.name ? { name: params.name } : {}),
-					...(params.node ? { node: params.node } : {}) },
+					...(params.node ? { node: params.node } : {}),
+					...(CommsSessionReachTool.NO_SESSION.test(outcome.stderr)
+						? { error: "no-session" } : {}) },
 			},
 		};
 	}

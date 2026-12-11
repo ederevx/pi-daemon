@@ -122,9 +122,7 @@ export class ReuseGate {
 		const session = kind === "send"
 			? registry.sentTo(target, at)
 			: registry.named(target.trim(), at);
-		if (session?.report === undefined || session.stop?.state === "ended") {
-			return undefined;
-		}
+		if (session === undefined || !registry.owesClose(session)) return undefined;
 		return this.close([session]);
 	}
 

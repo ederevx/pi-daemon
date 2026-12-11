@@ -187,10 +187,12 @@ class Session {
 
   /** One session inspection, as comms_reach records it. */
   reach(answer: Record<string, unknown>, action = "inspect",
-    name = "one-session", node?: string, isError = false): void {
+    name = "one-session", node?: string, isError = false,
+    error?: string): void {
     this.result("comms_reach", {
       answer, command: "comms_reach", argv: ["session", action], exitCode: 0,
-      reach: { action, name, ...(node ? { node } : {}) },
+      reach: { action, name, ...(node ? { node } : {}),
+        ...(error ? { error } : {}) },
     }, isError);
   }
 
@@ -1345,11 +1347,67 @@ test("a pending stop stays open and a refusal names why", async () => {
   assert(refused.isError, "a queued stop does not settle the unit");
   assertMatches(refused.content[0].text, /Repeat the same call/);
 
-  session.stop(one, false, "no-session", "stop-2");
+  session.stop(one, false, "own-session", "stop-2");
   refused = await assess(pi, session.ctx(), SPLIT);
   assert(refused.isError, "a refused stop keeps the unit open");
-  assertMatches(refused.content[0].text, /no-session: refused/);
+  assertMatches(refused.content[0].text, /own-session: refused/);
   assertEq(boundary(pi, session), undefined, "no second notice");
+});
+
+test("a stop for a record that is gone settles the launch", async () => {
+  const { pi } = owner();
+  const local = new Session();
+  const [one] = agentIds(await assessed(pi, local, SPLIT));
+  local.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  local.report(one);
+  local.stop(one, false, "no-session");
+  const settled = await assess(pi, local.ctx(), SPLIT);
+  assert(!settled.isError, "a name with no record has no run left to end");
+
+  const peer = new Session();
+  const [far] = agentIds(await assessed(pi, peer, SPLIT));
+  peer.spawn({ status: "spawned", agent: { agentId: far, nodeId: "peer" },
+    session: { name: far } }, ["--at=peer", "spawn"]);
+  peer.report(far, "report", "m-1", "peer");
+  peer.reach({}, "stop", far, "peer", true, "no-session");
+  const closed = await assess(pi, peer.ctx(), SPLIT);
+  assert(!closed.isError, "the peer's own no-session settles it too");
+
+  const failing = new Session();
+  const [lost] = agentIds(await assessed(pi, failing, SPLIT));
+  failing.spawn({ status: "spawned", agent: { agentId: lost, nodeId: "peer" },
+    session: { name: lost } }, ["--at=peer", "spawn"]);
+  failing.report(lost, "report", "m-1", "peer");
+  failing.reach({ name: lost, nodeId: "peer" }, "stop", lost, "peer", true,
+    "peer-unreachable");
+  const open = await assess(pi, failing.ctx(), SPLIT);
+  assert(open.isError, "any other failure is still a refusal");
+  assertMatches(open.content[0].text, /peer-unreachable/);
+});
+
+test("a peer stop closes the launch on its own node", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const [one] = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "peer" },
+    session: { name: one } }, ["--at=peer", "spawn"]);
+  session.report(one, "report", "m-1", "peer");
+  assertEq(boundary(pi, session)?.entries?.length, 1, "the peer report is noticed");
+
+  session.reach({ name: one, nodeId: "peer", alive: true }, "stop", one, "peer");
+  let open = await assess(pi, session.ctx(), SPLIT);
+  assert(open.isError, "a run still alive does not settle the unit");
+  assertMatches(open.content[0].text, /Repeat the same call/);
+
+  session.reach({ name: one, nodeId: "elsewhere", alive: false }, "stop", one,
+    "peer");
+  open = await assess(pi, session.ctx(), SPLIT);
+  assert(open.isError, "another node's answer does not settle it");
+
+  session.reach({ name: one, nodeId: "peer", alive: false }, "stop", one, "peer");
+  const closed = await assess(pi, session.ctx(), SPLIT);
+  assert(!closed.isError, "a peer stop confirms the run ended");
 });
 
 test("an already ended run closes on the first stop and reuse resumes", async () => {
@@ -1387,12 +1445,15 @@ test("progress mail and a peer report never settle a local launch", async () => 
   session.report(one, "report", "m-3", "peer");
   const notice = boundary(pi, session);
   assertEq(notice?.entries?.length, 1, "the peer report is noticed");
-  assertMatches(notice.entries[0].content, /can only address the local daemon/);
+  assertMatches(notice.entries[0].content, /comms_reach \{"action":"stop"/);
   assert(pi.gate({ toolName: "session_stop", input: { name: one } },
     session.ctx()) === undefined, "the stop tool itself stays reachable");
   session.stop(one);
   const again = await assess(pi, session.ctx(), SPLIT);
   assert(again.isError, "a same-named local stop never closes the peer launch");
+  session.reach({ name: one, nodeId: "local", alive: false }, "stop", one);
+  const here = await assess(pi, session.ctx(), SPLIT);
+  assert(here.isError, "a stop aimed here never closes the peer launch");
   session.report(one, "report", "m-4", "peer", "stranger");
   assertEq(boundary(pi, session), undefined, "mail to another parent is ignored");
   session.report(two);

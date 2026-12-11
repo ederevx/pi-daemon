@@ -168,6 +168,24 @@ test("comms_reach: a target is required and never guessed", async () => {
 	});
 });
 
+test("comms_reach: a stopped name the node has no record of is marked", async () => {
+	const absent = invocation({ error: "no-session", code: -32602 }, 5,
+		{ STUB_STDERR: "pi-comms: no-session [code -32602]\n" });
+	await withEnv(absent, async () => {
+		const result = await call("comms_reach", { action: "stop", name: "ghost" });
+		assert(result.isError, "a refused stop is an error");
+		assertEq(result.details.reach.error, "no-session", "the code is kept");
+	});
+	const unreachable = invocation({ error: "peer-unreachable", code: -32603 }, 5,
+		{ STUB_STDERR: "pi-comms: peer-unreachable [code -32603]\n" });
+	await withEnv(unreachable, async () => {
+		const result = await call("comms_reach", { action: "stop", name: "ghost" });
+		assert(result.isError, "a failed stop is an error");
+		assertEq(result.details.reach.error, undefined,
+			"another failure is not that code");
+	});
+});
+
 test("comms_input: the text travels exactly as given", async () => {
 	const env = invocation({ status: "ok", bytes: 3 });
 	await withEnv(env, async () => {
