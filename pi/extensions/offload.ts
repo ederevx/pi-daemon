@@ -41,7 +41,6 @@
  */
 
 import type {
-	AgentToolUpdateCallback,
 	ExtensionAPI,
 	ExecOptions,
 } from "@earendil-works/pi-coding-agent";
@@ -80,6 +79,7 @@ import { OffloadedBash } from "./offload/offloaded-bash.ts";
 import { SleepGuard } from "./offload/sleep-guard.ts";
 import { SessionKey } from "./offload/session-key.ts";
 import { TicketNotification } from "./offload/ticket-notification.ts";
+import { TicketWaits } from "./offload/ticket-waits.ts";
 import type { Ticket } from "./offload/ticket-record.ts";
 import { TicketResult } from "./offload/ticket-result.ts";
 import { TicketClient } from "./offload/ticket-client.ts";
@@ -88,8 +88,6 @@ import type {
 	TicketCost,
 	TicketUsage,
 } from "./offload/ticket-record.ts";
-import { TicketFeed } from "./tickets/ticket-feed.ts";
-import { TicketGroupWait, type GroupOutcome, WaitCancelled } from "./tickets/group-wait.ts";
 import { TicketStreamView } from "./tickets/stream-view.ts";
 
 /** pi-rc exit codes: 4 = unreachable before any request landed (safe to
@@ -112,190 +110,6 @@ export function formatResult(ticket: Ticket, output: string): string {
 	return TicketResult.format(ticket, output);
 }
 
-/** The most tickets one call may block on: each waits on its own stream
- *  and the view shares a fixed line budget between them. */
-const MAX_TICKET_IDS = 8;
-
-/** The canonical ids for one call: `ids` when non-empty, else `[id]`,
- *  deduped in order and capped so the per-tick fan-out stays bounded. */
-function resolveTicketIds(params: { id?: string; ids?: string[] }): string[] {
-	const raw = params.ids && params.ids.length > 0
-		? params.ids
-		: (params.id ? [params.id] : []);
-	const seen = new Set<string>();
-	const ids: string[] = [];
-	for (const id of raw) {
-		if (seen.has(id)) continue;
-		seen.add(id);
-		ids.push(id);
-	}
-	if (ids.length === 0) throw new Error("a ticket id or ids is required");
-	if (ids.length > MAX_TICKET_IDS) {
-		throw new Error(`at most ${MAX_TICKET_IDS} ticket ids per call`);
-	}
-	return ids;
-}
-
-/** The single-ticket release text, byte-for-byte unchanged. */
-function stillRunningText(ticket: Ticket): string {
-	return `ticket ${ticket.id} still running: ${ticket.command}\n` +
-		`The result will still be delivered automatically when it finishes, or ` +
-		`re-call daemon_tasks result ${ticket.id} with wait to block again ` +
-		`(the wait is interruptible and yields early when a message is queued).`;
-}
-
-/** The multi-ticket release summary for the ids still running. */
-function stillRunningMulti(
-	ids: readonly string[],
-	records: Map<string, Ticket>,
-): string {
-	const names = ids.map((id) => {
-		const ticket = records.get(id)!;
-		return `${ticket.id} (${ticket.command})`;
-	}).join(", ");
-	return `Still running: ${names}\n` +
-		`Their results will still be delivered automatically when they finish, ` +
-		`or re-call daemon_tasks result with ids ${ids.join(",")} and wait to ` +
-		`block again (the wait is interruptible and yields early when a message ` +
-		`is queued).`;
-}
-
-/** A completed ticket whose output fetch failed: delivery is re-armed. */
-function fetchFailedText(ticket: Ticket, error: unknown): string {
-	const reason = error instanceof Error ? error.message : String(error);
-	return `ticket ${ticket.id} ${ticket.status}: output fetch failed ` +
-		`(${reason}); its result will still be delivered automatically.`;
-}
-
-/** A live feed whose frames become the tool's partial update. */
-function streamFeed(
-	ids: readonly string[],
-	onUpdate: AgentToolUpdateCallback<any> | undefined,
-): TicketFeed {
-	return new TicketFeed(ids, (frame) => {
-		onUpdate?.({
-			content: [{ type: "text", text: frame.text }],
-			details: { streams: frame.streams },
-		});
-	});
-}
-
-/** Runs a blocking wait: the group loop streams the feed and stops on
- *  mode, the bound, the signal, or a queued message; the feed closes in
- *  every case, including an error. */
-async function runBlockingWait(
-	tasks: DaemonTasks,
-	ids: readonly string[],
-	options: {
-		mode: "first" | "all";
-		bound: number;
-		signal?: AbortSignal;
-		yieldNow: () => boolean;
-		feed: TicketFeed;
-	},
-): Promise<GroupOutcome> {
-	try {
-		return await new TicketGroupWait(tasks.client).run({
-			ids,
-			mode: options.mode,
-			bound: options.bound,
-			signal: options.signal,
-			shouldYield: options.yieldNow,
-			feed: options.feed,
-			onObserved: (ticket) => tasks.consume(ticket.id),
-		});
-	} finally {
-		options.feed.close();
-	}
-}
-
-/** The `result` wait=0 path: one status list, with individual probes
- *  for missing ids. Does not wait for ticket completion. */
-async function probeAll(
-	tasks: DaemonTasks,
-	ids: readonly string[],
-): Promise<GroupOutcome> {
-	const listed = new Map<string, Ticket>();
-	for (const ticket of await tasks.client.list()) listed.set(ticket.id, ticket);
-	const records = new Map<string, Ticket>();
-	for (const id of ids) {
-		records.set(id, listed.get(id) ?? await tasks.probe(id));
-	}
-	return {
-		records,
-		completed: ids.filter((id) => records.get(id)!.status !== "running"),
-		running: ids.filter((id) => records.get(id)!.status === "running"),
-		streams: new Map(),
-	};
-}
-
-/** The result-action release: every completed ticket's full output, then
- *  the still-running summary. A single id keeps the legacy wording; a
- *  failed fetch re-arms delivery instead of losing the result. */
-async function resultRelease(
-	tasks: DaemonTasks,
-	ids: readonly string[],
-	outcome: GroupOutcome,
-): Promise<{ content: Array<{ type: string; text: string }>; details: unknown }> {
-	const blocks: string[] = [];
-	for (const id of outcome.completed) {
-		const ticket = outcome.records.get(id)!;
-		try {
-			blocks.push(formatResult(ticket, await tasks.client.outputAll(id)));
-		} catch (error) {
-			tasks.unconsume(id, ticket.command);
-			if (ids.length === 1) throw error;
-			blocks.push(fetchFailedText(ticket, error));
-		}
-	}
-	if (outcome.running.length > 0) {
-		blocks.push(ids.length === 1
-			? stillRunningText(outcome.records.get(ids[0])!)
-			: stillRunningMulti(outcome.running, outcome.records));
-	}
-	return {
-		content: [{ type: "text", text: blocks.join("\n") }],
-		details: ids.length === 1
-			? { ticket: outcome.records.get(ids[0]) }
-			: { tickets: ids.map((id) => outcome.records.get(id)) },
-	};
-}
-
-/** The watch release: completed tickets from `outputAll`, still-running
- *  ones from the stream tail, plus the early-release note. */
-async function watchRelease(
-	tasks: DaemonTasks,
-	ids: readonly string[],
-	outcome: GroupOutcome,
-): Promise<{ content: Array<{ type: string; text: string }>; details: unknown }> {
-	const blocks: string[] = [];
-	for (const id of outcome.completed) {
-		const ticket = outcome.records.get(id)!;
-		try {
-			blocks.push(formatResult(ticket, await tasks.client.outputAll(id)));
-		} catch (error) {
-			tasks.unconsume(id, ticket.command);
-			if (ids.length === 1) throw error;
-			blocks.push(fetchFailedText(ticket, error));
-		}
-	}
-	for (const id of outcome.running) {
-		const ticket = outcome.records.get(id)!;
-		blocks.push(formatResult(ticket, outcome.streams.get(id)?.tail() ?? ""));
-	}
-	let text = blocks.join("\n");
-	if (outcome.running.length > 0) {
-		text += "\n[watch released early; the ticket keeps running and " +
-			"its result will still be delivered when it finishes]";
-	}
-	return {
-		content: [{ type: "text", text }],
-		details: ids.length === 1
-			? { ticket: outcome.records.get(ids[0]) }
-			: { tickets: ids.map((id) => outcome.records.get(id)) },
-	};
-}
-
 /** The owning session's stable key: the hosted session's short name
  *  when hosted, else the conversation file's stem, else "standalone". */
 export function sessionKeyOf(sessionFile?: string | null): string {
@@ -312,6 +126,7 @@ export default function (pi: ExtensionAPI) {
 		void pi.sendMessage(message, options);
 	});
 	const streamView = new TicketStreamView();
+	const waits = new TicketWaits(tasks);
 	// Completion card: pi's custom-message shell, one line collapsed
 	// (outcome-colored) and the full result when the user expands it.
 	pi.registerMessageRenderer("daemon-task", (message, { expanded, outputPad }, theme) => {
@@ -450,73 +265,18 @@ export default function (pi: ExtensionAPI) {
 						details: { ticket },
 					};
 				}
-				case "result": {
-					const ids = resolveTicketIds(params);
-					const blocking = (params.wait ?? 0) > 0;
-					if (blocking) tasks.setSessionState("waiting");
-					try {
-						// A stop before any status was observed owes the
-						// caller a plain answer, never a restarted request.
-						try {
-							const outcome = blocking
-								? await runBlockingWait(tasks, ids, {
-									mode: "first",
-									bound: params.wait ?? 0,
-									signal,
-									yieldNow: () =>
-										Boolean(ctx?.hasPendingMessages?.()),
-									feed: streamFeed(ids, onUpdate),
-								})
-								: await probeAll(tasks, ids);
-							return await resultRelease(tasks, ids, outcome);
-						} catch (error) {
-							if (!(error instanceof WaitCancelled)) throw error;
-							return {
-								content: [{
-									type: "text",
-									text: `pi-daemon: the wait for ${ids.join(", ")} ` +
-										`ended before ticket status was available; ` +
-										`re-call daemon_tasks result when calm.`,
-								}],
-								details: { ids, statusUnavailable: true },
-							};
-						}
-					} finally {
-						if (blocking) tasks.setSessionState("busy");
-					}
-				}
-				case "watch": {
-					const ids = resolveTicketIds(params);
-					tasks.setSessionState("waiting");
-					try {
-						try {
-							const outcome = await runBlockingWait(tasks, ids, {
-								mode: "all",
-								bound: Infinity,
-								signal,
-								yieldNow: () =>
-									Boolean(ctx?.hasPendingMessages?.()),
-								feed: streamFeed(ids, onUpdate),
-							});
-							return await watchRelease(tasks, ids, outcome);
-						} catch (error) {
-							// A stop before any status was observed owes the
-							// caller a plain answer, never a restarted request.
-							if (!(error instanceof WaitCancelled)) throw error;
-							return {
-								content: [{
-									type: "text",
-									text: `pi-daemon: the watch for ${ids.join(", ")} ` +
-										`ended before ticket status was available; ` +
-										`re-call daemon_tasks result when calm.`,
-								}],
-								details: { ids, statusUnavailable: true },
-							};
-						}
-					} finally {
-						tasks.setSessionState("busy");
-					}
-				}
+				case "result":
+					return await waits.result(params, {
+						signal,
+						onUpdate,
+						yieldNow: () => Boolean(ctx?.hasPendingMessages?.()),
+					});
+				case "watch":
+					return await waits.watch(params, {
+						signal,
+						onUpdate,
+						yieldNow: () => Boolean(ctx?.hasPendingMessages?.()),
+					});
 				case "cancel": {
 					if (!params.id) throw new Error("cancel needs a ticket id");
 					const ticket = await tasks.cancel(params.id);
