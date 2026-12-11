@@ -18,6 +18,8 @@ import type { DelegationSnapshot } from "./ledger.ts";
 import { TaskMeasurement } from "./task-measurement.ts";
 import type { SizeReading } from "./task-measurement.ts";
 
+export type { SizeReading } from "./task-measurement.ts";
+
 /** What the measurement says about the current work. */
 export interface TaskSize {
 	reading?: SizeReading;
@@ -35,7 +37,10 @@ export interface TaskSize {
 
 export class TaskSizer {
 	constructor(
-		private readonly policy: Pick<DelegationPolicy, "bandPercent" | "largePercent">,
+		private readonly policy: Pick<
+			DelegationPolicy,
+			"bandPercent" | "largePercent"
+		>,
 		private readonly measurement: TaskMeasurement = new TaskMeasurement(),
 	) {}
 

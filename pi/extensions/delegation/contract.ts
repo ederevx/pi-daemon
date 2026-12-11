@@ -1,10 +1,11 @@
 /**
  * pi-daemon — the delegation contract.
  *
- * One responsibility: own every string the delegation gate shows the model,
- * and the rule that refuses an assessment contradicting itself or the
- * measured size. The version moves with the terms, so a receipt written
- * under older terms stops counting and the session assesses again.
+ * One responsibility: own the terms the model reads, and the rule that
+ * refuses an assessment contradicting itself or the measured size. Routes
+ * and replacement proofs word their own answers. The version moves with
+ * the terms, so a receipt written under older terms stops counting and
+ * the session assesses again.
  */
 
 import type { DelegationReceipt, DelegationUnit } from "./ledger.ts";
@@ -51,6 +52,11 @@ export class DelegationContract {
 		"indivisible",
 	] as const;
 
+	constructor(
+		private readonly replacement: DelegationReplacement =
+			new DelegationReplacement(),
+	) {}
+
 	/** Whether a receipt was written under the current terms. */
 	static accepts(
 		receipt: DelegationReceipt | undefined,
@@ -69,11 +75,6 @@ export class DelegationContract {
 			"asks or the task changes. Call it after the session's other " +
 			"prerequisites, whose reading otherwise counts as growth.";
 	}
-
-	constructor(
-		private readonly replacement: DelegationReplacement =
-			new DelegationReplacement(),
-	) {}
 
 	/** The catalogue a branch reads on its first assessment. */
 	catalog(): string {
@@ -241,7 +242,8 @@ export class DelegationContract {
 	duplicate(session: DelegatedSession): string {
 		return `pi-daemon: comms_spawn is blocked: "${session.agentId}" was ` +
 			"already launched by this conversation. Reuse it: " +
-			`${DelegationRoutes.reach(session)} If comms_reach finds no session or file, ` +
+			`${DelegationRoutes.reach(session)} ` +
+			"If comms_reach finds no session or file, " +
 			"or this work must be independent, call pre_delegation again with " +
 			"fresh on that unit. Nothing was launched.";
 	}

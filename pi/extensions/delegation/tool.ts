@@ -141,6 +141,7 @@ export class PreDelegationTool {
 			details: { receipt },
 		};
 	}
+
 	/** The parameters as the rules read them: trimmed, empty work dropped. */
 	private request(params: DelegationParams): DelegationRequest {
 		return {
@@ -157,5 +158,4 @@ export class PreDelegationTool {
 				.filter((unit) => unit.work !== ""),
 		};
 	}
-
 }

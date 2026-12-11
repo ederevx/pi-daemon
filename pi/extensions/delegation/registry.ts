@@ -53,7 +53,9 @@ export class DelegationRegistry {
 	private constructor(readonly sessionId: string) {}
 
 	/** The launches and assessments this session file records. */
-	static read(ctx: Pick<ExtensionContext, "sessionManager">): DelegationRegistry {
+	static read(
+		ctx: Pick<ExtensionContext, "sessionManager">,
+	): DelegationRegistry {
 		const registry = new DelegationRegistry(
 			ctx.sessionManager.getSessionId());
 		const entries = ctx.sessionManager.getEntries() as unknown as BranchEntry[];
@@ -141,7 +143,10 @@ export class DelegationRegistry {
 
 	/** A launch answer that settled; an uncertain one is not a record, so
 	 *  its id stays the one a retry replays. */
-	private launch(details: Record<string, unknown> | undefined, at: number): void {
+	private launch(
+		details: Record<string, unknown> | undefined,
+		at: number,
+	): void {
 		const answer = details?.answer as {
 			status?: string;
 			agent?: { agentId?: string; nodeId?: string };
