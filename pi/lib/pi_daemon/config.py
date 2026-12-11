@@ -58,7 +58,7 @@ RANGES = {
 }
 
 # Fields that legitimately take zero, with the lowest value each accepts;
-# zero is the documented "disabled" spelling, never a bound to refuse.
+# zero disables a window, and leaves a claim no grace.
 FLOORS = {
     "gc_idle_hours": 0.0,
     "session_reap_idle_hours": 0.0,

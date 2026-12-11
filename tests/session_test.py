@@ -1991,11 +1991,12 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(self.reaper.sweep(), ["pi-a"])
         first = load_request(self.reaper.request_path("pi-a"))
         # The offer starts one turn. It ends idle again with no input and no
-        # attach, so the offer still stands rather than being repeated.
+        # attach, so the offer is spent rather than repeated.
         self.settle(record, "busy")
         self.settle(record, "idle")
         self.advance(1)
         self.assertEqual(self.reaper.sweep(), [])
+        self.assertIsNone(load_request(self.reaper.request_path("pi-a")))
         # A second turn is work the episode did not account for: the run
         # earned a fresh offer.
         self.settle(record, "busy")

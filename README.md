@@ -279,8 +279,9 @@ the directory's latest), and `pi-rc ls --all` lists the stopped names
 with whether each one can still be resumed. The session store GC is what
 eventually reclaims conversations: it sweeps pi's conversation store
 and discards `.jsonl` files untouched past `gcIdleHours` that no live
-hosted session backs, so pi-daemon remains the owner of cleanup; a
-conversation a live session holds is left to the ask-only reaper. The
+hosted session backs and no unsealed run holds, so pi-daemon remains
+the owner of cleanup; a conversation a live session holds is left to the
+ask-only reaper. The
 sweep is off by default (`PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC` together with
 `PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE`, both of which the timer needs) and takes
 bounded, oldest-first batches; where the owner turns both on they stay on,

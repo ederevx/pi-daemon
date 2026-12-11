@@ -103,6 +103,13 @@ class GcReaper:
             self._forget(name)
             return released
 
+    def purge(self):
+        """Drop requests a previous run left: no stale offer may fire."""
+        self._discard_directory(self._directory)
+        parent = os.path.dirname(self._directory)
+        for name in RETIRED_REQUEST_DIRS:
+            self._discard_directory(os.path.join(parent, name))
+
     # -- internals ---------------------------------------------------------
 
     def _named(self, name, request_id, run, generation):
@@ -152,13 +159,6 @@ class GcReaper:
         return candidate["state"] == "idle" \
             and candidate["since"] is not None \
             and now - candidate["since"] > self._config.reap_claim_grace
-
-    def purge(self):
-        """Drop requests a previous run left: no stale offer may fire."""
-        self._discard_directory(self._directory)
-        parent = os.path.dirname(self._directory)
-        for name in RETIRED_REQUEST_DIRS:
-            self._discard_directory(os.path.join(parent, name))
 
     @staticmethod
     def _discard_directory(directory):
