@@ -16,6 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import type { CommsCli, CommsOutcome } from "./client.ts";
 import { CommsAckProtocol } from "./ack-protocol.ts";
+import { CommsAnswer } from "./answer.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsExit } from "./exit.ts";
 import type { CommsEnvelope } from "./protocol.ts";
@@ -297,7 +298,7 @@ export class CommsDelivery {
 		answer: unknown,
 		options: { steer: boolean; node?: string },
 	): Promise<IngestReport> {
-		const envelopes = CommsMessageLog.envelopes(answer);
+		const envelopes = CommsAnswer.envelopes(answer);
 		const report: IngestReport = { presented: [] };
 		let recorded = true;
 		for (const envelope of envelopes as CommsEnvelope[]) {
@@ -321,7 +322,7 @@ export class CommsDelivery {
 			this.presented.add(id);
 			this.ledger.markPresented(id);
 		}
-		const cursor = this.pageCursor(answer);
+		const cursor = CommsAnswer.cursor(answer);
 		if (cursor !== null && recorded && !this.faultLatch) {
 			report.cursor = cursor;
 		}
@@ -334,15 +335,6 @@ export class CommsDelivery {
 	 *  foreground or resumed background — continues after it. */
 	acceptCursor(sequence: number, node?: string): void {
 		this.recordCursor(this.mailboxKey(node), sequence);
-	}
-
-	/** The cursor sequence of one replay/wait page, when it carries one. */
-	private pageCursor(answer: unknown): number | null {
-		const page = Array.isArray(answer) ? answer.at(-1) : answer;
-		const cursor = (page as Record<string, unknown> | undefined)
-			?.cursor as Record<string, unknown> | undefined;
-		const sequence = cursor?.sequence;
-		return typeof sequence === "number" ? sequence : null;
 	}
 
 	/** The steered message the model reads: the report itself, with the

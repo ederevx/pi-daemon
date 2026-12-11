@@ -32,6 +32,7 @@ import { type CommsDelivery } from "./delivery.ts";
 import { CommsMessageLog } from "./message-log.ts";
 import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import { BoundedText } from "../shared/bounded-text.ts";
+import { CommsAnswer } from "./answer.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsExit } from "./exit.ts";
 import {
@@ -297,9 +298,8 @@ export class CommsTools {
 		outcome: CommsOutcome,
 		ctx?: ExtensionToolContext,
 	): boolean {
-		const status = (outcome.answer as { status?: string } | undefined)
-			?.status;
-		if (status !== "accepted" && status !== "queued") return false;
+		const status = CommsAnswer.sendStatus(outcome.answer);
+		if (!status) return false;
 		return this.log.sent({
 			to: { agentId: params.to, nodeId: params.node ?? "" },
 			kind: params.kind,

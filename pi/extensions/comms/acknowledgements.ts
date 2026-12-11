@@ -40,6 +40,7 @@ import {
 	ACK_VERSION,
 	CommsAckProtocol,
 } from "./ack-protocol.ts";
+import { CommsAnswer } from "./answer.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsExit } from "./exit.ts";
 import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
@@ -561,10 +562,8 @@ export class CommsAcknowledgements {
 		// carried is already durable, so a retry on the original branch
 		// reclaims this same send instead of duplicating the mail.
 		if (this.stale(generation)) return false;
-		const status = (outcome.answer as { status?: string } | undefined)
-			?.status;
-		if (outcome.exitCode !== CommsExit.OK ||
-				(status !== "accepted" && status !== "queued")) {
+		const status = CommsAnswer.sendStatus(outcome.answer);
+		if (outcome.exitCode !== CommsExit.OK || !status) {
 			return false;
 		}
 		if (!this.log.sent({

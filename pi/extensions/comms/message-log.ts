@@ -19,17 +19,11 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { ACK_KIND } from "./ack-protocol.ts";
+import { CommsAnswer } from "./answer.ts";
 import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
 
 /** The entry type mail traffic is recorded under. */
 export const COMMS_LOG = "pi-agent-comms-log";
-
-/** The envelope the service returns inside a page; every field it carries
- *  is recorded, so a field added later is not lost by this reader. */
-interface Envelope {
-	messageId?: unknown;
-	[key: string]: unknown;
-}
 
 /** The default collapsed preview: a one-line, truncated payload. */
 export const DEFAULT_PREVIEW_CHARS = 96;
@@ -117,7 +111,7 @@ export class CommsMessageLog {
 	 *  pages, or a single envelope. Anything else is not mail and is
 	 *  left alone. */
 	record(answer: unknown, ctx?: ExtensionContext): void {
-		for (const message of CommsMessageLog.envelopes(answer)) {
+		for (const message of CommsAnswer.envelopes(answer)) {
 			this.appendEnvelope(message as CommsEnvelope, ctx);
 		}
 	}
@@ -255,19 +249,6 @@ export class CommsMessageLog {
 			found.push(...pick((entry.data ?? {}) as Record<string, unknown>));
 		}
 		return found;
-	}
-
-	/** Every envelope an answer carries, in the order it carries them. */
-	static envelopes(answer: unknown): Envelope[] {
-		if (Array.isArray(answer)) return answer.flatMap((page) =>
-			CommsMessageLog.envelopes(page));
-		if (!answer || typeof answer !== "object") return [];
-		const record = answer as Record<string, unknown>;
-		if (Array.isArray(record.messages)) {
-			return record.messages.filter((message): message is Envelope =>
-				!!message && typeof message === "object");
-		}
-		return typeof record.messageId === "string" ? [record as Envelope] : [];
 	}
 
 	/** The payload as display text: a string as-is, any other value as
