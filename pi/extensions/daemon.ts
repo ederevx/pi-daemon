@@ -87,7 +87,6 @@ import {
 	rmSync,
 	watch,
 } from "node:fs";
-import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -109,6 +108,8 @@ import { CommsPolicy } from "./settings/comms-policy.ts";
 import { DaemonSettingsPresenter } from "./settings/presenter.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
 import { resolveEndpointPath } from "./services/discovery.ts";
+import { ControlEndpoint } from "./control/endpoint.ts";
+import { ControlExchange } from "./control/exchange.ts";
 
 /** pi-rc: always the installed launcher, which selects the active
  *  generation from the installer's manifest. A clone's own copy would
@@ -271,7 +272,8 @@ interface Handoff {
  *  is connection-based and never a pid probe. */
 export class HandoverHold {
 	private readonly path: string | undefined;
-	private socket: ReturnType<typeof createConnection> | null = null;
+	/** The exchange whose open connection is the hold. */
+	private held: ControlExchange | null = null;
 
 	constructor(path?: string) {
 		this.path = path;
@@ -281,71 +283,20 @@ export class HandoverHold {
 	 *  registered it. The connection stays open; its later close (this
 	 *  process exiting) is the daemon's host signal. */
 	async open(file: string, dir: string): Promise<boolean> {
-		let endpoint: { host?: string; port?: number; token?: string };
 		try {
-			endpoint = JSON.parse(
-				readFileSync(this.path ?? endpointPath(), "utf8"));
+			const endpoint = new ControlEndpoint(
+				this.path ?? endpointPath()).published();
+			if (endpoint === null) return false;
+			const exchange = new ControlExchange(endpoint);
+			const reply = await exchange.run(
+				{ cmd: "handover", file, dir, hold: true },
+				{ retainOnSuccess: true });
+			if (!reply.ok) return false;
+			this.held = exchange;
+			return true;
 		} catch {
 			return false;
 		}
-		if (!endpoint.host || !endpoint.port) return false;
-		return await new Promise<boolean>((resolve) => {
-			const sock = createConnection({
-				host: endpoint.host,
-				port: endpoint.port,
-			});
-			this.socket = sock;
-			let buffer = "";
-			let phase = "hello";
-			let settled = false;
-			const finish = (value: boolean): void => {
-				if (settled) return;
-				settled = true;
-				if (!value) {
-					this.socket = null;
-					try {
-						sock.destroy();
-					} catch {
-						// already gone
-					}
-				}
-				resolve(value);
-			};
-			sock.setNoDelay(true);
-			sock.on("connect", () => {
-				sock.write(JSON.stringify({ cmd: "hello",
-					token: endpoint.token }) + "\n");
-			});
-			sock.on("data", (chunk: Buffer) => {
-				buffer += String(chunk);
-				while (buffer.includes("\n")) {
-					const index = buffer.indexOf("\n");
-					const line = buffer.slice(0, index);
-					buffer = buffer.slice(index + 1);
-					if (!line.trim()) continue;
-					let msg: { ok?: boolean };
-					try {
-						msg = JSON.parse(line);
-					} catch {
-						finish(false);
-						return;
-					}
-					if (phase === "hello") {
-						if (!msg.ok) {
-							finish(false);
-							return;
-						}
-						phase = "handover";
-						sock.write(JSON.stringify({ cmd: "handover",
-							file, dir, hold: true }) + "\n");
-						continue;
-					}
-					finish(Boolean(msg.ok));
-					return;
-				}
-			});
-			sock.on("error", () => finish(false));
-		});
 	}
 }
 

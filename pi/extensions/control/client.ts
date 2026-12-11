@@ -8,13 +8,11 @@
  * degrades to a tool message instead of breaking the turn.
  */
 
-import { createConnection } from "node:net";
-
 import { EndpointResolver } from "../services/discovery.ts";
-import { ControlEndpoint, type EndpointCoordinates } from "./endpoint.ts";
+import { ControlEndpoint } from "./endpoint.ts";
+import { ControlExchange, type ControlResponse } from "./exchange.ts";
 
-/** A control reply, or a locally synthesized failure. */
-export type ControlResponse = Record<string, unknown>;
+export type { ControlResponse };
 
 /** The requester the tool depends on; `ControlClient` is the real one
  *  and tests inject a stub. */
@@ -37,7 +35,8 @@ export class ControlClient implements ControlRequester {
 		const endpoint = new ControlEndpoint(this.path).typed();
 		if (endpoint === null) return { ok: false, error: "no-daemon" };
 		try {
-			return await this.exchange(endpoint, cmd);
+			return await new ControlExchange(endpoint).run(cmd,
+				{ timeoutMs: this.timeoutMs });
 		} catch (error) {
 			return {
 				ok: false,
@@ -45,78 +44,5 @@ export class ControlClient implements ControlRequester {
 				message: error instanceof Error ? error.message : String(error),
 			};
 		}
-	}
-
-	/** Perform the handshake and the command on one connection. */
-	private exchange(
-		endpoint: EndpointCoordinates,
-		cmd: Record<string, unknown>,
-	): Promise<ControlResponse> {
-		return new Promise<ControlResponse>((resolve, reject) => {
-			const socket = createConnection({
-				host: endpoint.host,
-				port: endpoint.port,
-			});
-			socket.setNoDelay(true);
-			socket.setTimeout(this.timeoutMs);
-			let buffer = "";
-			let greeted = false;
-			let settled = false;
-			const finish = (value: ControlResponse): void => {
-				if (settled) return;
-				settled = true;
-				socket.destroy();
-				resolve(value);
-			};
-			const fail = (error: Error): void => {
-				if (settled) return;
-				settled = true;
-				socket.destroy();
-				reject(error);
-			};
-			socket.on("connect", () => {
-				socket.write(
-					JSON.stringify({ cmd: "hello", token: endpoint.token }) + "\n",
-				);
-			});
-			socket.on("data", (chunk: Buffer) => {
-				buffer += String(chunk);
-				for (;;) {
-					const index = buffer.indexOf("\n");
-					if (index < 0) return;
-					const line = buffer.slice(0, index);
-					buffer = buffer.slice(index + 1);
-					if (!line.trim()) continue;
-					// A frame is an object or it is nothing: JSON `null`, an array
-					// or a bare scalar would reach `message.ok` outside every catch.
-					let message: ControlResponse;
-					try {
-						const parsed: unknown = JSON.parse(line);
-						if (parsed === null || typeof parsed !== "object"
-							|| Array.isArray(parsed)) {
-							throw new Error("bad-control-line");
-						}
-						message = parsed as ControlResponse;
-					} catch {
-						fail(new Error("bad-control-line"));
-						return;
-					}
-					if (!greeted) {
-						if (message.ok !== true) {
-							finish({ ok: false, error: "handshake-rejected" });
-							return;
-						}
-						greeted = true;
-						socket.write(JSON.stringify(cmd) + "\n");
-						continue;
-					}
-					finish(message);
-					return;
-				}
-			});
-			socket.on("timeout", () => fail(new Error("daemon-timeout")));
-			socket.on("error", (error: Error) => fail(error));
-			socket.on("close", () => fail(new Error("daemon-closed")));
-		});
 	}
 }
