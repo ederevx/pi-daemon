@@ -187,6 +187,9 @@ class FakeHost {
 				getBranch: () => this.entries,
 				getSessionId: () => "session-composition",
 			},
+			// A model window the session is using, so a measured task can split.
+			getContextUsage: () => ({ tokens: 1000, contextWindow: 100000,
+				percent: null }),
 		};
 	}
 

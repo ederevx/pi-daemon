@@ -309,7 +309,10 @@ sessions are never purged. Deleting a conversation is the GC's job.
   conversation launches: each unit keeps one agent id, launching that id
   again is refused in favour of reopening its session, and a launch whose
   id the current split did not assign is refused, as is any launch once
-  the assessment no longer covers the work.
+  the assessment no longer covers the work. A unit replaces its session
+  only with evidence: `fresh: "gone"` after `comms_reach action
+  "inspect"` found no run and no conversation left, or `fresh:
+  "independent-audit"` with its `independenceReason`.
 - **`/bg`** - inside a hosted session it detaches instantly
   (`pi-rc detach`); outside hosting it hands the session over
   (`pi-rc handover`). It never aborts in-flight work and refuses

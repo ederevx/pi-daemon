@@ -130,6 +130,8 @@ export class PreDelegationTool {
 					work: unit.work.trim(),
 					after: unit.after.map((id) => id.trim()),
 					...(unit.fresh ? { fresh: unit.fresh } : {}),
+					...(unit.independenceReason
+						? { independenceReason: unit.independenceReason.trim() } : {}),
 				}))
 				.filter((unit) => unit.work !== ""),
 		};
@@ -153,6 +155,9 @@ export class PreDelegationTool {
 				...(request.decision === "split"
 					? { agentId: registry.assign(unit.id, unit.fresh !== undefined) }
 					: {}),
+				...(unit.fresh ? { fresh: unit.fresh } : {}),
+				...(unit.independenceReason
+					? { independenceReason: unit.independenceReason } : {}),
 			})),
 			...(request.exemption ? { exemption: request.exemption } : {}),
 			reason: request.reason,

@@ -19,6 +19,10 @@ export interface DelegationUnit {
 	work: string;
 	/** The agent id this unit launches under, once a split assigned one. */
 	agentId?: string;
+	/** The replacement this unit asked for, kept for reuse decisions. */
+	fresh?: "gone" | "independent-audit";
+	/** Why an independent audit must not learn from the session it replaces. */
+	independenceReason?: string;
 }
 
 /** What one assessment recorded, on the branch that owns it. */

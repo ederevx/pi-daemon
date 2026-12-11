@@ -27,12 +27,29 @@ export interface DelegatedSession {
 	node?: string;
 }
 
+/** What an inspection of one name found, and where it was taken. */
+interface Inspection {
+	at: number;
+	name: string;
+	node?: string;
+	run?: string;
+	conversation?: string;
+	/** The entry it came from, so a branch without it cannot cite it. */
+	entry?: unknown;
+}
+
 export class DelegationRegistry {
 	/** Every agent id a unit was given, oldest first. */
 	private readonly given = new Map<string, string[]>();
 	private readonly units = new Map<string, DelegationUnit>();
 	private readonly sessions = new Map<string, DelegatedSession>();
 	private readonly failed = new Set<string>();
+	/** When each agent id's launch was answered, so evidence can follow it. */
+	private readonly launchedAt = new Map<string, number>();
+	/** The newest inspection of one name on one node. */
+	private readonly inspections = new Map<string, Inspection>();
+	/** The entries on the active branch: evidence must be among them. */
+	private readonly branch = new Set<unknown>();
 
 	private constructor(private readonly sessionId: string) {}
 
@@ -41,18 +58,39 @@ export class DelegationRegistry {
 		const registry = new DelegationRegistry(
 			ctx.sessionManager.getSessionId());
 		const entries = ctx.sessionManager.getEntries() as unknown as BranchEntry[];
-		for (const entry of entries) {
+		for (const entry of ctx.sessionManager.getBranch() as unknown[]) {
+			registry.branch.add(entry);
+		}
+		for (const [at, entry] of entries.entries()) {
 			const message = entry.message;
 			if (entry.type !== "message" || message?.role !== "toolResult") continue;
 			const details = message.details as
 				Record<string, unknown> | undefined;
-			if (message.toolName === "comms_spawn") registry.launch(details);
+			if (message.toolName === "comms_spawn") registry.launch(details, at);
+			if (message.toolName === "comms_reach") {
+				registry.inspection(details, at, entry);
+			}
 			if (message.toolName === DelegationContract.TOOL && !message.isError) {
 				registry.receipt(details?.receipt as
 					DelegationReceipt | undefined);
 			}
 		}
 		return registry;
+	}
+
+	/** Whether an inspection taken after this id's launch proved it gone:
+	 *  no live run under the name, and no conversation left to resume. */
+	gone(agentId: string): boolean {
+		const session = this.sessions.get(agentId);
+		const launched = this.launchedAt.get(agentId);
+		if (!session || launched === undefined) return false;
+		const seen = this.inspections.get(session.name);
+		if (seen === undefined || seen.at <= launched) return false;
+		// A node is known only when one was named; two known ones must agree.
+		const sameNode = seen.node === undefined || session.node === undefined
+			|| seen.node === session.node;
+		return sameNode && seen.entry !== undefined && this.branch.has(seen.entry)
+			&& seen.run === "inactive" && seen.conversation === "absent";
 	}
 
 	/** The session a unit's current id launched, if it did. */
@@ -78,6 +116,12 @@ export class DelegationRegistry {
 
 	/** The id a unit launches under: the one it has, unless that launch
 	 *  failed or the unit asks for a fresh session. */
+	/** The id a unit launches under: the one it has, unless that launch
+	 *  failed or the unit asks for a fresh session. */
+	current(unitId: string): string | undefined {
+		return this.given.get(unitId)?.at(-1);
+	}
+
 	assign(unitId: string, fresh: boolean): string {
 		const given = this.given.get(unitId) ?? [];
 		const last = given.at(-1);
@@ -101,7 +145,7 @@ export class DelegationRegistry {
 
 	/** A launch answer that settled; an uncertain one is not a record, so
 	 *  its id stays the one a retry replays. */
-	private launch(details: Record<string, unknown> | undefined): void {
+	private launch(details: Record<string, unknown> | undefined, at: number): void {
 		const answer = details?.answer as {
 			status?: string;
 			agent?: { agentId?: string };
@@ -110,14 +154,41 @@ export class DelegationRegistry {
 		const agentId = answer?.agent?.agentId;
 		if (!agentId) return;
 		if (answer.status === "failed") this.failed.add(agentId);
+		this.launchedAt.set(agentId, at);
 		if (answer.status !== "spawned") return;
-		const at = (details?.argv as string[] | undefined)
+		const node = (details?.argv as string[] | undefined)
 			?.find((word) => word.startsWith("--at="))
 			?.slice("--at=".length);
 		this.sessions.set(agentId, {
 			agentId,
 			name: answer.session?.name ?? agentId,
-			...(at ? { node: at } : {}),
+			...(node ? { node } : {}),
 		});
+	}
+
+	/** One session inspection; the newest per name decides, and a failure
+	 *  leaves the newest standing one untouched because it proves nothing. */
+	private inspection(
+		details: Record<string, unknown> | undefined,
+		at: number,
+		entry: unknown,
+	): void {
+		const answer = details?.answer as {
+			kind?: string;
+			name?: string;
+			nodeId?: string;
+			run?: string;
+			conversation?: string;
+		} | undefined;
+		if (answer?.kind !== "session-inspection" || !answer.name) return;
+		const seen: Inspection = {
+			at,
+			name: answer.name,
+			...(answer.nodeId ? { node: answer.nodeId } : {}),
+			run: answer.run,
+			conversation: answer.conversation,
+			entry,
+		};
+		this.inspections.set(seen.name, seen);
 	}
 }

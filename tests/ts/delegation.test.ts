@@ -115,6 +115,12 @@ class Session {
     this.result("comms_spawn", { answer, argv });
   }
 
+  /** One session inspection, as comms_reach records it. */
+  reach(answer: Record<string, unknown>): void {
+    this.result("comms_reach", { answer, command: "comms_reach",
+      argv: ["session", "inspect"], exitCode: 0 });
+  }
+
   compaction(): void {
     const entry = { type: "compaction" };
     this.entries.push(entry);
@@ -522,7 +528,7 @@ test("a duplicate launch is refused; a failed id is replaced", async () => {
     session.ctx())?.block, true, "the id it replaced is no longer assigned");
 });
 
-test("fresh assigns a new id for a session that is gone", async () => {
+test("fresh replaces the id only under the evidence it names", async () => {
   const { pi } = owner();
   const session = new Session();
   const ids = agentIds(await assessed(pi, session, SPLIT));
@@ -531,10 +537,11 @@ test("fresh assigns a new id for a session that is gone", async () => {
     agent: { agentId: ids[0], nodeId: "node" },
     session: { name: "one-session" },
   });
+  session.reach(inspection("inactive", "absent"));
   const answer = await assessed(pi, session, {
     ...SPLIT,
     units: [
-      { id: "one", work: "first unit", after: [], fresh: "the session is gone" },
+      { id: "one", work: "first unit", after: [], fresh: "gone" },
       SPLIT.units[1],
     ],
   });
@@ -543,6 +550,103 @@ test("fresh assigns a new id for a session that is gone", async () => {
   assertMatches(fresh, /-2$/, "numbered after the one it replaces");
   assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: fresh } }, session.ctx()),
     undefined, "the new id launches");
+});
+
+const inspection = (run: string, conversation: string) => ({
+  kind: "session-inspection",
+  name: "one-session",
+  nodeId: "node",
+  run,
+  conversation,
+});
+
+test("fresh: gone needs an inspection that found no run and no conversation", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  const gone = { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "gone" as const },
+    SPLIT.units[1],
+  ] };
+
+  const unproven = await assess(pi, session.ctx(), gone);
+  assertEq(unproven.isError, true, "a claim without evidence is refused");
+  assertMatches(unproven.content[0].text, /no inspection after its launch/);
+  assertMatches(unproven.content[0].text, /name "one-session"/);
+
+  session.reach(inspection("live", "present"));
+  const live = await assess(pi, session.ctx(), gone);
+  assertEq(live.isError, true, "a live run and its conversation are no absence");
+
+  session.reach(inspection("inactive", "present"));
+  const resumable = await assess(pi, session.ctx(), gone);
+  assertEq(resumable.isError, true, "a conversation left to resume is no absence");
+
+  session.reach(inspection("inactive", "absent"));
+  const proven = await assessed(pi, session, gone);
+  const fresh = agentIds(proven)[0];
+  assert(fresh !== ids[0], "a proven-gone unit gets a new id");
+  assertEq(proven.details?.receipt?.units?.[0]?.fresh, "gone", "the reason is kept");
+
+  session.reach(inspection("live", "present"));
+  const again = await assess(pi, session.ctx(), gone);
+  assertEq(again.isError, true, "a newer positive result withdraws the absence");
+});
+
+test("an inspection before the launch proves nothing", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  session.reach(inspection("inactive", "absent"));
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+  const early = await assess(pi, session.ctx(), { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "gone" as const },
+    SPLIT.units[1],
+  ] });
+  assertEq(early.isError, true, "evidence older than the launch does not count");
+});
+
+test("an independent audit replaces a reachable session only with its reason", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  session.spawn({
+    status: "spawned",
+    agent: { agentId: ids[0], nodeId: "node" },
+    session: { name: "one-session" },
+  });
+
+  const bare = await assess(pi, session.ctx(), { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "independent-audit" as const },
+    SPLIT.units[1],
+  ] });
+  assertEq(bare.isError, true, "the reason is required");
+  assertMatches(bare.content[0].text, /needs independenceReason/);
+
+  const stray = await assess(pi, session.ctx(), { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], independenceReason: "audit" },
+    SPLIT.units[1],
+  ] });
+  assertEq(stray.isError, true, "a reason without fresh is refused");
+
+  const declared = await assessed(pi, session, { ...SPLIT, units: [
+    { id: "one", work: "first unit", after: [], fresh: "independent-audit" as const,
+      independenceReason: "the audit must not read the session it audits" },
+    SPLIT.units[1],
+  ] });
+  const fresh = agentIds(declared)[0];
+  assert(fresh !== ids[0], "an independent audit gets its own id");
+  assertEq(declared.details?.receipt?.units?.[0]?.independenceReason,
+    "the audit must not read the session it audits", "the reason is kept");
 });
 
 test("launches survive a compaction and a branch moved back", async () => {

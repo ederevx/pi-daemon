@@ -15,9 +15,14 @@ import type { TaskSize } from "./task-size.ts";
 export interface DelegationUnitRequest extends DelegationUnit {
 	/** The unit ids this one must wait for; empty when it can start now. */
 	after: string[];
-	/** Why this unit's recorded session cannot serve. */
-	fresh?: string;
+	/** Why this unit's recorded session cannot serve, and the evidence. */
+	fresh?: FreshReason;
+	/** Why an independent audit must not learn from the session it replaces. */
+	independenceReason?: string;
 }
+
+/** The only reasons a unit may replace its recorded session. */
+export type FreshReason = "gone" | "independent-audit";
 
 /** What one assessment declares. */
 export interface DelegationRequest {
@@ -30,7 +35,7 @@ export interface DelegationRequest {
 
 export class DelegationContract {
 	/** Bump when the terms change; receipts of an older version stop counting. */
-	static readonly VERSION = 4;
+	static readonly VERSION = 5;
 	/** The one tool that records an assessment. */
 	static readonly TOOL = "pre_delegation";
 	/** The fewest agents a split runs at the same time. */
@@ -84,9 +89,11 @@ export class DelegationContract {
 			"  the same task. After a failed one, call pre_delegation again, ",
 			"  naming the units still running too, and use the ids it gives. One ",
 			"  refused as request-conflict or name-taken already exists: reuse it.",
-			"- Give a unit fresh, with the reason, only when its session is gone ",
-			"  or the work must be independent of it. An independent audit that ",
-			"  is delegated is always fresh.",
+			"- Replace a unit's session only with evidence: fresh \"gone\" after " +
+			"  an inspection found no run and no conversation left, or " +
+			"  fresh \"independent-audit\" with its independenceReason saying what " +
+			"  the work must not learn. An independent audit that is delegated is " +
+			"  always fresh.",
 			"- Stopping an idle session at the end of a task is fine: its ",
 			"  conversation stays, and reaching it again resumes it.",
 			"- Keep a large task that has parallel units, or has outgrown its ",
@@ -129,6 +136,8 @@ export class DelegationContract {
 		if (request.units.length === 0) {
 			return "pre_delegation: name at least one unit of the task.";
 		}
+		const freshFault = this.freshFault(request, registry);
+		if (freshFault !== undefined) return freshFault;
 		const held = request.units.filter((unit) => registry.running(unit.id));
 		const ready = request.units.filter((unit) => unit.after.length === 0);
 		const parallel = ready.length >= DelegationContract.PARALLEL;
@@ -239,6 +248,46 @@ export class DelegationContract {
 		const node = session.node ? `, node "${session.node}"` : "";
 		return `comms_reach action "open", name "${session.name}"${node}; ` +
 			`then comms_send to "${session.agentId}"${node}.`;
+	}
+
+	/** Why a replacement claim is not allowed, or undefined when it stands. */
+	private freshFault(
+		request: DelegationRequest,
+		registry: DelegationRegistry,
+	): string | undefined {
+		for (const unit of request.units) {
+			if (unit.fresh === undefined) {
+				if (unit.independenceReason !== undefined) {
+					return `pre_delegation: ${unit.id} gives an independence reason ` +
+						"without asking for a fresh session: name fresh " +
+						"\"independent-audit\".";
+				}
+				continue;
+			}
+			if (unit.fresh === "independent-audit") {
+				if (!unit.independenceReason?.trim()) {
+					return `pre_delegation: ${unit.id} asks for an independent audit, so ` +
+						"it needs independenceReason: what the work must not learn from " +
+						"the session it replaces.";
+				}
+				continue;
+			}
+			if (unit.independenceReason !== undefined) {
+				return `pre_delegation: ${unit.id} asks for a gone session, not an ` +
+					"independent one; drop independenceReason.";
+			}
+			const agentId = registry.current(unit.id);
+			if (agentId === undefined || !registry.gone(agentId)) {
+				const session = agentId === undefined ? undefined
+					: registry.session(agentId);
+				return `pre_delegation: ${unit.id} claims its session is gone, but no ` +
+					"inspection after its launch showed it inactive with no " +
+					"conversation. Call comms_reach action \"inspect\" on " +
+					`${session ? `name "${session.name}"` : "the unit's session"} and ` +
+					"repeat with fresh: gone.";
+			}
+		}
+		return undefined;
 	}
 
 	/** The reason a duplicate launch is refused. */
