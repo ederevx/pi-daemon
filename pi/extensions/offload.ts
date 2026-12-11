@@ -75,6 +75,7 @@ import { ToolCompletionTool } from "./completion/tool.ts";
 import { OffloadPolicy } from "./settings/offload-policy.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
 import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
+import { DaemonTasks } from "./offload/daemon-tasks.ts";
 import { SessionKey } from "./offload/session-key.ts";
 import { TicketNotification } from "./offload/ticket-notification.ts";
 import type { Ticket } from "./offload/ticket-record.ts";
@@ -100,6 +101,7 @@ const EXIT_AMBIGUOUS = 7;
 const WAIT_CHUNK_SECONDS = 300;
 
 export { TicketClient };
+export type { DaemonTasks };
 export type { Ticket, TicketCost, TicketUsage } from "./offload/ticket-record.ts";
 
 
@@ -299,178 +301,6 @@ export function sessionKeyOf(sessionFile?: string | null): string {
 }
 
 /** The pi-rc subprocess surface: one method per client command. */
-/**
- * Session-side task tracking: the watcher registry. Watchers poll a
- * ticket to completion and deliver its full output as one follow-up
- * message; a session restart re-arms watchers for its still-running
- * tickets; a result fetched through the tool, or consumed by an inline
- * bash wait, suppresses the duplicate notification.
- */
-class DaemonTasks {
-	/** The pi-rc surface; exposed for the bash backend's wait/output. */
-	readonly client: TicketClient;
-	private readonly send: (
-		message: { customType: string; content: string; display: boolean; details?: unknown },
-		options: { triggerTurn: boolean; deliverAs: "steer" | "followUp" },
-	) => void;
-
-	/** ticket id -> live watcher; owning object mutates this only. */
-	private watchers = new Map<string, { stopped: boolean }>();
-
-	/** Pi's shell, resolved once; the daemon runs the ticket in it. */
-	private readonly shell = piShell();
-
-	/** Tickets whose result was already fetched by an explicit call. */
-	private fetched = new Set<string>();
-
-	constructor(
-		runner: ProcessRunner,
-		send: DaemonTasks["send"],
-	) {
-		this.client = new TicketClient(runner);
-		this.send = send;
-	}
-
-	/** The owning session's stable key: the hosted session's short name
-	 *  when hosted, else the conversation file's stem, else standalone. */
-	sessionKey(sessionFile?: string | null): string {
-		return sessionKeyOf(sessionFile);
-	}
-
-	/** Publishes a run-state for this session (pi-rc state <key> <state>),
-	 *  fire-and-forget: one cheap pi-rc exec, all errors swallowed. */
-	setSessionState(state: string): void {
-		void this.client.setState(this.sessionKey(), state).catch(() => {});
-	}
-
-	async submit(sessionFile: string | null, cwd: string, command: string,
-		extraEnv: Record<string, string> = {},
-		timeout?: number,
-	): Promise<string> {
-		const env = this.shell
-			? { ...extraEnv, PI_SHELL: this.shell }
-			: extraEnv;
-		const id = await this.client.submit(
-			this.sessionKey(sessionFile), cwd, command, env, timeout);
-		this.armDelivery(id, command);
-		return id;
-	}
-
-	status(id: string): Promise<Ticket> {
-		return this.client.wait(id, 0);
-	}
-
-	/** One non-blocking status probe for `result` with wait=0. A ticket
-	 *  already complete is marked consumed here so its armed delivery
-	 *  watcher never steers a duplicate. */
-	async probe(id: string): Promise<Ticket> {
-		const ticket = await this.client.wait(id, 0);
-		if (ticket.status !== "running") this.fetched.add(id);
-		return ticket;
-	}
-
-	/** Marks an observed-complete ticket consumed so its armed delivery
-	 *  watcher stays silent. */
-	consume(id: string): void {
-		this.fetched.add(id);
-	}
-
-	/** Undoes a consume whose output fetch failed: drop the marker and
-	 *  make sure a watcher delivers. armDelivery dedups on a live watcher,
-	 *  so an in-flight one just sees the cleared marker, while a finished
-	 *  one is replaced and delivers the persisted result. */
-	unconsume(id: string, command: string): void {
-		this.fetched.delete(id);
-		this.armDelivery(id, command);
-	}
-
-	async cancel(id: string): Promise<Ticket> {
-		const watcher = this.watchers.get(id);
-		if (watcher) watcher.stopped = true;
-		this.watchers.delete(id);
-		return this.client.cancel(id);
-	}
-
-	list(sessionFile: string | null): Promise<Ticket[]> {
-		return this.client.list(this.sessionKey(sessionFile));
-	}
-
-	/** Arms a background watcher: poll to completion, then deliver the
-	 *  full output as one follow-up message unless it was already
-	 *  fetched. Fire-and-forget; failures only lose the notification,
-	 *  the daemon-side result stays fetchable. */
-	armDelivery(id: string, command: string): void {
-		if (this.watchers.has(id)) return;
-		const watcher = { stopped: false };
-		this.watchers.set(id, watcher);
-		void (async () => {
-			try {
-				let ticket = await this.client.wait(id, WAIT_CHUNK_SECONDS);
-				while (ticket.status === "running" && !watcher.stopped) {
-					ticket = await this.client.wait(id, WAIT_CHUNK_SECONDS);
-				}
-				if (watcher.stopped || this.fetched.has(id)) return;
-				const output = await this.client.outputAll(id);
-				if (this.fetched.has(id)) return;
-				// Steer, not followUp: the notification must reach the
-				// agent after its current tool calls finish but BEFORE
-				// its next model call, so it learns the task completed
-				// instead of re-running it. followUp waits for full idle,
-				// which let agents duplicate work. The message is visible:
-				// its renderer draws a card collapsed to one outcome-
-				// colored line, expanding to the full result the agent
-				// receives.
-				// A turn started this way emits no before_agent_start (pi runs
-				// the message through its own prompt path), so without this
-				// the record would say idle while the agent works on it.
-				this.setSessionState("busy");
-				this.send(
-					{
-						customType: "daemon-task",
-						content: `Background task finished: ${command}\n${formatResult(ticket, output)}`,
-						display: true,
-						details: { ticket },
-					},
-					{ triggerTurn: true, deliverAs: "steer" },
-				);
-			} catch {
-				// Daemon went away mid-watch: nothing to deliver. The
-				// persisted result is still there for an explicit fetch.
-			} finally {
-				this.watchers.delete(id);
-			}
-		})();
-	}
-
-	/** session_start: re-arm watchers for this session's still-running
-	 *  tickets so results survive crashes and restarts. */
-	async rearm(sessionFile: string | null): Promise<void> {
-		try {
-			const tickets = await this.list(sessionFile);
-			for (const ticket of tickets) {
-				if (ticket.status === "running") {
-					this.armDelivery(ticket.id, ticket.command);
-				}
-			}
-		} catch {
-			// daemon unavailable; nothing to re-arm
-		}
-	}
-
-	/** session_shutdown: stop in-process watchers and drop the consumed
-	 *  markers; the tickets keep running daemon-side and a later
-	 *  session_start re-arms. The markers only exist to silence live
-	 *  delivery watchers, so keeping them across a shutdown would let
-	 *  the set grow without bound over a long-lived session. */
-	stopWatching(): void {
-		for (const watcher of this.watchers.values()) {
-			watcher.stopped = true;
-		}
-		this.watchers.clear();
-		this.fetched.clear();
-	}
-}
-
 /** Ambiguous submit recovery: find a shell ticket created recently for
  *  this session with the exact same command, so the caller adopts the
  *  daemon's copy instead of re-running the command locally. */
@@ -500,17 +330,6 @@ function wrapLine(text: string, width: number): string[] {
 		out.push(text.slice(i, i + width));
 	}
 	return out;
-}
-
-/** Pi's own shell, or empty when it cannot be resolved. An offloaded
- *  command must run in the same shell the local bash tool would, so the
- *  owner resolves this once and sends it to the daemon as PI_SHELL. */
-function piShell(): string {
-	try {
-		return getShellConfig().shell;
-	} catch {
-		return "";
-	}
 }
 
 /** The session env vars the offloaded command should inherit beyond the
