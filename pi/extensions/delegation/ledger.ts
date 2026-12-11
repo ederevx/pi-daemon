@@ -11,7 +11,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { DelegationContract } from "./contract.ts";
-import type { SizeReading } from "./task-size.ts";
+import type { SizeReading } from "./task-measurement.ts";
 
 /** One independently bounded piece of a task, as the model named it. */
 export interface DelegationUnit {
