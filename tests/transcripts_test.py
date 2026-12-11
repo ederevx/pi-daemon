@@ -8,6 +8,8 @@ same promises now live. Zero dependencies (stdlib only).
 """
 
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -543,6 +545,72 @@ class RetentionTest(unittest.TestCase):
             self.assertIn("a.jsonl", deleted[0])
         finally:
             service.stop()
+
+    def test_an_unremovable_file_does_not_hold_the_batch(self):
+        self.require_removal()
+        paths = {}
+        for age, name in enumerate(("x", "a", "b")):
+            paths[name] = conversation(self.root, name)
+            self.back("pi-" + name, paths[name])
+            mtime = self.NOW * 10 ** 9 - (400 - age) * self.HOUR_NS
+            os.utime(paths[name], ns=(mtime, mtime))
+        service = self.serve(transcript_gc_batch=1)
+        self.addCleanup(service.stop)
+        retention = service.retention()
+        collect, owns = retention._collect, retention._owns
+
+        def undecidable(file):
+            if file == paths["x"]:
+                raise RuntimeError("a candidate this host cannot judge")
+            return owns(file)
+
+        def refusing(files, remove):
+            if paths["a"] in files:
+                raise RuntimeError("a candidate this host cannot take")
+            return collect(files, remove)
+
+        retention._owns = undecidable
+        retention._collect = refusing
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            deleted = retention.sweep(self.NOW)["deleted"]
+        self.assertEqual(len(deleted), 1,
+                         "the bound counts what went, not what was tried")
+        self.assertIn("b.jsonl", deleted[0])
+        for name in ("x", "a"):
+            self.assertTrue(os.path.isfile(paths[name]), name)
+        self.assertFalse(os.path.exists(paths["b"]))
+        self.assertIn("cannot judge", errors.getvalue(),
+                      "a file it cannot judge is kept and named")
+        self.assertIn("cannot take", errors.getvalue(),
+                      "a candidate it cannot take is kept and named")
+
+    def test_the_timer_survives_a_failing_sweep(self):
+        calls = []
+        passes = threading.Event()
+
+        def failing(now=None):
+            calls.append(1)
+            if len(calls) >= 3:
+                passes.set()
+            raise RuntimeError("a pass that cannot finish")
+
+        self.require_removal()
+        # Armed here, never by the fixture: one interval, one thread.
+        retention = TranscriptRetention(
+            self.service._index, self.service.catalog(), self.root,
+            self.store.held_files, self.store.collect_unheld,
+            self.store.prune_records, self.store.stopped_holder,
+            self.settings.gc_idle_hours, interval=0.01)
+        self.addCleanup(retention.stop)
+        retention.sweep = failing
+        with contextlib.redirect_stderr(io.StringIO()):
+            retention.start()
+            try:
+                self.assertTrue(passes.wait(5),
+                                "the timer stopped after a failing pass")
+            finally:
+                retention.stop()
+        self.assertGreaterEqual(len(calls), 3)
 
     # -- the hold ----------------------------------------------------------
 

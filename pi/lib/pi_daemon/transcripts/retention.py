@@ -1,16 +1,18 @@
 """Age-based conversation retention: which conversations outlive the window.
 
 A conversation is a file and nothing else here: one that a stopped record
-backs, whose window has passed, and that no live run announces or names is
-deleted, together with the sidecar the index kept for it and the records it
-backed. Age is the file's own modification time, the one clock a stopped
-conversation still moves.
+backs, whose window has passed, and that no run holds is deleted, together
+with the sidecar the index kept for it and the records it backed. Age is the
+file's own modification time, the one clock a stopped conversation still
+moves.
 """
 
 import os
 import stat as statlib
+import sys
 import threading
 import time
+import traceback
 
 SECONDS_PER_HOUR = 3600.0
 
@@ -53,12 +55,13 @@ class TranscriptRetention:
 
     def _loop(self):
         # The first pass waits one interval: a boot must not expire a
-        # store the daemon has not yet looked at.
+        # store the daemon has not yet looked at. A pass that fails is
+        # named in the journal and the cadence goes on.
         while not self._stopping.wait(self._interval):
             try:
                 self.sweep()
-            except OSError:
-                continue
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
 
     # -- the decision ------------------------------------------------------
 
@@ -79,7 +82,7 @@ class TranscriptRetention:
         now_ns = _now_ns(now)
         live = set(self._live_files() or ())
         found = [candidate for candidate in
-                 (self._candidate(file, now_ns, live)
+                 (self._reviewed(file, now_ns, live)
                   for file in self._catalog.files())
                  if candidate is not None]
         found.sort(key=lambda candidate: (candidate["mtimeNs"],
@@ -88,9 +91,24 @@ class TranscriptRetention:
 
     def apply(self, candidates, now=None):
         """Delete reviewed candidates; each is rechecked at its removal."""
+        return self._apply(candidates, now)
+
+    def sweep(self, now=None):
+        """At most one batch of deletions, oldest first.
+
+        The bound counts what went, so a file that cannot be removed holds
+        no other back and the window still moves.
+        """
+        return self._apply(self.preview(now), now, self._batch)
+
+    def _apply(self, candidates, now, limit=None):
+        """Remove candidates in order, at most `limit` of them."""
         now_ns = _now_ns(now)
         results, removed = [], []
         for entry in candidates or ():
+            if limit is not None and (len(removed) >= limit
+                                      or self._stopping.is_set()):
+                break
             if not isinstance(entry, dict):
                 continue
             result, file = self._remove(entry, now_ns)
@@ -105,11 +123,16 @@ class TranscriptRetention:
                             if result["outcome"] != "deleted"],
                 "results": results}
 
-    def sweep(self, now=None):
-        """One bounded batch, oldest first, so unattended deletion stays slow."""
-        return self.apply(self.preview(now)[:self._batch], now)
-
     # -- internals ---------------------------------------------------------
+
+    def _reviewed(self, file, now_ns, live):
+        """One judged file: a candidate, or nothing. What one file cannot
+        be judged for is kept and hides no other."""
+        try:
+            return self._candidate(file, now_ns, live)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            return None
 
     def _candidate(self, file, now_ns, live):
         if self._hours <= 0 or file in live or not self._within(file):
@@ -150,7 +173,10 @@ class TranscriptRetention:
                                       lambda files: self._take(slug, name,
                                                                entry, now_ns)
                                       if files else [])
-        except OSError:
+        except Exception:
+            # A candidate this daemon cannot take is kept, and named: the
+            # batch it sits in must not end on it.
+            traceback.print_exc(file=sys.stderr)
             return {"path": path, "outcome": "skipped"}, None
         if not taken:
             return {"path": path, "outcome": "skipped"}, None
