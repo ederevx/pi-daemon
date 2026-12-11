@@ -60,10 +60,11 @@ export class DelegationContract {
 			"  empty when it can start now.",
 			"- Split only when the task is large and two or more units can run at ",
 			"  the same time. Large means the context in use has reached the ",
-			"  configured share of the model's window, or the conversation was ",
-			"  compacted. A size that cannot be read is not large. Start one ",
-			"  session per unit with comms_spawn, all at once, and give each its ",
-			"  directory, its task and where to report.",
+			"  configured share of the model's window. A size that cannot be read ",
+			"  is not large, and neither is a compaction: a compaction re-arms the ",
+			"  assessment, and a zero band turns off the growth-based re-arming ",
+			"  alone. Start one session per unit with comms_spawn, all at once, ",
+			"  and give each its directory, its task and where to report.",
 			"- Keep every other task here. Spawn no agent outside an accepted ",
 			"  split unless the user asks for that agent.",
 			"- Keep planning, integration, conflict resolution and final ",
@@ -247,5 +248,20 @@ export class DelegationContract {
 			`${this.reach(session)} If comms_reach finds no session or file, ` +
 			"or this work must be independent, call pre_delegation again with " +
 			"fresh on that unit. Nothing was launched.";
+	}
+
+	/** The reason a launch no receipt assigned is refused. */
+	unassigned(agentId: string): string {
+		return `pi-daemon: comms_spawn is blocked: "${agentId}" is not a unit of ` +
+			"an accepted split. Call pre_delegation, wait for it to return, and " +
+			"launch the ids it assigns; a launch the user asks for directly needs " +
+			"delegation.enabled turned off. Nothing was launched.";
+	}
+
+	/** The reason a launch waits for a new assessment. */
+	reassess(): string {
+		return "pi-daemon: comms_spawn is blocked: the delegation assessment no " +
+			"longer covers the work. Call pre_delegation, wait for it to return, " +
+			"then launch the ids it assigns. Nothing was launched.";
 	}
 }

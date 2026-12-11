@@ -146,7 +146,7 @@ function owner(options: Options = {}) {
   const contract = new DelegationContract();
   new PreDelegationTool(ledger, sizer, contract).register(pi);
   new DelegationGate(policy, ledger, sizer, contract).register(pi);
-  new ReuseGate(policy, contract).register(pi);
+  new ReuseGate(policy, contract, ledger, sizer).register(pi);
   return { pi, ledger, sizer, contract, policy };
 }
 
@@ -465,7 +465,38 @@ test("a settled launch makes its unit a reuse, with both calls named", async () 
   assertEq(agentIds(answer)[0], ids[0], "a reused unit keeps its id");
 });
 
-test("a duplicate launch is refused; a new, unlabelled or failed id passes", async () => {
+test("a launch needs the id an accepted split assigned", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const before = pi.gate({ toolName: "comms_spawn", input: { agentId: "one-00000000" } },
+    session.ctx());
+  assertEq(before?.block, true, "no assessment, no launch");
+  assertMatches(before?.reason ?? "", /not a unit of an accepted split/);
+  assertMatches(before?.reason ?? "", /Nothing was launched/);
+
+  const ids = agentIds(await assessed(pi, session, SPLIT));
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: ids[0] } },
+    session.ctx()), undefined, "the id the split assigned launches");
+  const unassigned = pi.gate({ toolName: "comms_spawn", input: { agentId: "unheard-of" } },
+    session.ctx());
+  assertEq(unassigned?.block, true, "an id no receipt assigned does not");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: {} }, session.ctx()), undefined,
+    "an unlabelled launch is the comms tool's own refusal");
+
+  const kept = await assessed(pi, session, {
+    ...SPLIT, decision: "keep", units: [SPLIT.units[0]], exemption: "explicit-instructions",
+  });
+  assertEq(kept.isError, undefined, "the task is kept instead");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: ids[0] } }, session.ctx())?.block,
+    true, "a keep assigns no unit, so nothing new launches");
+
+  session.compaction();
+  const stale = pi.gate({ toolName: "comms_spawn", input: { agentId: ids[0] } }, session.ctx());
+  assertEq(stale?.block, true, "an outgrown receipt admits no launch either");
+  assertMatches(stale?.reason ?? "", /no longer covers the work/);
+});
+
+test("a duplicate launch is refused; a failed id is replaced", async () => {
   const { pi } = owner();
   const session = new Session();
   const ids = agentIds(await assessed(pi, session, SPLIT));
@@ -482,18 +513,13 @@ test("a duplicate launch is refused; a new, unlabelled or failed id passes", asy
   assertMatches(duplicate?.reason ?? "", /comms_reach/);
   assertMatches(duplicate?.reason ?? "", /Nothing was launched/);
 
-  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: "unheard-of" } },
-    session.ctx()), undefined, "a new id launches");
-  assertEq(pi.gate({ toolName: "comms_spawn", input: {} }, session.ctx()), undefined,
-    "an unlabelled launch launches");
-  const failed = agentIds(await assessed(pi, session, SPLIT));
-  session.spawn({ status: "failed", agent: { agentId: failed[1], nodeId: "node" } });
-  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: failed[1] } },
-    session.ctx()), undefined, "a failed launch left no session");
+  session.spawn({ status: "failed", agent: { agentId: ids[1], nodeId: "node" } });
   const retried = agentIds(await assessed(pi, session, SPLIT));
   assertMatches(retried[1], /-2$/, "a failed id is replaced");
   assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: retried[1] } },
     session.ctx()), undefined, "the replacement launches");
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: ids[1] } },
+    session.ctx())?.block, true, "the id it replaced is no longer assigned");
 });
 
 test("fresh assigns a new id for a session that is gone", async () => {
@@ -697,6 +723,14 @@ test("an unmeasurable task is not split, and may be kept", async () => {
     (session: Session) => { session.usage = undefined; },
     (session: Session) => { session.usage = { tokens: null, contextWindow: 100000, percent: null }; },
     (session: Session) => { session.throwing = true; },
+    (session: Session) => { session.usage = { tokens: Number.NaN, contextWindow: 100000, percent: null }; },
+    (session: Session) => {
+      session.usage = { tokens: Number.POSITIVE_INFINITY, contextWindow: 100000, percent: null };
+    },
+    (session: Session) => { session.usage = { tokens: -1, contextWindow: 100000, percent: null }; },
+    (session: Session) => {
+      session.usage = { tokens: 1000, contextWindow: Number.POSITIVE_INFINITY, percent: null };
+    },
   ]) {
     const session = new Session();
     unreadable(session);
@@ -704,10 +738,29 @@ test("an unmeasurable task is not split, and may be kept", async () => {
     assertEq(split.isError, true, "a split needs a measured size");
     assertMatches(split.content[0].text, /a split needs the task's measured size/);
     assertMatches(split.content[0].text, /context usage is unavailable/);
-    assertEq(session.branch.length, 0, "a refused assessment records nothing");
+    assertEq(split.details?.receipt, undefined, "a refused assessment records nothing");
     const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
     assertEq(kept.isError, undefined, "and never refuses keep");
   }
+});
+
+test("a receipt taken without a reading re-arms at the first reading", async () => {
+  const { pi } = owner({ band: 0, large: 25 });
+  const session = new Session();
+  session.usage = undefined;
+  await assessed(pi, session, { ...SPLIT, decision: "keep", units: [SPLIT.units[0]],
+    exemption: "indivisible" });
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx()), undefined,
+    "work goes on while the size is unmeasurable");
+
+  session.size(50000);
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx())?.block, true,
+    "the first reading re-arms the assessment it never had");
+  const again = await assessed(pi, session, { ...SPLIT, decision: "keep",
+    units: [SPLIT.units[0]], exemption: "indivisible" });
+  assertEq(again.details?.receipt?.reading?.tokens, 50000, "the new receipt holds a baseline");
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx()), undefined,
+    "and covers the work");
 });
 
 test("a split of dependent units is refused", async () => {
@@ -780,17 +833,32 @@ test("a large outgrown task with one unit needs an exemption", async () => {
   assertEq(exempt.isError, undefined, "one unit that cannot be split is exempt");
 });
 
-test("a compacted task counts as large", async () => {
+test("a compaction re-arms without making the task large", async () => {
   const { pi } = owner({ large: 25 });
   const session = new Session();
   session.size(50000);
   await assessed(pi, session, SPLIT);
   session.compaction();
   session.size(5000);
+  assertEq(pi.gate({ toolName: "edit", input: {} }, session.ctx())?.block, true,
+    "the compaction re-arms the assessment");
   const split = await assess(pi, session.ctx(), SPLIT);
-  assertEq(split.isError, undefined, "a compacted task is large whatever the reading");
+  assertEq(split.isError, true, "but a later small reading is no split");
+  assertMatches(split.content[0].text, /too small to split/);
   const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
-  assertEq(kept.isError, true, "so its parallel units are split");
+  assertEq(kept.isError, undefined, "and may be kept");
+});
+
+test("an unreadable size after a compaction is still no split", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(50000);
+  await assessed(pi, session, SPLIT);
+  session.compaction();
+  session.usage = undefined;
+  const split = await assess(pi, session.ctx(), SPLIT);
+  assertEq(split.isError, true, "a compaction is not a measurement");
+  assertMatches(split.content[0].text, /a split needs the task's measured size/);
 });
 
 test("the size threshold resolves the environment, then the setting, then the default", async () => {

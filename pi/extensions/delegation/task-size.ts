@@ -5,8 +5,10 @@
  * reading the last assessment recorded, and say whether the work has grown
  * past the band, and whether it is large enough to split at all. A figure
  * that cannot be read (no model, no window, or the gap between a compaction
- * and the next response) is unknown, never zero: an assessed session is not
- * blocked on a measurement nobody has.
+ * and the next response) is unknown, never zero, and never large: it re-arms
+ * the gate instead of passing for a measurement. A receipt taken without one
+ * re-arms as soon as a reading exists, because nothing else could show how far
+ * the work has grown since.
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -28,7 +30,8 @@ export interface TaskSize {
 	compacted: boolean;
 	/** Past the band: the last assessment no longer covers the work. */
 	outgrown: boolean;
-	/** At or past the split threshold; unknown when nothing can be read. */
+	/** At or past the split threshold; unknown when nothing can be read, and
+	 *  unknown is never large. */
 	large?: boolean;
 	/** The threshold `large` was judged against, for the refusal's words. */
 	largePercent: number;
@@ -49,14 +52,15 @@ export class TaskSizer {
 			? Math.max(0, (reading.tokens - from.tokens) / reading.window * 100)
 			: undefined;
 		const band = this.policy.bandPercent();
-		const outgrown = band > 0 && snapshot.receipt !== undefined
-			&& (snapshot.compacted
-				|| (grownPercent !== undefined && grownPercent >= band));
+		const rebaseline = snapshot.receipt !== undefined
+			&& snapshot.receipt.reading === undefined && reading !== undefined;
+		const outgrown = snapshot.receipt !== undefined
+			&& (rebaseline || snapshot.compacted
+				|| (band > 0 && grownPercent !== undefined && grownPercent >= band));
 		const largePercent = this.policy.largePercent();
-		const large = snapshot.compacted ? true
-			: reading
-				? reading.tokens / reading.window * 100 >= largePercent
-				: undefined;
+		const large = reading
+			? reading.tokens / reading.window * 100 >= largePercent
+			: undefined;
 		return {
 			reading,
 			grownPercent,
@@ -73,10 +77,15 @@ export class TaskSizer {
 	): SizeReading | undefined {
 		try {
 			const usage = ctx.getContextUsage();
-			if (!usage || usage.tokens === null || !(usage.contextWindow > 0)) {
+			const tokens = usage?.tokens;
+			const window = usage?.contextWindow;
+			if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) {
 				return undefined;
 			}
-			return { tokens: usage.tokens, window: usage.contextWindow };
+			if (typeof window !== "number" || !Number.isFinite(window) || window <= 0) {
+				return undefined;
+			}
+			return { tokens, window };
 		} catch {
 			return undefined;
 		}
