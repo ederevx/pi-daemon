@@ -12,11 +12,8 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, assert, assertEq, withEnv, scratchDir } from "./harness.ts";
-import {
-	servicesRoot,
-	discoverEndpoint,
-	resolveEndpointPath,
-} from "../../pi/extensions/services/discovery.ts";
+import { EndpointResolver } from "../../pi/extensions/services/discovery.ts";
+import { ServiceDiscovery } from "../../pi/extensions/services/service-discovery.ts";
 import { endpointPath, HandoverHold } from "../../pi/extensions/daemon.ts";
 
 function endpointFile(path: string, coordinates: object = {
@@ -53,13 +50,16 @@ function baseFields(endpoint: string): Record<string, unknown> {
 
 test("discovery: services root mirrors pi_services", () => {
 	const runtime = join(scratchDir(), "root-runtime");
-	assertEq(servicesRoot({ PI_SERVICES_DIR: "/svc" }, "linux"), "/svc");
-	assertEq(servicesRoot({ XDG_RUNTIME_DIR: runtime }, "linux"),
+	assertEq(new ServiceDiscovery({ PI_SERVICES_DIR: "/svc" }, "linux").root(),
+		"/svc");
+	assertEq(new ServiceDiscovery({ XDG_RUNTIME_DIR: runtime }, "linux").root(),
 		join(runtime, "pi-services"));
-	assertEq(servicesRoot({ XDG_RUNTIME_DIR: runtime }, "win32"),
+	assertEq(new ServiceDiscovery({ XDG_RUNTIME_DIR: runtime }, "win32").root(),
 		join(tmpdir(), "pi-services"));
-	assertEq(servicesRoot({}, "linux"), join(tmpdir(), "pi-services"));
-	assertEq(servicesRoot({}, "win32"), join(tmpdir(), "pi-services"));
+	assertEq(new ServiceDiscovery({}, "linux").root(),
+		join(tmpdir(), "pi-services"));
+	assertEq(new ServiceDiscovery({}, "win32").root(),
+		join(tmpdir(), "pi-services"));
 });
 
 test("discovery: highest live version wins", () => {
@@ -68,7 +68,7 @@ test("discovery: highest live version wins", () => {
 	const newer = endpointFile(join(scratchDir(), "newer-endpoint.json"));
 	descriptor(root, "older", { ...baseFields(older), version: 1 });
 	descriptor(root, "newer", { ...baseFields(newer), version: 3 });
-	assertEq(discoverEndpoint(root), newer);
+	assertEq(new ServiceDiscovery({ PI_SERVICES_DIR: root }).endpoint(), newer);
 });
 
 test("discovery: stale descriptors are skipped", () => {
@@ -98,22 +98,22 @@ test("discovery: stale descriptors are skipped", () => {
 	writeFileSync(malformed, "{not json");
 	stale.push(malformed);
 	descriptor(root, "live", { ...baseFields(live), version: 4 });
-	assertEq(discoverEndpoint(root), live);
+	assertEq(new ServiceDiscovery({ PI_SERVICES_DIR: root }).endpoint(), live);
 	// Skipping is a read: only the provider's own sweep removes them.
 	for (const path of stale) assert(existsSync(path), `stale kept: ${path}`);
 });
 
-test("discovery: explicit and environment overrides win", async () => {
+test("discovery: explicit and environment overrides win", () => {
 	const root = join(scratchDir(), "override");
 	const live = endpointFile(join(scratchDir(), "override-endpoint.json"));
 	descriptor(root, "live", baseFields(live));
-	await withEnv({ PI_SERVICES_DIR: root,
-		PI_DAEMON_ENDPOINT: "/env/endpoint.json" }, () => {
-		assertEq(resolveEndpointPath("/explicit/endpoint.json", "linux"),
-			"/explicit/endpoint.json");
-		assertEq(resolveEndpointPath(undefined, "linux"),
-			"/env/endpoint.json");
-	});
+	const resolver = new EndpointResolver({ PI_SERVICES_DIR: root,
+		PI_DAEMON_ENDPOINT: "/env/endpoint.json" }, "linux");
+	assertEq(resolver.resolve("/explicit/endpoint.json"),
+		"/explicit/endpoint.json");
+	assertEq(resolver.resolve(), "/env/endpoint.json");
+	assertEq(new EndpointResolver({ PI_SERVICES_DIR: root }, "linux").resolve(),
+		live, "the descriptor both overrode");
 });
 
 test("discovery: an empty root falls back to the legacy path", async () => {

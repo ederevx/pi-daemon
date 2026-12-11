@@ -14,6 +14,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import type { ControlRequester } from "../control/client.ts";
+import { SessionName } from "./session-name.ts";
 
 /** Owns the `session_stop` tool: target validation and rendering. */
 export class SessionStop {
@@ -87,8 +88,7 @@ export class SessionStop {
 	 *  spelling resolves to before sending the stop, so a distinct session
 	 *  named next to this one's alias is refused too. */
 	private reachesOwn(name: string): boolean {
-		const alternate = name.startsWith("pi-") ? name.slice(3) : `pi-${name}`;
-		return name === this.own || alternate === this.own;
+		return name === this.own || SessionName.alternate(name) === this.own;
 	}
 
 	/** A refusal that reads as a tool error, not as a completed stop. */
