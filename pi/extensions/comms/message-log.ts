@@ -18,17 +18,13 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import { ACK_KIND, type CommsAddress, type CommsEnvelope } from "./protocol.ts";
+import { COMMS_LOG, CommsBranchLog } from "./branch-log.ts";
+import { CommsAnswer } from "./answer.ts";
+import { CommsLogRenderer } from "./log-renderer.ts";
+import { CommsMailText } from "./mail-text.ts";
+import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
 
-/** The entry type mail traffic is recorded under. */
-export const COMMS_LOG = "pi-agent-comms-log";
-
-/** The envelope the service returns inside a page; every field it carries
- *  is recorded, so a field added later is not lost by this reader. */
-interface Envelope {
-	messageId?: unknown;
-	[key: string]: unknown;
-}
+export { COMMS_LOG };
 
 /** The default collapsed preview: a one-line, truncated payload. */
 export const DEFAULT_PREVIEW_CHARS = 96;
@@ -68,55 +64,14 @@ export class CommsMessageLog {
 
 	/** Register the renderer that draws both directions in the TUI. */
 	registerRenderer(pi: ExtensionAPI): void {
-		// Non-TUI embedding hosts may not register entry renderers; the
-		// branch keeps serving the log without them.
-		if (typeof pi.registerEntryRenderer !== "function") return;
-		pi.registerEntryRenderer(COMMS_LOG, (entry, options, theme) => {
-			const data = entry.data as {
-				direction?: "sent" | "received";
-				from?: CommsAddress;
-				to?: CommsAddress;
-				kind?: string;
-				preview?: string;
-				payload?: unknown;
-				requestId?: string;
-				messageId?: string;
-				sequence?: number;
-				status?: string;
-			} | undefined;
-			const sent = data?.direction === "sent";
-			const arrow = sent ? "->" : "<-";
-			const peer = sent ? data?.to : data?.from;
-			const head = `[agent-comms] ${arrow} ` +
-				`${CommsMessageLog.address(peer)} (${data?.kind ?? "text"})`;
-			if (options.expanded) {
-				const lines = [
-					theme.fg("dim", head +
-						(data?.status ? ` (${data.status})` : "")),
-					theme.fg("dim", CommsMessageLog.identifiers(data)),
-				];
-				for (const line of CommsMessageLog.payloadText(data?.payload)
-					.split("\n")) {
-					lines.push(theme.fg("dim", `  ${line}`));
-				}
-				return { render: () => lines, invalidate() {} };
-			}
-			const preview = data?.preview ??
-				CommsMessageLog.preview(
-					CommsMessageLog.payloadText(data?.payload),
-					this.previewChars);
-			return {
-				render: () => [theme.fg("dim", `${head}: ${preview}`)],
-				invalidate() {},
-			};
-		});
+		new CommsLogRenderer(this.previewChars).register(pi);
 	}
 
 	/** Record every envelope in one received answer: a page, several
 	 *  pages, or a single envelope. Anything else is not mail and is
 	 *  left alone. */
 	record(answer: unknown, ctx?: ExtensionContext): void {
-		for (const message of CommsMessageLog.envelopes(answer)) {
+		for (const message of CommsAnswer.envelopes(answer)) {
 			this.appendEnvelope(message as CommsEnvelope, ctx);
 		}
 	}
@@ -130,16 +85,14 @@ export class CommsMessageLog {
 	): boolean {
 		const id = envelope?.messageId;
 		if (!envelope || typeof id !== "string" || !id) return false;
-		if (CommsMessageLog.receivedIds(ctx ?? this.activeCtx).includes(id)) {
+		if (CommsBranchLog.of(ctx ?? this.activeCtx).receivedIds().includes(id)) {
 			return true;
 		}
 		try {
 			this.pi.appendEntry(COMMS_LOG, {
 				...envelope,
 				direction: "received" as const,
-				preview: CommsMessageLog.preview(
-					CommsMessageLog.payloadText(envelope.payload),
-					this.previewChars),
+				preview: CommsMailText.preview(envelope.payload, this.previewChars),
 			});
 			return true;
 		} catch {
@@ -154,7 +107,7 @@ export class CommsMessageLog {
 	 *  traffic is durably recorded — false is a refused append, and the
 	 *  caller's cue to keep the send's own progress unclaimed. */
 	sent(message: SentMessage, ctx?: ExtensionContext): boolean {
-		if (CommsMessageLog.sentRequestIds(ctx ?? this.activeCtx)
+		if (CommsBranchLog.of(ctx ?? this.activeCtx).sentRequestIds()
 			.has(message.requestId)) {
 			return true;
 		}
@@ -165,9 +118,7 @@ export class CommsMessageLog {
 			requestId: message.requestId,
 			status: message.status,
 			payload: message.payload,
-			preview: CommsMessageLog.preview(
-				CommsMessageLog.payloadText(message.payload),
-				this.previewChars),
+			preview: CommsMailText.preview(message.payload, this.previewChars),
 		};
 		try {
 			this.pi.appendEntry(COMMS_LOG, entry);
@@ -178,134 +129,4 @@ export class CommsMessageLog {
 			return false;
 		}
 	}
-
-	/** The message ids this branch already recorded as received. */
-	static receivedIds(ctx?: ExtensionContext): string[] {
-		return CommsMessageLog.scan(ctx, (data) =>
-			data.direction !== "sent" && typeof data.messageId === "string"
-				? [data.messageId]
-				: []);
-	}
-
-	/** The received entries whole, in branch order — every envelope
-	 *  field the receipt recorded, for a reload to reconcile against. */
-	static receivedEntries(
-		ctx?: ExtensionContext,
-	): Array<Record<string, unknown>> {
-		const entries = ctx?.sessionManager?.getBranch?.() as
-			| Array<Record<string, unknown>>
-			| undefined;
-		if (!Array.isArray(entries)) return [];
-		const found: Array<Record<string, unknown>> = [];
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			const data = (entry.data ?? {}) as Record<string, unknown>;
-			if (data.direction !== "sent") found.push(data);
-		}
-		return found;
-	}
-
-	/** The request id one delivered message's acknowledgement reply was
-	 *  sent under, when this branch already recorded that reply. */
-	static replyRequestIdFor(
-		messageId: string,
-		ctx?: ExtensionContext,
-	): string | undefined {
-		const entries = ctx?.sessionManager?.getBranch?.() as
-			| Array<Record<string, unknown>>
-			| undefined;
-		if (!Array.isArray(entries)) return undefined;
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			const data = (entry.data ?? {}) as Record<string, unknown>;
-			if (data.direction !== "sent" || data.kind !== ACK_KIND) continue;
-			const payload = data.payload as Record<string, unknown> | undefined;
-			if (payload?.messageId !== messageId) continue;
-			if (typeof data.requestId === "string" && data.requestId) {
-				return data.requestId;
-			}
-		}
-		return undefined;
-	}
-
-	/** The request ids this branch already recorded as sent. */
-	static sentRequestIds(ctx?: ExtensionContext): Set<string> {
-		return new Set(CommsMessageLog.scan(ctx, (data) =>
-			data.direction === "sent" && typeof data.requestId === "string"
-				? [data.requestId]
-				: []));
-	}
-
-	/** Map one branch's log entries through `pick`, flatly. */
-	private static scan(
-		ctx?: ExtensionContext,
-		pick: (data: Record<string, unknown>) => string[],
-	): string[] {
-		const entries = ctx?.sessionManager?.getBranch?.() as
-			| Array<Record<string, unknown>>
-			| undefined;
-		if (!Array.isArray(entries)) return [];
-		const found: string[] = [];
-		for (const entry of entries) {
-			if (!entry || entry.type !== "custom"
-				|| entry.customType !== COMMS_LOG) continue;
-			found.push(...pick((entry.data ?? {}) as Record<string, unknown>));
-		}
-		return found;
-	}
-
-	/** Every envelope an answer carries, in the order it carries them. */
-	static envelopes(answer: unknown): Envelope[] {
-		if (Array.isArray(answer)) return answer.flatMap((page) =>
-			CommsMessageLog.envelopes(page));
-		if (!answer || typeof answer !== "object") return [];
-		const record = answer as Record<string, unknown>;
-		if (Array.isArray(record.messages)) {
-			return record.messages.filter((message): message is Envelope =>
-				!!message && typeof message === "object");
-		}
-		return typeof record.messageId === "string" ? [record as Envelope] : [];
-	}
-
-	/** The payload as display text: a string as-is, any other value as
-	 *  JSON, nothing when there is none. */
-	private static payloadText(payload: unknown): string {
-		if (payload === undefined || payload === null) return "";
-		return typeof payload === "string"
-			? payload
-			: JSON.stringify(payload);
-	}
-
-	/** One collapsed line, truncated to `chars` when longer. */
-	static preview(text: string, chars: number): string {
-		const collapsed = text.replace(/\s+/g, " ").trim();
-		return collapsed.length > chars
-			? `${collapsed.slice(0, Math.max(chars - 3, 0))}...`
-			: collapsed;
-	}
-
-	/** A peer as `agent@node`, the node left off when absent. */
-	static address(address?: CommsAddress): string {
-		if (!address?.agentId) return "?";
-		return address.nodeId
-			? `${address.agentId}@${address.nodeId}`
-			: address.agentId;
-	}
-
-	/** The identifiers the expanded view names, as one line. */
-	private static identifiers(
-		data?: { messageId?: string; from?: CommsAddress; to?: CommsAddress;
-			requestId?: string; sequence?: number },
-	): string {
-		const parts: string[] = [];
-		if (data?.messageId) parts.push(`message ${data.messageId}`);
-		if (data?.requestId) parts.push(`request ${data.requestId}`);
-		if (data?.sequence !== undefined) parts.push(`# ${data.sequence}`);
-		if (data?.from) parts.push(`from ${CommsMessageLog.address(data.from)}`);
-		if (data?.to) parts.push(`to ${CommsMessageLog.address(data.to)}`);
-		return parts.join(", ");
-	}
-
 }

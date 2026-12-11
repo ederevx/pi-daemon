@@ -8,13 +8,13 @@
  * degrades to a tool error instead of breaking the turn.
  */
 
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
 import type { ExecOptions } from "@earendil-works/pi-coding-agent";
 
 import type { ProcessRunner } from "../daemon.ts";
+import { CommsAnswer } from "./answer.ts";
+import { CommsBinary } from "./binary.ts";
+import { CommsIdentity } from "./identity.ts";
 
 /** One CLI invocation, successful or not. */
 export interface CommsOutcome {
@@ -32,11 +32,17 @@ export interface CommsOutcome {
 
 /** Runs `pi-comms --format json <command>` and reports what came back. */
 export class CommsCli {
+	private readonly identityResolver: CommsIdentity;
+	private readonly binaryResolver: CommsBinary;
+
 	/** The environment is read per call so a test can redirect the binary. */
 	constructor(
 		private readonly runner: Pick<ProcessRunner, "run">,
-		private readonly env: NodeJS.ProcessEnv = process.env,
-	) {}
+		env: NodeJS.ProcessEnv = process.env,
+	) {
+		this.identityResolver = new CommsIdentity(env);
+		this.binaryResolver = new CommsBinary(env);
+	}
 
 	/** One command; `timeoutMs` bounds the whole child, not the hold. An
 	 *  explicit `agent` runs the call as that mailbox instead of this
@@ -50,7 +56,7 @@ export class CommsCli {
 		agent?: string,
 	): Promise<CommsOutcome> {
 		const argvWithAgent = this.withAgent(argv, agent || this.identity());
-		const binary = this.binary();
+		const binary = this.binaryResolver.path();
 		if (!existsSync(binary)) {
 			return {
 				command,
@@ -89,88 +95,18 @@ export class CommsCli {
 			exitCode: result.killed ? null : (result.code ?? 0),
 			stdout,
 			stderr,
-			answer: CommsCli.parse(stdout),
+			answer: CommsAnswer.parse(stdout),
 			killed: Boolean(result.killed),
 		};
 	}
 
-	/** The identity every command acts as: the one a launch bound this
-	 *  session to, else the daemon name it is hosted under. Without it the
-	 *  CLI refuses every command, so a session that cannot name itself can
-	 *  neither send nor read mail. */
+	/** The identity every command acts as. */
 	identity(): string {
-		return this.env.PI_COMMS_AGENT_ID
-			|| this.env.PI_HOSTED_SESSION
-			|| this.registered();
-	}
-
-	/** The daemon's own name for this session, read from its registry when the
-	 *  launch environment names nothing. A session started by `pi-rc` carries
-	 *  its session file but not the mailbox name the spawn ledger writes, so
-	 *  without this the tools cannot name the agent they act as and the CLI
-	 *  refuses every command. */
-	private registered(): string {
-		const state = this.env.PI_DAEMON_STATE_DIR;
-		const mine = this.env.PI_SESSION_FILE;
-		if (!state || !mine) return "";
-		try {
-			const registry = JSON.parse(readFileSync(
-				join(state, "sessions", "sessions.json"), "utf8")) as {
-					files?: Record<string, string>;
-				};
-			for (const [name, file] of Object.entries(registry.files ?? {})) {
-				if (file === mine) return name;
-			}
-		} catch {
-			// No registry (or no readable one): there is nothing to name with.
-		}
-		return "";
+		return this.identityResolver.name();
 	}
 
 	/** One command's argv with the identity in front of it, if there is one. */
 	private withAgent(argv: string[], identity: string): string[] {
 		return identity ? ["--agent", identity, ...argv] : argv;
-	}
-
-	/** `PI_COMMS_BIN`, else the bundled script, else the installed one. */
-	binary(): string {
-		const override = this.env.PI_COMMS_BIN;
-		if (override) return override;
-		const bundled = join(
-			CommsCli.moduleDir(), "..", "..", "bin", "pi-comms");
-		if (existsSync(bundled)) return bundled;
-		return join(this.env.HOME || homedir(), ".local", "bin", "pi-comms");
-	}
-
-	/** One JSON object, or one per line for `replay --all`; undefined
-	 *  when the CLI printed nothing. */
-	private static parse(stdout: string): unknown {
-		const text = stdout.trim();
-		if (!text) return undefined;
-		const lines = text.split(/\r?\n/).filter((line) => line.trim());
-		if (lines.length === 1) {
-			try {
-				return JSON.parse(lines[0]);
-			} catch {
-				return undefined;
-			}
-		}
-		const pages: unknown[] = [];
-		for (const line of lines) {
-			try {
-				pages.push(JSON.parse(line));
-			} catch {
-				return undefined;
-			}
-		}
-		return pages;
-	}
-
-	private static moduleDir(): string {
-		try {
-			return dirname(fileURLToPath(import.meta.url));
-		} catch {
-			return process.cwd();
-		}
 	}
 }

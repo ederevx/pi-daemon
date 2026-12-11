@@ -1713,3 +1713,22 @@ test("acknowledgements: a mailbox that forgot the id after a release is not a fa
 		}
 	});
 });
+
+test("delivery: a lease awaiting its safe point aborts when the receiver stops", async () => {
+	const { CommsMailbox } = await import(
+		"../../pi/extensions/comms/mailbox.ts");
+	let active = true;
+	const mailbox = new CommsMailbox();
+	const holder = {
+		active: () => active,
+		interrupt: () => {},
+		resume: () => {},
+	};
+	const lease = mailbox.acquire(holder);
+	await waitFor(() => mailbox.claimed(), "the acquire parked the mailbox");
+	active = false;
+	mailbox.reset();
+	const outcome = await lease.then(() => "resolved", (error) => error);
+	assert(outcome instanceof DOMException && outcome.name === "AbortError",
+		"the parked lease rejects once its holder is gone");
+});
