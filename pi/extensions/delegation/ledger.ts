@@ -67,7 +67,7 @@ export class DelegationLedger {
 			if (message.toolName !== DelegationContract.TOOL) continue;
 			const receipt = (message.details as
 				{ receipt?: DelegationReceipt } | undefined)?.receipt;
-			if (receipt?.version === DelegationContract.VERSION) {
+			if (DelegationContract.accepts(receipt)) {
 				return { receipt, compacted };
 			}
 		}

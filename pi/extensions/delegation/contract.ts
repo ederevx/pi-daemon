@@ -49,6 +49,25 @@ export class DelegationContract {
 		"indivisible",
 	] as const;
 
+	/** Whether a receipt was written under the current terms. */
+	static accepts(
+		receipt: DelegationReceipt | undefined,
+	): receipt is DelegationReceipt {
+		return receipt?.version === DelegationContract.VERSION;
+	}
+
+	/** What the model reads before it calls the assessment tool. */
+	description(): string {
+		return "Call before implementation work to state whether the task is " +
+			"split across spawned agents or kept here. List every " +
+			"bounded unit; a large task with two or more " +
+			"units that can run at the same time is split with comms_spawn " +
+			"unless an exemption applies; anything else is kept. The first " +
+			"call returns the delegation contract; call again when the gate " +
+			"asks or the task changes. Call it after the session's other " +
+			"prerequisites, whose reading otherwise counts as growth.";
+	}
+
 	/** The catalogue a branch reads on its first assessment. */
 	catalog(): string {
 		return [

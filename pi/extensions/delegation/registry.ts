@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { SessionName } from "../sessions/session-name.ts";
 import { DelegationContract } from "./contract.ts";
 import type {
 	BranchEntry,
@@ -198,7 +199,7 @@ export class DelegationRegistry {
 		const node = answer?.nodeId ?? reach.node;
 		if (!found) {
 			const spellings = canonical ? [canonical]
-				: [aim, DelegationRegistry.alias(aim)];
+				: [aim, SessionName.alternate(aim)];
 			for (const name of spellings) {
 				this.forget(name, node, at, entry);
 			}
@@ -215,7 +216,7 @@ export class DelegationRegistry {
 		};
 		this.inspections.set(DelegationRegistry.key(seen), seen);
 		// The other spelling must not keep an older claim alive.
-		this.forget(DelegationRegistry.alias(name), node, at, entry);
+		this.forget(SessionName.alternate(name), node, at, entry);
 	}
 
 	/** Withdraw every claim about one name, on one node when it is known. */
@@ -231,10 +232,6 @@ export class DelegationRegistry {
 			this.inspections.set(key, { ...held, at, entry, run: "unknown",
 				conversation: "unknown" });
 		}
-	}
-
-	private static alias(name: string): string {
-		return name.startsWith("pi-") ? name.slice(3) : `pi-${name}`;
 	}
 
 	/** One observation's key: the name, and the node when one is known. */

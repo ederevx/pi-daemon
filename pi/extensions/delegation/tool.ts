@@ -44,15 +44,7 @@ export class PreDelegationTool {
 		pi.registerTool({
 			name: DelegationContract.TOOL,
 			label: "pre delegation",
-			description:
-				"Call before implementation work to state whether the task is " +
-				"split across spawned agents or kept here. List every " +
-				"bounded unit; a large task with two or more " +
-				"units that can run at the same time is split with comms_spawn " +
-				"unless an exemption applies; anything else is kept. The first " +
-				"call returns the delegation contract; call again when the gate " +
-				"asks or the task changes. Call it after the session's other " +
-				"prerequisites, whose reading otherwise counts as growth.",
+			description: this.contract.description(),
 			parameters: Type.Object({
 				acknowledge: Type.Literal(true, {
 					description:
