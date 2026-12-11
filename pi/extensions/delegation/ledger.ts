@@ -11,6 +11,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { DelegationContract } from "./contract.ts";
+import type { FreshReason } from "./replacement.ts";
 import type { SizeReading } from "./task-measurement.ts";
 
 /** One independently bounded piece of a task, as the model named it. */
@@ -20,7 +21,7 @@ export interface DelegationUnit {
 	/** The agent id this unit launches under, once a split assigned one. */
 	agentId?: string;
 	/** The replacement this unit asked for, kept for reuse decisions. */
-	fresh?: "gone" | "independent-audit";
+	fresh?: FreshReason;
 	/** Why an independent audit must not learn from the session it replaces. */
 	independenceReason?: string;
 }

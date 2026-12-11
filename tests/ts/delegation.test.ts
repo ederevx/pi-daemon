@@ -21,6 +21,7 @@ import { DelegationCloseNotice } from "../../pi/extensions/delegation/close-noti
 import { DelegationGate } from "../../pi/extensions/delegation/gate.ts";
 import { DelegationLedger } from "../../pi/extensions/delegation/ledger.ts";
 import { ReuseGate } from "../../pi/extensions/delegation/reuse-gate.ts";
+import { DelegationReplacement } from "../../pi/extensions/delegation/replacement.ts";
 import { TaskSizer } from "../../pi/extensions/delegation/task-size.ts";
 import { PreDelegationTool } from "../../pi/extensions/delegation/tool.ts";
 import { DelegationPolicy } from "../../pi/extensions/settings/delegation-policy.ts";
@@ -281,6 +282,23 @@ test("the assessment tool declares its escape and registers both gates", () => {
   assert(!pi.handlers.get("session_start"), "the gate keeps no session state");
 });
 
+test("the schema offers what the rules require", () => {
+  const { pi } = owner();
+  const tool = pi.tools.get(DelegationContract.TOOL);
+  assert(tool, "the tool is registered");
+  const unit = tool.parameters.properties.units.items;
+  assertEq(JSON.stringify(unit.properties.fresh.anyOf
+    .map((one: any) => one.const)), JSON.stringify([...DelegationReplacement.REASONS]),
+  "fresh lists exactly the reasons a recorded session may be left");
+  assertEq(unit.properties.independenceReason.type, "string",
+    "the reason is a string");
+  assertEq(unit.properties.independenceReason.minLength, 1,
+    "and an empty reason is refused");
+  for (const name of ["fresh", "independenceReason"]) {
+    assert(!unit.required.includes(name), `${name} is optional`);
+  }
+});
+
 test("implementation tools wait for an assessment, and nothing else does", async () => {
   const { pi } = owner();
   const session = new Session();
@@ -374,6 +392,7 @@ test("a compaction after the receipt re-arms; one before it does not", async () 
   const decision = pi.gate({ toolName: "edit", input: {} }, session.ctx());
   assertEq(decision?.block, true, "a compaction outgrows the measurement");
   assertMatches(decision?.reason ?? "", /was compacted since the last assessment/);
+  assertMatches(decision?.reason ?? "", /1000 of 100000/);
 });
 
 test("an unknown measurement never blocks an assessed session, and band 0 never re-arms", async () => {
@@ -804,6 +823,45 @@ test("an independent audit replaces a reachable session only with its reason", a
   assert(fresh !== ids[0], "an independent audit gets its own id");
   assertEq(declared.details?.receipt?.units?.[0]?.independenceReason,
     "the audit must not read the session it audits", "the reason is kept");
+});
+
+test("one independent audit launches at any size", async () => {
+  const { pi } = owner({ large: 25 });
+  const session = new Session();
+  session.size(1000);
+  const audit = {
+    acknowledge: true,
+    decision: "split",
+    units: [{ id: "audit", work: "audit the change", after: [],
+      fresh: "independent-audit",
+      independenceReason: "the audit must not learn what the change set out " +
+        "to prove" }],
+    reason: "one independent audit",
+  };
+  const accepted = await assessed(pi, session, audit);
+  assertEq(accepted.details.receipt.units.length, 1, "one unit is the split");
+  const [id] = agentIds(accepted);
+  assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: id } },
+    session.ctx()), undefined, "the audit's id launches");
+  assertMatches(pi.gate({ toolName: "comms_spawn",
+    input: { agentId: "my-auditor" } }, session.ctx())?.reason ?? "",
+  /independent-audit/);
+
+  const bare = await assess(pi, session.ctx(), { ...audit, units: [
+    { ...audit.units[0], independenceReason: undefined }] });
+  assertEq(bare.isError, true, "an audit needs its independence reason");
+
+  const waiting = await assess(pi, session.ctx(), { ...audit, units: [
+    { ...audit.units[0], after: ["x"] }] });
+  assertEq(waiting.isError, true, "a unit that waits is no split of one");
+
+  const gone = await assess(pi, session.ctx(), { ...audit, units: [
+    { ...audit.units[0], fresh: "gone" }] });
+  assertEq(gone.isError, true, "a gone claim is no independent audit");
+
+  const two = await assess(pi, session.ctx(), { ...audit, units: [
+    audit.units[0], SPLIT.units[1]] });
+  assertEq(two.isError, true, "two units still need a large task");
 });
 
 test("launches survive a compaction and a branch moved back", async () => {

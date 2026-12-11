@@ -222,7 +222,7 @@ with the built-in default as the fallback.
 | `offload.enabled` | `true` | Enable bash offloading; every command is still handed to the daemon immediately when on. |
 | `delegation.enabled` | `true` | Require a delegation assessment before `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`, and again once the work grows past `delegation.bandPercent` of the model's window or the conversation is compacted. A session started by `comms_spawn` is exempt until it is reopened. |
 | `delegation.bandPercent` | `10` | The share of the model's context window one assessment covers before the gate asks again; `0` turns off that growth-based re-arming, which a compaction still re-arms. |
-| `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; a size that cannot be read is never large, and neither is a compaction, so an unreadable or just-compacted task cannot split. |
+| `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split unless it is one independent audit; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; a size that cannot be read is never large, and neither is a compaction, so an unreadable or just-compacted task cannot split, one independent audit aside. |
 
 Environment overrides: the canonical `PI_DAEMON_<FIELD>` name of any
 field above, and the alias each row documents beside it
@@ -302,11 +302,11 @@ sessions are never purged. Deleting a conversation is the GC's job.
   returns the daemon catalogue and gates the offload tool.
 - **`pre_delegation`** - states whether a task is split across spawned
   agents or kept in the session; a split needs a large task and two or
-  more units that can run at the same time, and `edit`, `write`, `bash`,
-  `powershell` and `daemon_tasks submit` wait for the assessment, and wait
-  again once the work
-  grows by `delegation.bandPercent` of the model's window or the
-  conversation is compacted. A session started by `comms_spawn` is
+  more units that can run at the same time, or is one independent audit,
+  and `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`
+  wait for the assessment, and wait again once the work grows by
+  `delegation.bandPercent` of the model's window or the conversation is
+  compacted. A session started by `comms_spawn` is
   exempt until it is reopened; `piDaemon.delegation.enabled=false` or
   `PI_DELEGATION_GATE=off` disables it. It also tracks the sessions a
   conversation launches: each unit keeps one agent id, launching that id
