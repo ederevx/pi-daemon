@@ -84,9 +84,9 @@ const DEFAULT_LISTING = [
 		"implementation tools — current: on",
 	"  Delegation band (%): Ask again after the work grows by this share " +
 		"of the model's window; 0 asks once — current: 10",
-	"  Delegation size (%): Split a task only once the context in use " +
-		"reaches this share of the model's window; 0 counts every task as " +
-		"large — current: 25",
+	"  Delegation size (%): New ordinary splits require this share of " +
+		"the model's context window. An independent audit can split at " +
+		"any size. 0 counts every measured task as large — current: 25",
 	"  Restore default configuration: Delete the stored piDaemon " +
 		"overrides and return every option to its built-in default. Options " +
 		"pinned by an environment variable still win. — current: ",
@@ -211,8 +211,9 @@ test("settings: every row and the full listing are pinned", async () => {
 			"Ask again after the work grows by this share of the model's " +
 				"window; 0 asks once", "10", null],
 		["delegation.largePercent", "Delegation size (%)",
-			"Split a task only once the context in use reaches this share " +
-				"of the model's window; 0 counts every task as large",
+			"New ordinary splits require this share of the model's context " +
+				"window. An independent audit can split at any size. " +
+				"0 counts every measured task as large",
 			"25", null],
 		["restoreDefaults", "Restore default configuration",
 			"Delete the stored piDaemon overrides and return every option " +

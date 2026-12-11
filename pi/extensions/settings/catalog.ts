@@ -92,9 +92,10 @@ export class SettingsCatalog {
 				spec: {
 					id: "delegation.largePercent",
 					label: "Delegation size (%)",
-					description: "Split a task only once the context in use " +
-						"reaches this share of the model's window; 0 counts " +
-						"every task as large",
+					description: "New ordinary splits require this share of " +
+						"the model's context window. An independent audit can " +
+						"split at any size. 0 counts every measured task as " +
+						"large",
 					key: "delegation.largePercent", kind: "number",
 					defaultValue: DelegationPolicy.LARGE_PERCENT,
 					env: DelegationPolicy.ENV.largePercent,
