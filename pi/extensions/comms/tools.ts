@@ -31,6 +31,7 @@ import { type CommsAcknowledgements } from "./acknowledgements.ts";
 import { type CommsDelivery } from "./delivery.ts";
 import { CommsMessageLog } from "./message-log.ts";
 import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
+import { BoundedText } from "../shared/bounded-text.ts";
 import {
 	CommsArgv,
 	CommsExit,
@@ -81,10 +82,6 @@ export class CommsTools {
 	/** The tools this extension declares reachable while another
 	 *  prerequisite is unmet. */
 	static readonly ADMITS = [CommsTools.ACK];
-
-	/** The model-facing answer is a compact JSON line; keep it bounded like
-	 *  the transcript tool bounds a page. */
-	private static readonly MAX_TEXT = 60000;
 
 	/** The wait's live-update cadence, presentational only. */
 	private static readonly WAIT_UPDATE_MS = 250;
@@ -660,9 +657,8 @@ export class CommsTools {
 		} catch {
 			text = String(value);
 		}
-		return text.length > CommsTools.MAX_TEXT
-			? `${text.slice(0, CommsTools.MAX_TEXT)}\n… truncated (${text.length} chars)`
-			: text;
+		return BoundedText.truncate(text, BoundedText.TEXT_CHARS,
+			`\n… truncated (${text.length} chars)`);
 	}
 
 	/** The failure text: what failed, the exit code, and the CLI's stderr. */

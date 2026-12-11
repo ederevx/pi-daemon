@@ -375,6 +375,47 @@ test("SessionWaitFeed: the result keeps the newest lines when it overflows", () 
 	assert(text.length <= 400, "the result fits its bound");
 });
 
+test("SessionWaitFeed: the result drops the fewest oldest lines that fit", () => {
+	const shapes = [
+		[],
+		["x"],
+		["x", "y"],
+		["short", "a longer line that goes first"],
+		Array.from({ length: 5 }, (_value, index) =>
+			`line ${index} ${"z".repeat(index * 7)}`),
+		Array.from({ length: 12 }, (_value, index) =>
+			index % 3 === 0 ? "y".repeat(60) : "s"),
+	];
+	for (const shape of shapes) {
+		const feed = new SessionWaitFeed("pi-a", () => {}, performance.now());
+		feed.add({ state: "idle", events: shape.map((text, at) => ({
+			type: "activity", kind: "assistant", entryId: `m${at}`, text })) });
+		const full = feed.result("settled", { name: "pi-a" }, Infinity);
+		const lines = full.split("\n");
+		const head = lines[0];
+		const trailer = lines[lines.length - 1];
+		const body = lines.slice(1, -1);
+		for (let max = 0; max <= full.length + 1; max++) {
+			const kept = [...body];
+			let omitted = 0;
+			let text = full;
+			while (text.length > max && kept.length > 1) {
+				kept.shift();
+				omitted += 1;
+				const shown = [head, `… ${omitted} earlier lines omitted`];
+				shown.push(...kept, trailer);
+				text = shown.join("\n");
+			}
+			// The head carries the live age; compare everything after it.
+			const expected = text.split("\n").slice(1).join("\n");
+			const actual = feed.result("settled", { name: "pi-a" }, max)
+				.split("\n").slice(1).join("\n");
+			assertEq(actual, expected,
+				`${shape.length} lines at a ${max}-char bound`);
+		}
+	}
+});
+
 test("SessionWaitFeed: the caller's own prompt never settles a wait", () => {
 	const feed = new SessionWaitFeed("pi-a", () => {}, 0);
 	feed.add({ state: "idle", events: [{ type: "activity", kind: "user",

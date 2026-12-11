@@ -11,6 +11,8 @@
 import { StringDecoder } from "node:string_decoder";
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 
+import { Utf8Tail } from "../shared/utf8-tail.ts";
+
 /** The narrow read surface a stream needs: one ticket's bytes since a
  *  byte offset. Deliberately not TicketClient, so streams never import
  *  offload.ts. */
@@ -56,7 +58,8 @@ export class TicketStream {
 				return pulled;
 			}
 			this.offset = next;
-			this.retained = this.keepTail(this.retained + this.decoder.write(data));
+			this.retained = Utf8Tail.take(
+				this.retained + this.decoder.write(data), this.maxBytes);
 			pulled = true;
 		}
 		this.behind = true;
@@ -66,19 +69,5 @@ export class TicketStream {
 	/** The bounded decoded tail read so far. */
 	tail(): string {
 		return this.retained;
-	}
-
-	/** Keep the newest maxBytes bytes without splitting a character. */
-	private keepTail(text: string): string {
-		if (Buffer.byteLength(text, "utf8") <= this.maxBytes) return text;
-		let size = 0;
-		let start = text.length;
-		while (start > 0) {
-			const width = Buffer.byteLength(text[start - 1], "utf8");
-			if (size + width > this.maxBytes) break;
-			size += width;
-			start -= 1;
-		}
-		return text.slice(start);
 	}
 }

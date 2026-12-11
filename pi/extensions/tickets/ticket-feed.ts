@@ -12,6 +12,7 @@
  */
 
 import type { TicketStream } from "./ticket-stream.ts";
+import { Utf8Tail } from "../shared/utf8-tail.ts";
 
 export type TicketState = "running" | "done" | "failed" | "cancelled" | "lost";
 
@@ -54,7 +55,7 @@ export class TicketFeed {
 	private static readonly MAX_LINE_BYTES = 400;
 	private static readonly MAX_STREAMS = 8;
 
-	private readonly order: string[] = [];
+	private readonly order: string[];
 	private readonly tickets = new Map<string, FeedTicket>();
 	private streams = new Map<string, TicketStream>();
 	private waitSeconds = 0;
@@ -65,7 +66,7 @@ export class TicketFeed {
 		ids: readonly string[],
 		private readonly deliver: (frame: FeedFrame) => void,
 	) {
-		for (const id of ids) this.order.push(id);
+		this.order = [...ids];
 	}
 
 	/** Records the tick's statuses and the streams the wait is pulling. */
@@ -188,17 +189,10 @@ export class TicketFeed {
 		return best;
 	}
 
-	/** Clip one over-long line to the newest MAX_LINE_BYTES bytes. */
+	/** Clip one over-long line to its newest MAX_LINE_BYTES bytes; the
+	 *  ellipsis marking the cut is not counted in them. */
 	private clip(text: string): string {
-		if (Buffer.byteLength(text, "utf8") <= TicketFeed.MAX_LINE_BYTES) return text;
-		let size = 0;
-		let start = text.length;
-		while (start > 0) {
-			const width = Buffer.byteLength(text[start - 1], "utf8");
-			if (size + width > TicketFeed.MAX_LINE_BYTES) break;
-			size += width;
-			start -= 1;
-		}
-		return `\u2026${text.slice(start)}`;
+		const tail = Utf8Tail.take(text, TicketFeed.MAX_LINE_BYTES);
+		return tail === text ? text : `\u2026${tail}`;
 	}
 }

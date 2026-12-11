@@ -14,6 +14,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { Type } from "typebox";
 
 import type { ControlRequester } from "../control/client.ts";
+import { BoundedText } from "../shared/bounded-text.ts";
 
 /** The five read views and their knobs. */
 export interface TranscriptParams {
@@ -36,7 +37,6 @@ export interface TranscriptParams {
 export class TranscriptTool {
 	private readonly client: ControlRequester;
 	private readonly rangeDefault = 16384;
-	private readonly maxChars = 60000;
 
 	constructor(client: ControlRequester) {
 		this.client = client;
@@ -218,8 +218,8 @@ export class TranscriptTool {
 
 	/** Keep the model-facing text bounded. */
 	private truncate(text: string): string {
-		if (text.length <= this.maxChars) return text;
-		return `${text.slice(0, this.maxChars)}\n… truncated (${text.length} chars)`;
+		return BoundedText.truncate(text, BoundedText.TEXT_CHARS,
+			`\n… truncated (${text.length} chars)`);
 	}
 
 	/** Build the tool result, keeping `details` small. */

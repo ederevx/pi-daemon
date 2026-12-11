@@ -172,6 +172,7 @@ pi/
   extensions/transcript.ts # transcript_read: index-backed conversation reads
   extensions/transcript/ # transcript_read implementation
   extensions/control/    # shared authenticated control client
+  extensions/shared/     # text bounds the extensions share
   extensions/sessions.ts # sessions and session_stop registration
   extensions/sessions/   # roster and stop implementations
   extensions/comms/      # comms_* + peers tools over the pi-comms CLI

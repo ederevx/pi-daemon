@@ -100,15 +100,19 @@ export class SessionWaitFeed {
 		const head = `${this.name} ${status}: ${this.runState ?? "unknown"} ` +
 			`after ${this.age()}s`;
 		const trailer = `cursor: ${JSON.stringify(cursor ?? null)}`;
-		const body = this.lines.length ? [...this.lines] : ["(no activity)"];
+		const body = this.lines.length ? this.lines : ["(no activity)"];
+		// Every line but the trailer carries the newline that follows it.
+		let chars = head.length + trailer.length + 1;
+		for (const line of body) chars += line.length + 1;
 		let omitted = 0;
-		let text = SessionWaitFeed.resultText(head, body, omitted, trailer);
-		while (text.length > maxChars && body.length > 1) {
-			body.shift();
+		let notice = 0;
+		while (chars + notice > maxChars && omitted < body.length - 1) {
+			chars -= body[omitted].length + 1;
 			omitted += 1;
-			text = SessionWaitFeed.resultText(head, body, omitted, trailer);
+			notice = SessionWaitFeed.omission(omitted).length + 1;
 		}
-		return text;
+		return SessionWaitFeed.resultText(
+			head, body.slice(omitted), omitted, trailer);
 	}
 
 	/** Stop publishing; later pages are dropped. */
@@ -123,9 +127,14 @@ export class SessionWaitFeed {
 	private static resultText(head: string, body: readonly string[],
 		omitted: number, trailer: string): string {
 		const lines = [head];
-		if (omitted) lines.push(`… ${omitted} earlier lines omitted`);
+		if (omitted) lines.push(SessionWaitFeed.omission(omitted));
 		lines.push(...body, trailer);
 		return lines.join("\n");
+	}
+
+	/** The line marking the body lines dropped from the front. */
+	private static omission(count: number): string {
+		return `… ${count} earlier lines omitted`;
 	}
 
 	/** One event as the line a reader sees, or none for a state change. */
