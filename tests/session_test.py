@@ -1851,6 +1851,22 @@ class ReapTests(unittest.TestCase):
         self.assertFalse(answer["acknowledged"])
         self.assertIsNone(self.store.stop_reason(record.id))
 
+    def test_a_stop_that_landed_first_keeps_its_reason(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        # The stop lands between the offer and its answer: the answer may
+        # not overwrite an ending that is already decided.
+        self.store.stop_run(record.id, record.generation, reason="stop")
+        self.settle(record, "busy")
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation)
+        self.assertFalse(answer["acknowledged"])
+        self.assertEqual(self.store.stop_reason(record.id), "stop")
+        self.assertTrue(os.path.exists(self.reaper.request_path(name)),
+                        "a refused answer leaves the offer unspent")
+
     def test_a_stale_request_id_is_refused(self):
         record = self.running()
         self.advance(self.WINDOW + 0.1)

@@ -248,12 +248,24 @@ class SessionStore:
             }
 
     def reap_turn(self, key, generation, turn):
-        """Whether this run is inside the turn an offer at `turn` raised."""
+        """Whether this run is inside the turn an offer at `turn` raised.
+
+        An ending already decided is never decided again: a stop that
+        landed between the offer and its answer keeps its own reason, and
+        a run that is no longer running owns no turn left to end.
+        """
         with self._lock:
             record = self._by_id(key)
-            return record is not None \
-                and record.generation == generation and record.live() \
-                and _answering(self._run_states.get(key), turn)
+            if record is None or record.generation != generation \
+                    or not record.live() or record.phase != "running" \
+                    or record.desired != "running":
+                return False
+            state = self._run_states.get(key)
+            if state is None or state.get("stop_reason") not in (None, "reap"):
+                # An ending this store already named stays named; a reap
+                # already recorded is this same answer repeated.
+                return False
+            return _answering(state, turn)
 
     def mark_reap(self, key, generation, turn):
         """Record a consented reap, only inside the turn it was offered to.
