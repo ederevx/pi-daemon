@@ -274,8 +274,6 @@ BRIDGE_TERMINAL_RESET = (
 	b"\x1b[>4;0m\x1b[=0u"
 	b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?25h"
 )
-# A frame drawn on the main screen stays; the prompt starts below it.
-BRIDGE_PARK_CURSOR = b"\x1b[9999;1H\r\n"
 
 # Commands served by main(); ls has a list alias.
 _COMMANDS = ("which", "whichall", "owned", "state", "run-state",
@@ -659,8 +657,16 @@ class Bridge:
 	def _presentation(self):
 		# Leaving a screen this terminal never entered moves its cursor.
 		leave = BRIDGE_LEAVE_ALTERNATE if self.screen.alternate else b""
-		park = BRIDGE_PARK_CURSOR if self.screen.alternate is None else b""
+		park = self._park() if self.screen.alternate is None else b""
 		return BRIDGE_END_OUTPUT + leave + BRIDGE_TERMINAL_RESET + park
+
+	def _park(self):
+		"""Start the prompt below the frame the main screen still shows."""
+		size = self.terminal.size()
+		rows = int(size[1]) if size else 0
+		if rows <= 0:
+			return b"\r\n"
+		return ("\x1b[%d;1H\r\n" % rows).encode("ascii")
 
 	def _install_exit_handlers(self, prev):
 		# turn lethal signals into a normal unwind so the terminal is

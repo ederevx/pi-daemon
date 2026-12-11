@@ -274,10 +274,11 @@ class TerminalPresentationTest(unittest.TestCase):
     """The bridge hands the local terminal back on a shell baseline."""
 
     class FakeTerminal:
-        def __init__(self, fail=False):
+        def __init__(self, fail=False, size=(100, 40)):
             self.presentations = []
             self.entered = False
             self.fail = fail
+            self.measured = size
 
         def enter(self):
             if self.fail:
@@ -288,7 +289,7 @@ class TerminalPresentationTest(unittest.TestCase):
             self.presentations.append(bytes(presentation))
 
         def size(self):
-            return (100, 40)
+            return self.measured
 
         def input_fd(self):
             return None
@@ -332,7 +333,7 @@ class TerminalPresentationTest(unittest.TestCase):
         self.assertEqual(self._run(terminal), "closed")
         self.assertEqual(terminal.presentations,
                          [pi_rc.BRIDGE_END_OUTPUT + pi_rc.BRIDGE_TERMINAL_RESET
-                          + pi_rc.BRIDGE_PARK_CURSOR],
+                          + b"\x1b[40;1H\r\n"],
                          "the baseline, once, after the bridge ended")
         self.assertIn(b"\x1b[?25h", terminal.presentations[0],
                       "the cursor is shown")
@@ -343,10 +344,20 @@ class TerminalPresentationTest(unittest.TestCase):
                          "closed")
         [presentation] = terminal.presentations
         self.assertNotIn(b"\x1b[2J", presentation, "nothing is erased")
+        self.assertNotIn(b"\x1b[H", presentation, "no home move is sent")
         self.assertNotIn(b"\x1b[?1049l", presentation,
                          "a screen never entered is never left")
-        self.assertTrue(presentation.endswith(pi_rc.BRIDGE_PARK_CURSOR),
-                        "the prompt starts below the frame")
+        self.assertTrue(presentation.endswith(b"\x1b[40;1H\r\n"),
+                        "the prompt starts at the last row of the frame")
+
+    def test_a_terminal_of_unknown_height_still_starts_a_new_line(self):
+        terminal = TerminalPresentationTest.FakeTerminal(size=(100, 0))
+        self.assertEqual(self._run(terminal, b"a frame on the main screen"),
+                         "closed")
+        [presentation] = terminal.presentations
+        self.assertTrue(presentation.endswith(b"\r\n"),
+                        "the prompt starts on a fresh line")
+        self.assertNotIn(b"\x1b[H", presentation, "no home move is sent")
 
     def test_a_session_that_took_the_alternate_screen_leaves_it(self):
         terminal = TerminalPresentationTest.FakeTerminal()
@@ -355,7 +366,7 @@ class TerminalPresentationTest(unittest.TestCase):
         self.assertIn(pi_rc.BRIDGE_LEAVE_ALTERNATE, presentation,
                       "the alternate screen is left")
         self.assertNotIn(b"\x1b[2J", presentation, "leaving restores it")
-        self.assertFalse(presentation.endswith(pi_rc.BRIDGE_PARK_CURSOR),
+        self.assertFalse(presentation.endswith(b"\x1b[40;1H\r\n"),
                          "the restored cursor is not moved")
 
     def test_a_bridge_that_never_took_the_terminal_owes_no_reset(self):
@@ -371,7 +382,7 @@ class TerminalPresentationTest(unittest.TestCase):
             self._run(terminal, b"\x1b[?1049hframe\x1b[?1049l"), "closed")
         [presentation] = terminal.presentations
         self.assertNotIn(pi_rc.BRIDGE_LEAVE_ALTERNATE, presentation)
-        self.assertFalse(presentation.endswith(pi_rc.BRIDGE_PARK_CURSOR))
+        self.assertFalse(presentation.endswith(b"\x1b[40;1H\r\n"))
 
 
 class ScreenTrackerTest(unittest.TestCase):
