@@ -15,12 +15,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import type { CommsCli, CommsOutcome } from "./client.ts";
-import {
-	CommsArgv,
-	CommsExit,
-	type CommsEnvelope,
-	isProtocolAck,
-} from "./protocol.ts";
+import { CommsAckProtocol } from "./ack-protocol.ts";
+import { CommsArgv } from "./argv.ts";
+import { CommsExit } from "./exit.ts";
+import type { CommsEnvelope } from "./protocol.ts";
 import { CommsMessageLog } from "./message-log.ts";
 import type { CommsAcknowledgements } from "./acknowledgements.ts";
 
@@ -306,7 +304,7 @@ export class CommsDelivery {
 			const appended = this.log.appendEnvelope(envelope, this.ctx as never);
 			const id = envelope.messageId;
 			if (!appended) recorded = false;
-			if (isProtocolAck(envelope)) {
+			if (CommsAckProtocol.matches(envelope)) {
 				// A protocol acknowledgement is bookkeeping: recorded,
 				// service-acknowledged, but no reply and no gate. A failed
 				// recording repeats; a repeated service acknowledgement is

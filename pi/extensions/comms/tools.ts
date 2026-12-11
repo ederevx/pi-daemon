@@ -32,9 +32,9 @@ import { type CommsDelivery } from "./delivery.ts";
 import { CommsMessageLog } from "./message-log.ts";
 import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import { BoundedText } from "../shared/bounded-text.ts";
+import { CommsArgv } from "./argv.ts";
+import { CommsExit } from "./exit.ts";
 import {
-	CommsArgv,
-	CommsExit,
 	type CommsAckParams,
 	type CommsPeersParams,
 	type CommsReplayParams,

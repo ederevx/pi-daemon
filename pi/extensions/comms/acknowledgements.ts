@@ -38,12 +38,11 @@ import {
 	ACK_KIND,
 	ACK_TYPE,
 	ACK_VERSION,
-	CommsArgv,
-	CommsExit,
-	type CommsAddress,
-	type CommsEnvelope,
-	isProtocolAck,
-} from "./protocol.ts";
+	CommsAckProtocol,
+} from "./ack-protocol.ts";
+import { CommsArgv } from "./argv.ts";
+import { CommsExit } from "./exit.ts";
+import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
 import {
 	COMMS_LOG,
 	CommsMessageLog,
@@ -188,7 +187,7 @@ export class CommsAcknowledgements {
 			if (typeof envelope.messageId !== "string" || !envelope.messageId) {
 				continue;
 			}
-			if (isProtocolAck(envelope) || this.pendingMap.has(envelope.messageId)) {
+			if (CommsAckProtocol.matches(envelope) || this.pendingMap.has(envelope.messageId)) {
 				continue;
 			}
 			const replyRequestId =

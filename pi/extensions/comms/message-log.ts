@@ -18,7 +18,8 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import { ACK_KIND, type CommsAddress, type CommsEnvelope } from "./protocol.ts";
+import { ACK_KIND } from "./ack-protocol.ts";
+import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
 
 /** The entry type mail traffic is recorded under. */
 export const COMMS_LOG = "pi-agent-comms-log";

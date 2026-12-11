@@ -21,9 +21,9 @@ import type {
 import { Type } from "typebox";
 
 import { CommsCli, type CommsOutcome } from "./client.ts";
+import { CommsArgv } from "./argv.ts";
+import { CommsExit } from "./exit.ts";
 import {
-	CommsArgv,
-	CommsExit,
 	type CommsInputParams,
 	type CommsReachParams,
 	type CommsSessionWaitParams,
