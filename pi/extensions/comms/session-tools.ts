@@ -30,6 +30,7 @@ import {
 	type CommsSessionsParams,
 } from "./protocol.ts";
 import { SessionWaitFeed, type SessionWaitPage } from "./session-wait-feed.ts";
+import { BoundedText } from "../shared/bounded-text.ts";
 
 /** One tool's answer, already rendered for pi. */
 interface SessionToolResult {
@@ -68,7 +69,6 @@ export class CommsSessionTools {
 
 	/** The wait's live-update cadence, presentational only. */
 	private static readonly UPDATE_MS = 250;
-	private static readonly MAX_TEXT = 60000;
 
 	constructor(
 		private readonly cli: CommsCli,
@@ -328,7 +328,7 @@ export class CommsSessionTools {
 			content: [{
 				type: "text",
 				text: feed.result(end.status, end.cursor,
-					CommsSessionTools.MAX_TEXT),
+					BoundedText.TEXT_CHARS),
 			}],
 			structuredContent: {
 				status: end.status, name: params.name,
@@ -399,7 +399,7 @@ export class CommsSessionTools {
 			content: [{
 				type: "text",
 				text: feed ? `${head}\n` +
-					feed.result(stoppedBy, cursor, CommsSessionTools.MAX_TEXT)
+					feed.result(stoppedBy, cursor, BoundedText.TEXT_CHARS)
 					: head,
 			}],
 			structuredContent: { status: "yielded", stoppedBy, cursor },
@@ -443,9 +443,8 @@ export class CommsSessionTools {
 		} catch {
 			text = String(value);
 		}
-		return text.length > CommsSessionTools.MAX_TEXT
-			? `${text.slice(0, CommsSessionTools.MAX_TEXT)}\n… truncated`
-			: text;
+		return BoundedText.truncate(text, BoundedText.TEXT_CHARS,
+			"\n… truncated");
 	}
 
 	private static failure(
@@ -464,7 +463,7 @@ export class CommsSessionTools {
 		}
 		if (feed) {
 			lines.push(feed.result("failed", cursor,
-				CommsSessionTools.MAX_TEXT));
+				BoundedText.TEXT_CHARS));
 		}
 		return {
 			content: [{ type: "text", text: lines.join("\n") }],
