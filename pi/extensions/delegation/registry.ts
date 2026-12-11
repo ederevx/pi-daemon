@@ -9,10 +9,9 @@
  * itself carries its own session tag.
  */
 
-import { createHash } from "node:crypto";
-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { SessionName } from "../sessions/session-name.ts";
 import { DelegationContract } from "./contract.ts";
 import type {
 	BranchEntry,
@@ -28,14 +27,14 @@ export interface DelegatedSession {
 }
 
 /** What an inspection of one name found, and where it was taken. */
-interface Inspection {
-	at: number;
-	name: string;
-	node?: string;
-	run?: string;
-	conversation?: string;
+export interface Inspection {
+	readonly at: number;
+	readonly name: string;
+	readonly node?: string;
+	readonly run?: string;
+	readonly conversation?: string;
 	/** The entry it came from, so a branch without it cannot cite it. */
-	entry?: unknown;
+	readonly entry?: unknown;
 }
 
 export class DelegationRegistry {
@@ -43,18 +42,20 @@ export class DelegationRegistry {
 	private readonly given = new Map<string, string[]>();
 	private readonly units = new Map<string, DelegationUnit>();
 	private readonly sessions = new Map<string, DelegatedSession>();
-	private readonly failed = new Set<string>();
+	private readonly failures = new Set<string>();
 	/** When each agent id's launch was answered, so evidence can follow it. */
-	private readonly launchedAt = new Map<string, number>();
+	private readonly launchTimes = new Map<string, number>();
 	/** The newest inspection of one name on one node. */
 	private readonly inspections = new Map<string, Inspection>();
 	/** The entries on the active branch: evidence must be among them. */
 	private readonly branch = new Set<unknown>();
 
-	private constructor(private readonly sessionId: string) {}
+	private constructor(readonly sessionId: string) {}
 
 	/** The launches and assessments this session file records. */
-	static read(ctx: Pick<ExtensionContext, "sessionManager">): DelegationRegistry {
+	static read(
+		ctx: Pick<ExtensionContext, "sessionManager">,
+	): DelegationRegistry {
 		const registry = new DelegationRegistry(
 			ctx.sessionManager.getSessionId());
 		const entries = ctx.sessionManager.getEntries() as unknown as BranchEntry[];
@@ -78,21 +79,6 @@ export class DelegationRegistry {
 		return registry;
 	}
 
-	/** Whether an inspection taken after this id's launch proved it gone:
-	 *  no live run under that name on that node, and no conversation left.
-	 *  A launch whose node is unknown cannot be proved gone from here. */
-	gone(agentId: string): boolean {
-		const session = this.sessions.get(agentId);
-		const launched = this.launchedAt.get(agentId);
-		if (!session || session.node === undefined || launched === undefined) {
-			return false;
-		}
-		const seen = this.inspections.get(DelegationRegistry.key(session));
-		if (seen === undefined || seen.at <= launched) return false;
-		return seen.entry !== undefined && this.branch.has(seen.entry)
-			&& seen.run === "inactive" && seen.conversation === "absent";
-	}
-
 	/** The session a unit's current id launched, if it did. */
 	running(unitId: string): DelegatedSession | undefined {
 		const agentId = this.given.get(unitId)?.at(-1);
@@ -114,22 +100,34 @@ export class DelegationRegistry {
 		return [...this.sessions.values()];
 	}
 
-	/** The id a unit launches under: the one it has, unless that launch
-	 *  failed or the unit asks for a fresh session. */
-	/** The id a unit launches under: the one it has, unless that launch
-	 *  failed or the unit asks for a fresh session. */
-	current(unitId: string): string | undefined {
-		return this.given.get(unitId)?.at(-1);
+	/** Where in the file an id's launch was answered. */
+	launchedAt(agentId: string): number | undefined {
+		return this.launchTimes.get(agentId);
 	}
 
-	assign(unitId: string, fresh: boolean): string {
-		const given = this.given.get(unitId) ?? [];
-		const last = given.at(-1);
-		if (last !== undefined && !fresh && !this.failed.has(last)) return last;
-		const tag = createHash("sha256").update(this.sessionId)
-			.digest("hex").slice(0, 8);
-		const base = `${unitId}-${tag}`;
-		return given.length === 0 ? base : `${base}-${given.length + 1}`;
+	/** The newest inspection of a session's name on that session's node. */
+	inspectionOf(session: DelegatedSession): Inspection | undefined {
+		return this.inspections.get(DelegationRegistry.key(session));
+	}
+
+	/** Whether an entry is on the active branch. */
+	onBranch(entry: unknown): boolean {
+		return this.branch.has(entry);
+	}
+
+	/** Every agent id a unit was given, oldest first. */
+	ids(unitId: string): readonly string[] {
+		return this.given.get(unitId) ?? [];
+	}
+
+	/** The newest agent id a unit was given. */
+	current(unitId: string): string | undefined {
+		return this.ids(unitId).at(-1);
+	}
+
+	/** Whether an id's launch was answered as failed. */
+	failed(agentId: string): boolean {
+		return this.failures.has(agentId);
 	}
 
 	/** One assessment's unit ids, so a later assessment reuses them. */
@@ -145,7 +143,10 @@ export class DelegationRegistry {
 
 	/** A launch answer that settled; an uncertain one is not a record, so
 	 *  its id stays the one a retry replays. */
-	private launch(details: Record<string, unknown> | undefined, at: number): void {
+	private launch(
+		details: Record<string, unknown> | undefined,
+		at: number,
+	): void {
 		const answer = details?.answer as {
 			status?: string;
 			agent?: { agentId?: string; nodeId?: string };
@@ -153,8 +154,8 @@ export class DelegationRegistry {
 		} | undefined;
 		const agentId = answer?.agent?.agentId;
 		if (!agentId) return;
-		if (answer.status === "failed") this.failed.add(agentId);
-		this.launchedAt.set(agentId, at);
+		if (answer.status === "failed") this.failures.add(agentId);
+		this.launchTimes.set(agentId, at);
 		if (answer.status !== "spawned") return;
 		const node = answer.agent?.nodeId ?? (details?.argv as string[] | undefined)
 			?.find((word) => word.startsWith("--at="))
@@ -198,7 +199,7 @@ export class DelegationRegistry {
 		const node = answer?.nodeId ?? reach.node;
 		if (!found) {
 			const spellings = canonical ? [canonical]
-				: [aim, DelegationRegistry.alias(aim)];
+				: [aim, SessionName.alternate(aim)];
 			for (const name of spellings) {
 				this.forget(name, node, at, entry);
 			}
@@ -215,7 +216,7 @@ export class DelegationRegistry {
 		};
 		this.inspections.set(DelegationRegistry.key(seen), seen);
 		// The other spelling must not keep an older claim alive.
-		this.forget(DelegationRegistry.alias(name), node, at, entry);
+		this.forget(SessionName.alternate(name), node, at, entry);
 	}
 
 	/** Withdraw every claim about one name, on one node when it is known. */
@@ -231,10 +232,6 @@ export class DelegationRegistry {
 			this.inspections.set(key, { ...held, at, entry, run: "unknown",
 				conversation: "unknown" });
 		}
-	}
-
-	private static alias(name: string): string {
-		return name.startsWith("pi-") ? name.slice(3) : `pi-${name}`;
 	}
 
 	/** One observation's key: the name, and the node when one is known. */

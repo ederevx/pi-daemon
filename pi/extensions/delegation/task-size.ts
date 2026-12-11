@@ -1,9 +1,9 @@
 /**
  * pi-daemon — the measured size of the work.
  *
- * One responsibility: read the session's context usage, compare it with the
- * reading the last assessment recorded, and say whether the work has grown
- * past the band, and whether it is large enough to split at all. A figure
+ * One responsibility: take a context reading, compare it with the reading
+ * the last assessment recorded, and say whether the work has grown past the
+ * band, and whether it is large enough to split at all. A figure
  * that cannot be read (no model, no window, or the gap between a compaction
  * and the next response) is unknown, never zero, and never large: it re-arms
  * the gate instead of passing for a measurement. A receipt taken without one
@@ -15,12 +15,10 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import type { DelegationPolicy } from "../settings/delegation-policy.ts";
 import type { DelegationSnapshot } from "./ledger.ts";
+import { TaskMeasurement } from "./task-measurement.ts";
+import type { SizeReading } from "./task-measurement.ts";
 
-/** One context reading: tokens in use, and the window they sit in. */
-export interface SizeReading {
-	tokens: number;
-	window: number;
-}
+export type { SizeReading } from "./task-measurement.ts";
 
 /** What the measurement says about the current work. */
 export interface TaskSize {
@@ -39,14 +37,18 @@ export interface TaskSize {
 
 export class TaskSizer {
 	constructor(
-		private readonly policy: Pick<DelegationPolicy, "bandPercent" | "largePercent">,
+		private readonly policy: Pick<
+			DelegationPolicy,
+			"bandPercent" | "largePercent"
+		>,
+		private readonly measurement: TaskMeasurement = new TaskMeasurement(),
 	) {}
 
 	measure(
 		ctx: Pick<ExtensionContext, "getContextUsage">,
 		snapshot: DelegationSnapshot,
 	): TaskSize {
-		const reading = this.read(ctx);
+		const reading = this.measurement.read(ctx);
 		const from = snapshot.receipt?.reading;
 		const grownPercent = reading && from
 			? Math.max(0, (reading.tokens - from.tokens) / reading.window * 100)
@@ -69,25 +71,5 @@ export class TaskSizer {
 			large,
 			largePercent,
 		};
-	}
-
-	/** Any failure reads as unknown: a missing figure never blocks. */
-	private read(
-		ctx: Pick<ExtensionContext, "getContextUsage">,
-	): SizeReading | undefined {
-		try {
-			const usage = ctx.getContextUsage();
-			const tokens = usage?.tokens;
-			const window = usage?.contextWindow;
-			if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) {
-				return undefined;
-			}
-			if (typeof window !== "number" || !Number.isFinite(window) || window <= 0) {
-				return undefined;
-			}
-			return { tokens, window };
-		} catch {
-			return undefined;
-		}
 	}
 }
