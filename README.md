@@ -161,8 +161,9 @@ session start finds the clone without its manifest and provisions again.
 
 ```
 pi/
-  extensions/daemon.ts   # /bg: detach/handover, /daemon-purge, reload relay
-                         # + the daemon_gc_reap tool
+  extensions/daemon.ts   # entry: mounts the daemon extension surface
+  extensions/daemon/     # /bg, /daemon-purge, reload relay, gc reap,
+                         # agent-comms surface, session hooks
   extensions/offload.ts  # ticket offloading + daemon_tasks tool
   extensions/tickets/    # multi-ticket stream cursor, feed, wait loop, view
   extensions/pre-daemon.ts # pre_daemon onboarding: catalog + first-call gate

@@ -24,16 +24,17 @@ export class CommsSurface {
 		if (commsPolicy.enabled) {
 			const commsCli = new CommsCli(
 				new ProcessRunner((file, args, options) =>
-				this.pi.exec(file, args, options)),
+					this.pi.exec(file, args, options)),
 			);
 			const commsLog = new CommsMessageLog(this.pi, commsPolicy.previewChars);
 			commsLog.registerRenderer(this.pi);
 			const commsAcks = new CommsAcknowledgements(commsCli, commsLog, this.pi);
-			const commsDelivery = new CommsDelivery(commsCli, commsLog, this.pi, commsAcks, {
-				holdMs: commsPolicy.holdMs,
-				retryInitialMs: commsPolicy.retryInitialMs,
-				retryMaxMs: commsPolicy.retryMaxMs,
-			});
+			const commsDelivery = new CommsDelivery(
+				commsCli, commsLog, this.pi, commsAcks, {
+					holdMs: commsPolicy.holdMs,
+					retryInitialMs: commsPolicy.retryInitialMs,
+					retryMaxMs: commsPolicy.retryMaxMs,
+				});
 			new CommsTools(commsCli, commsLog, {
 				delivery: commsDelivery,
 				acks: commsAcks,
@@ -78,7 +79,7 @@ export class CommsSurface {
 			this.pi.on("session_shutdown", async () => {
 				await commsDelivery.stop();
 			});
-	
+
 			// The operator's escape from the acknowledgement gate: a slash command
 			// is not a tool call, so it runs while the gate blocks every tool. It
 			// claims no service acknowledgement for the ids it releases.
