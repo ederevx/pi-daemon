@@ -18,10 +18,11 @@ import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import {
 	DelegationContract,
 	type DelegationRequest,
-	type DelegationUnitRequest,
 } from "./contract.ts";
+import { DelegationBinder } from "./binder.ts";
 import type { DelegationLedger, DelegationReceipt } from "./ledger.ts";
 import { DelegationRegistry } from "./registry.ts";
+import { DelegationRoutes } from "./routes.ts";
 import type { TaskSizer } from "./task-size.ts";
 
 /** The receipt this call recorded, when it stood. */
@@ -37,6 +38,8 @@ export class PreDelegationTool {
 		private readonly ledger: DelegationLedger,
 		private readonly sizer: TaskSizer,
 		private readonly contract: DelegationContract,
+		private readonly routes: DelegationRoutes = new DelegationRoutes(),
+		private readonly binder: DelegationBinder = new DelegationBinder(),
 	) {}
 
 	/** Register the tool and its escape declaration. */
@@ -44,15 +47,7 @@ export class PreDelegationTool {
 		pi.registerTool({
 			name: DelegationContract.TOOL,
 			label: "pre delegation",
-			description:
-				"Call before implementation work to state whether the task is " +
-				"split across spawned agents or kept here. List every " +
-				"bounded unit; a large task with two or more " +
-				"units that can run at the same time is split with comms_spawn " +
-				"unless an exemption applies; anything else is kept. The first " +
-				"call returns the delegation contract; call again when the gate " +
-				"asks or the task changes. Call it after the session's other " +
-				"prerequisites, whose reading otherwise counts as growth.",
+			description: this.contract.description(),
 			parameters: Type.Object({
 				acknowledge: Type.Literal(true, {
 					description:
@@ -122,19 +117,7 @@ export class PreDelegationTool {
 			throw new Error("pre_delegation must be called directly; a nested " +
 				"call leaves no result on the branch the gate reads.");
 		}
-		const request: DelegationRequest = {
-			...params,
-			units: params.units
-				.map((unit) => ({
-					id: unit.id.trim(),
-					work: unit.work.trim(),
-					after: unit.after.map((id) => id.trim()),
-					...(unit.fresh ? { fresh: unit.fresh } : {}),
-					...(unit.independenceReason
-						? { independenceReason: unit.independenceReason.trim() } : {}),
-				}))
-				.filter((unit) => unit.work !== ""),
-		};
+		const request = this.request(params);
 		const snapshot = this.ledger.snapshot(ctx);
 		const size = this.sizer.measure(ctx, snapshot);
 		const registry = DelegationRegistry.read(ctx);
@@ -146,32 +129,33 @@ export class PreDelegationTool {
 				details: {},
 			};
 		}
-		const receipt: DelegationReceipt = {
-			version: DelegationContract.VERSION,
-			decision: request.decision,
-			units: request.units.map((unit) => ({
-				id: unit.id,
-				work: unit.work,
-				...(request.decision === "split"
-					? { agentId: registry.assign(unit.id, unit.fresh !== undefined) }
-					: {}),
-				...(unit.fresh ? { fresh: unit.fresh } : {}),
-				...(unit.independenceReason
-					? { independenceReason: unit.independenceReason } : {}),
-			})),
-			...(request.exemption ? { exemption: request.exemption } : {}),
-			reason: request.reason,
-			...(size.reading ? { reading: size.reading } : {}),
-		};
+		const receipt = this.binder.receipt(request, size, registry);
 		const text = [
 			this.contract.recorded(receipt, size),
-			this.contract.routes(receipt, snapshot.receipt, registry),
+			this.routes.render(receipt, snapshot.receipt, registry),
 			...(snapshot.receipt && !snapshot.compacted
 				? [] : [this.contract.catalog()]),
 		].filter(Boolean).join("\n\n");
 		return {
 			content: [{ type: "text", text }],
 			details: { receipt },
+		};
+	}
+
+	/** The parameters as the rules read them: trimmed, empty work dropped. */
+	private request(params: DelegationParams): DelegationRequest {
+		return {
+			...params,
+			units: params.units
+				.map((unit) => ({
+					id: unit.id.trim(),
+					work: unit.work.trim(),
+					after: unit.after.map((id) => id.trim()),
+					...(unit.fresh ? { fresh: unit.fresh } : {}),
+					...(unit.independenceReason
+						? { independenceReason: unit.independenceReason.trim() } : {}),
+				}))
+				.filter((unit) => unit.work !== ""),
 		};
 	}
 }
