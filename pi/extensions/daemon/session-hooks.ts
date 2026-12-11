@@ -58,9 +58,7 @@ export class SessionHooks {
 		this.pi.on("agent_start", async (_event, ctx) => {
 			await this.app.setState("busy", false, ctx);
 		});
-		// Every model turn begins here, including the second and later turns
-		// of one run: the number it takes is published, so a reap offer binds
-		// to the turn it was raised for and a later turn cannot answer it.
+		// Every model turn begins here, and its number is published.
 		this.pi.on("turn_start", async (_event, ctx) => {
 			this.app.beginModelTurn();
 			await this.app.setState("busy", false, ctx);

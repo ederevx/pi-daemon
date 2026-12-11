@@ -57,8 +57,7 @@ export interface RunStateSink {
 interface RunLifecycle {
 	seq: number;
 	stopped: boolean;
-	/** The model turns this process has begun: the sequence a reap offer is
-	 *  bound to, so a later turn cannot answer an earlier one's offer. */
+	/** The model turns this process has begun. */
 	turn: number;
 }
 

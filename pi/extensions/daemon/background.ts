@@ -332,9 +332,7 @@ export class RcBackground {
 		RunStatePublisher.shared.stop(reason);
 	}
 
-	/** A model turn begins: the number it takes is what a reap offer raised
-	 *  before it binds to, so the published state names the turn it belongs
-	 *  to and a later turn cannot answer an earlier offer. */
+	/** A model turn begins: the number it takes is what a reap offer binds to. */
 	beginModelTurn(): number {
 		return RunStatePublisher.shared.beginTurn();
 	}

@@ -107,9 +107,7 @@ export class GcReapCommand {
 			this.turns = 0;
 		});
 		this.pi.on("turn_start", async () => {
-			// A second turn is work this run had already begun: whatever it
-			// delivers is steering, not the prompt that started the run, and
-			// an offer the first turn bound is spent unanswered.
+			// A second turn is not the run's initiating prompt.
 			this.turns += 1;
 			if (this.turns > 1) {
 				this.opened = true;
@@ -117,8 +115,6 @@ export class GcReapCommand {
 			}
 		});
 		this.pi.on("turn_end", async () => {
-			// The model turn that could answer the offer has ended. An offer
-			// it left unanswered is spent, so no later turn answers it.
 			this.spend();
 		});
 		this.pi.on("before_provider_request", async () => {
@@ -133,7 +129,7 @@ export class GcReapCommand {
 		});
 	}
 
-	/** Drop an offer the model turn that could answer it has left behind. */
+	/** Drop the offer the ended turn leaves behind. */
 	private spend(): void {
 		if (this.pending?.bound) this.pending = null;
 	}
