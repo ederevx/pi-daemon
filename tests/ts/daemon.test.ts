@@ -207,12 +207,13 @@ async function settleRun(pi: MockPi): Promise<void> {
   await lastListener(pi, "agent_settled")?.({}, undefined);
 }
 
-/** Begin the courtesy turn an offer raised, from the message it arrived in. */
+/** Begin the courtesy turn an offer raised, in pi's own order: the run
+ *  starts, then the message it was handed arrives inside it. */
 async function answerTurn(pi: MockPi): Promise<void> {
   const sent = pi.sentMessages[pi.sentMessages.length - 1];
   assert(sent !== undefined, "the offer was surfaced as a message");
-  await deliver(pi, sent);
   await lastListener(pi, "agent_start")?.({}, undefined);
+  await deliver(pi, sent);
 }
 
 async function hosted(session: string, fn: () => Promise<void>): Promise<void> {
@@ -1140,7 +1141,7 @@ test("daemon: a reap offer is spent once, by the turn it was raised for", async 
   });
 });
 
-test("daemon: an offer raised mid-run never steers that run", async () => {
+test("daemon: an offer raised mid-run is never answered", async () => {
   const state = join(scratchDir(), "gc-reap-busy");
   await hosted("pi-gcbusy", async () => {
     await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
@@ -1148,9 +1149,6 @@ test("daemon: an offer raised mid-run never steers that run", async () => {
       factory(pi as never);
       await pi.sessionStarters[1]({ reason: "startup" });
       // A user prompt already owns the run when the daemon's offer lands.
-      // Only the reap command's own hook is driven here: it is the last
-      // listener to register, and the daemon's publishers are not this
-      // test's subject.
       await startRun(pi);
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcbusy.json");
       writeReapRequest(sig, "busy-1");
@@ -1161,54 +1159,60 @@ test("daemon: an offer raised mid-run never steers that run", async () => {
       const c = ctx();
       const early = await tool.execute(
         "call-1", {}, undefined, undefined, c as never);
-      assert(String(early.content[0].text).includes("did not raise"),
-        "a turn that raised no offer cannot answer one");
-      assertEq(c.shutdownCalled, undefined, "nothing ends this session");
-      // The run settles: only now is the held offer surfaced, and only its
-      // own courtesy turn may answer it.
+      assert(String(early.content[0].text).includes("no reap request"),
+        "the offer of a spent turn is dropped, not held");
+      // The turn passes and the run settles: the dropped offer is never
+      // surfaced, because its eligible turn is already gone.
       await settleRun(pi);
-      await waitFor(() => pi.messages.length === 1,
-        "the held offer is surfaced at idle");
-      // The intervening turn already spent that offer's own turn, so the
-      // daemon withdraws it and the next episode carries a fresh offer:
-      // the turn that raised this one is the only turn that may answer it.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assertEq(pi.messages.length, 0, "a spent turn's offer is not surfaced");
+      // The daemon's next episode writes a fresh offer, surfaced at idle.
       writeReapRequest(sig, "busy-2");
-      await waitFor(() => pi.messages.length === 2,
+      await waitFor(() => pi.messages.length === 1,
         "the next episode's offer is surfaced");
       await answerTurn(pi);
       await tool.execute("call-2", {}, undefined, undefined, c as never);
-      assertEq(c.shutdownCalled, true, "its own turn answers the offer");
+      assertEq(c.shutdownCalled, true, "its own turn answers the fresh offer");
     });
   });
 });
 
-test("daemon: another custom message never binds the offer", async () => {
+test("daemon: a matching message in an unrelated turn is refused", async () => {
   const state = join(scratchDir(), "gc-reap-other");
   await hosted("pi-gcother", async () => {
     await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
       const pi = new MockPi();
+      // The daemon refuses an answer from a turn the offer never raised:
+      // the session must survive it.
+      pi.exec = async (file: string, args: string[]) => {
+        pi.execCalls.push({ file, args });
+        return { code: 1, stdout: "", stderr: "stale turn", killed: false };
+      };
       factory(pi as never);
       await pi.sessionStarters[1]({ reason: "startup" });
       const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcother.json");
       writeReapRequest(sig, "other-1");
       await waitFor(() => pi.messages.length === 1, "offer surfaced");
-      // Another extension's custom message starts a run of its own: it
-      // names no request of ours, so the offer stays unbound to it.
+      // Another extension's custom message starts a run of its own; the
+      // offer is not bound by it.
       await deliver(pi, { customType: "someone-else",
         details: { requestId: "other-1" } });
       await lastListener(pi, "agent_start")?.({}, undefined);
       const tool = pi.tools.get("daemon_gc_reap");
       assert(tool !== undefined, "gc reap tool registered");
       const c = ctx();
-      const refused = await tool.execute(
+      const unbound = await tool.execute(
         "call-1", {}, undefined, undefined, c as never);
-      assert(String(refused.content[0].text).includes("did not raise"),
+      assert(String(unbound.content[0].text).includes("did not raise"),
         "a foreign custom message binds nothing");
-      assertEq(c.shutdownCalled, undefined, "nothing ends this session");
-      // The offer's own message, delivered, is what binds it.
+      // Delivering the offer's own message inside that unrelated run binds
+      // it by identity, and the daemon still refuses the answer.
       await deliver(pi, pi.sentMessages[0]);
-      await tool.execute("call-2", {}, undefined, undefined, c as never);
-      assertEq(c.shutdownCalled, true, "its own message answers the offer");
+      const refused = await tool.execute(
+        "call-2", {}, undefined, undefined, c as never);
+      assert(String(refused.content[0].text).includes("did not accept"),
+        "the daemon refuses a turn that raised no offer");
+      assertEq(c.shutdownCalled, undefined, "a refusal keeps the session");
     });
   });
 });

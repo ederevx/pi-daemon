@@ -1916,6 +1916,33 @@ class ReapTests(unittest.TestCase):
         self.assertTrue(self.relay.input(record.id, b"x"),
                         "a refused offer claims nothing")
 
+    def test_the_next_episode_offer_is_accepted_in_its_own_turn(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        stale = load_request(self.reaper.request_path(name))
+        # The offer's own turn passed unanswered; a later answer is refused.
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        refused = self.reaper.acknowledge(name, stale["requestId"],
+                                          record.id, record.generation)
+        self.assertFalse(refused["acknowledged"])
+        # Real activity renews the episode: the next sweep offers again,
+        # with a request id of its own.
+        self.assertTrue(self.relay.input(record.id, b"x"))
+        self.relay._sessions[record.id].activity_at = self.now
+        self.advance(self.WINDOW + 0.1)
+        self.reaper.sweep()
+        fresh = load_request(self.reaper.request_path(name))
+        self.assertIsNotNone(fresh, "a new episode is offered again")
+        self.assertNotEqual(fresh["requestId"], stale["requestId"])
+        # The fresh offer is answered inside the turn it raised.
+        self.settle(record, "busy")
+        answer = self.reaper.acknowledge(name, fresh["requestId"],
+                                         record.id, record.generation)
+        self.assertTrue(answer["acknowledged"])
+        self.assertEqual(self.store.stop_reason(record.id), "reap")
+
     def test_an_ended_turn_cannot_spend_the_offer(self):
         record = self.running()
         self.advance(self.WINDOW + 0.1)

@@ -20,9 +20,11 @@ export class GcReapCommand {
 	) {
 		this.watcher = new GcReapWatcher(
 			new RuntimeLayout().gcReapRequest(), (_name, path, requestId) => {
-				// An offer that lands mid-run is held, not steered: the run
-				// already in progress raised no offer, and a turn that did
-				// not raise one may not answer it.
+				// An offer that lands mid-run is dropped: the run already in
+				// progress raised no offer, so the turn it would have been
+				// answered in is spent, and the daemon's next episode writes
+				// a fresh one.
+				if (this.running) return;
 				this.pending = { requestId, path, surfaced: false,
 					bound: false };
 				this.surface();
@@ -69,7 +71,7 @@ export class GcReapCommand {
 	/** Tie an offer to one agent run. Registered after the session hooks,
 	 *  whose listener positions are part of their contract. */
 	bindTurns(): void {
-			this.pi.on("message_start", async (event) => {
+		this.pi.on("message_start", async (event) => {
 			const message = event?.message;
 			if (message?.role !== "custom"
 				|| message.customType !== "daemon-gc-reap") return;
@@ -93,13 +95,7 @@ export class GcReapCommand {
 		});
 		this.pi.on("agent_settled", async () => {
 			this.running = false;
-			if (this.pending?.bound) {
-				this.pending = null;
-				return;
-			}
-			// An offer raised while the session was busy is asked now: its
-			// courtesy turn could not start during that run.
-			this.surface();
+			if (this.pending?.bound) this.pending = null;
 		});
 	}
 
