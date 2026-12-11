@@ -256,7 +256,7 @@ class SessionStore:
                 "state": record.child.get("state"),
                 "published": bool(state.get("announced")),
                 "since": state.get("changed"),
-                "turn": int(state.get("run") or 0),
+                "turn": int(state.get("turn") or 0),
             }
 
     def reap_turn(self, key, generation, turn):
@@ -432,7 +432,7 @@ class SessionStore:
             return record
 
     def publish(self, name, state, seq=None, pid=None, aborted=None,
-                now=None):
+                turn=None, now=None):
         """A run-state publish, accepted only for the current generation."""
         now = time.time() if now is None else now
         with self._lock:
@@ -453,6 +453,8 @@ class SessionStore:
                 current["aborted"] = False
             if aborted is True:
                 current["aborted"] = True
+            if turn is not None:
+                current["turn"] = int(turn)
             current["state"] = state
             current["announced"] = True
             if seq is not None:
@@ -884,7 +886,7 @@ def _announced(state):
 def _answering(state, turn):
     """The one model turn an offer raised at idle turn `turn` started."""
     return state is not None and state.get("state") in ("busy", "waiting") \
-        and int(state.get("run") or 0) == turn + 1
+        and int(state.get("turn") or 0) == turn + 1
 
 
 def _canonical(file):

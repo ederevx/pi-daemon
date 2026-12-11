@@ -274,8 +274,6 @@ BRIDGE_TERMINAL_RESET = (
 	b"\x1b[>4;0m\x1b[=0u"
 	b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?25h"
 )
-# A frame drawn on the main screen stays; the prompt starts below it.
-BRIDGE_PARK_CURSOR = b"\x1b[9999;1H\r\n"
 
 # Commands served by main(); ls has a list alias.
 _COMMANDS = ("which", "whichall", "owned", "state", "run-state",
@@ -659,8 +657,16 @@ class Bridge:
 	def _presentation(self):
 		# Leaving a screen this terminal never entered moves its cursor.
 		leave = BRIDGE_LEAVE_ALTERNATE if self.screen.alternate else b""
-		park = BRIDGE_PARK_CURSOR if self.screen.alternate is None else b""
+		park = self._park() if self.screen.alternate is None else b""
 		return BRIDGE_END_OUTPUT + leave + BRIDGE_TERMINAL_RESET + park
+
+	def _park(self):
+		"""Start the prompt below the frame the main screen still shows."""
+		size = self.terminal.size()
+		rows = int(size[1]) if size else 0
+		if rows <= 0:
+			return b"\r\n"
+		return ("\x1b[%d;1H\r\n" % rows).encode("ascii")
 
 	def _install_exit_handlers(self, prev):
 		# turn lethal signals into a normal unwind so the terminal is
@@ -1330,12 +1336,14 @@ def cmd_state(args, client):
 	# working or idle in this hosted session; surfaced by ls and attach.
 	# --seq orders two publishers in one session (the extension's
 	# monotonic stamp), --aborted records that the turn was interrupted,
-	# which is what separates a run-aborted from a settle, and --pid names
+	# which is what separates a run-aborted from a settle, --turn is the
+	# model-turn sequence a reap offer binds to, and --pid names
 	# the publisher: the daemon refuses a state from a child it has already
 	# replaced, and the client can outlive the pi that launched it.
 	seq = None
 	aborted = None
 	pid = None
+	turn = None
 	rest = []
 	i = 0
 	while i < len(args):
@@ -1357,6 +1365,13 @@ def cmd_state(args, client):
 			aborted = True
 			i += 1
 			continue
+		if args[i] == "--turn" and i + 1 < len(args):
+			try:
+				turn = int(args[i + 1])
+			except ValueError:
+				usage_error("--turn takes an integer")
+			i += 2
+			continue
 		rest.append(args[i])
 		i += 1
 	if len(rest) != 2:
@@ -1371,6 +1386,8 @@ def cmd_state(args, client):
 		req["pid"] = pid
 	if aborted is not None:
 		req["aborted"] = aborted
+	if turn is not None:
+		req["turn"] = turn
 	resp = client.control(req)
 	if not resp.get("ok"):
 		die("state failed: %s" % resp.get("error"))

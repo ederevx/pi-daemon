@@ -636,7 +636,9 @@ class ListingTests(unittest.TestCase):
         record, _ = reserve(self.store, name, self.saved)
         self.store.mark_started(record.id, os.getpid(),
                                 ProcessIdentity.current(os.getpid()))
-        self.store.publish(name, "busy", seq=1)
+        # The first model turn of the run: an offer raised while idle binds
+        # to the turn that starts after it.
+        self.store.publish(name, "busy", seq=1, turn=1)
         return record
 
     def test_a_consented_reap_is_listed_as_finished(self):
@@ -1778,6 +1780,7 @@ class ReapTests(unittest.TestCase):
     def setUp(self):
         self.base = roots()
         self.now = 1_000_000.0
+        self.turn = 0
         self.store, _config = store_for(self.base)
         self.config = ServiceConfig(session_reap_idle_hours=self.WINDOW)
         self.relay = SessionRelay(ServiceConfig(relay_tick=0.01))
@@ -1797,7 +1800,12 @@ class ReapTests(unittest.TestCase):
         return record
 
     def settle(self, record, state):
-        self.store.publish(record.name, state, seq=1, now=self.now)
+        # The extension numbers every model turn it begins, and an offer
+        # binds to that number: a busy publish starts the next turn.
+        if state == "busy":
+            self.turn += 1
+        self.store.publish(record.name, state, seq=1, turn=self.turn,
+                           now=self.now)
         self.relay._sessions[record.id].activity_at = self.now
 
     def advance(self, hours):
@@ -1822,6 +1830,24 @@ class ReapTests(unittest.TestCase):
         self.relay._sessions[record.id].viewers["v"] = viewer
         self.advance(self.WINDOW + 0.1)
         self.assertEqual(self.reaper.sweep(), [])
+
+    def test_a_later_model_turn_cannot_answer_the_offer(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        # A second model turn of the same run: the offer was raised for the
+        # first one, so this turn inherits no consent.
+        self.settle(record, "busy")
+        self.assertEqual(self.store.reap_candidate(record.name)["run"],
+                         record.id, "the run itself never changed")
+        self.assertEqual(
+            self.reaper.acknowledge(name, request["requestId"], record.id,
+                                    record.generation),
+            {"acknowledged": False},
+            "a later model turn does not answer an earlier one's offer")
 
     def test_a_busy_run_is_never_offered(self):
         record = self.running()
