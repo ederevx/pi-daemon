@@ -15,69 +15,40 @@
 
 import type { EventBus } from "@earendil-works/pi-coding-agent";
 
+import { CompletionDispatcher } from "./dispatcher.ts";
 import {
-	COMPLETION_DESCRIBE,
-	COMPLETION_SERVICE,
-	COMPLETION_VERSION,
+	COMPLETION_CHANNEL,
+	COMPLETION_REPLY_CHANNEL,
+	COMPLETION_RPC_VERSION,
 	type CompletionBinding,
-	type CompletionDescription,
 	type CompletionMessage,
 } from "./protocol.ts";
 
 export class ToolCompletionService {
 	private readonly bus: EventBus;
-	private readonly bindings: readonly CompletionBinding[];
+	private readonly dispatcher: CompletionDispatcher;
 
 	constructor(bus: EventBus, bindings: readonly CompletionBinding[]) {
 		this.bus = bus;
-		this.bindings = bindings;
+		this.dispatcher = new CompletionDispatcher(bindings);
 	}
 
 	/** Publish the capability; returns the unsubscribe to call on shutdown. */
 	start(): () => void {
-		return this.bus.on(ToolCompletionService.channel(), (data) => this.handle(data));
-	}
-
-	private static channel(): string {
-		return `pi-rpc/${COMPLETION_SERVICE}`;
+		return this.bus.on(COMPLETION_CHANNEL, (data) => this.handle(data));
 	}
 
 	/** Answer one request. Every reply is produced before an `await`, which
 	 *  is what lets a consumer treat a silent `emit` as "no provider". */
 	private handle(data: unknown): void {
 		const message = data as CompletionMessage | undefined;
-		if (!message || message.jsonrpc !== "2.0") return;
-		if (typeof message.id !== "string" || typeof message.method !== "string") return;
-		if (message.method === "rpc.hello") {
-			this.reply(message.id, {
-				service: COMPLETION_SERVICE,
-				version: COMPLETION_VERSION,
-				methods: ["rpc.hello", COMPLETION_DESCRIBE],
-				topics: [],
-			});
-			return;
-		}
-		if (message.method === COMPLETION_DESCRIBE) {
-			const description: CompletionDescription = { bindings: this.bindings };
-			this.reply(message.id, description);
-			return;
-		}
-		this.replyError(message.id, -32601, "method not found");
-	}
-
-	private reply(id: string, result: unknown): void {
-		this.bus.emit(`${ToolCompletionService.channel()}/reply`, {
-			jsonrpc: "2.0",
-			id,
-			result,
-		});
-	}
-
-	private replyError(id: string, code: number, text: string): void {
-		this.bus.emit(`${ToolCompletionService.channel()}/reply`, {
-			jsonrpc: "2.0",
-			id,
-			error: { code, message: text },
+		if (!message || message.jsonrpc !== COMPLETION_RPC_VERSION) return;
+		if (typeof message.id !== "string") return;
+		if (typeof message.method !== "string") return;
+		this.bus.emit(COMPLETION_REPLY_CHANNEL, {
+			jsonrpc: COMPLETION_RPC_VERSION,
+			id: message.id,
+			...this.dispatcher.dispatch(message.method),
 		});
 	}
 }
