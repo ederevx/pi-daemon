@@ -8,6 +8,7 @@
  */
 
 import {
+	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 	createEventBus,
 } from "@earendil-works/pi-coding-agent";
@@ -23,7 +24,7 @@ import {
 import { ToolCompletionService } from "../../pi/extensions/completion/service.ts";
 import { ToolCompletionTool } from "../../pi/extensions/completion/tool.ts";
 import type { Ticket } from "../../pi/extensions/offload/ticket-record.ts";
-import { test, assert, assertEq, assertMatches } from "./harness.ts";
+import { test, assert, assertEq } from "./harness.ts";
 
 /** A ticket record as the daemon returns it. */
 function ticket(
@@ -48,10 +49,18 @@ function ticket(
 	};
 }
 
+interface TicketCall {
+	op: "wait" | "outputAll";
+	id: string;
+	timeout?: number;
+	signal?: AbortSignal;
+}
+
 /** A ticket client that reports the given statuses in order, last sticking. */
 class ScriptedClient {
 	readonly waits: string[] = [];
 	readonly outputReads: string[] = [];
+	readonly calls: TicketCall[] = [];
 	constructor(
 		private readonly statuses: Ticket["status"][],
 		private readonly output: string,
@@ -61,17 +70,19 @@ class ScriptedClient {
 
 	async wait(
 		id: string,
-		_timeoutSeconds: number,
-		_signal?: AbortSignal,
+		timeoutSeconds: number,
+		signal?: AbortSignal,
 	): Promise<Ticket> {
 		this.waits.push(id);
+		this.calls.push({ op: "wait", id, timeout: timeoutSeconds, signal });
 		const step = this.statuses.length > 1
 			? this.statuses.shift()! : this.statuses[0];
 		return { ...ticket(step, step === "running" ? null : this.exit, this.error), id };
 	}
 
-	async outputAll(id: string, _signal?: AbortSignal): Promise<string> {
+	async outputAll(id: string, signal?: AbortSignal): Promise<string> {
 		this.outputReads.push(id);
+		this.calls.push({ op: "outputAll", id, signal });
 		return this.output;
 	}
 }
@@ -122,68 +133,103 @@ test("completion: the service answers hello and describe before any await", () =
 	];
 	const stop = new ToolCompletionService(bus, bindings).start();
 	const replies: Array<{ id: string; result?: unknown; error?: { code: number; message: string } }> = [];
-	const off = bus.on(`pi-rpc/${COMPLETION_SERVICE}/reply`, (data) => {
+	const off = bus.on("pi-rpc/tool-completion/reply", (data) => {
 		replies.push(data as { id: string; result?: unknown });
 	});
 
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "2.0", id: "a", method: "rpc.hello" });
+	bus.emit("pi-rpc/tool-completion", { jsonrpc: "2.0", id: "a", method: "rpc.hello" });
 	assertEq(replies.length, 1, "hello is answered synchronously");
 	const hello = replies[0].result as { service: string; version: number; methods: string[] };
 	assertEq(hello.service, COMPLETION_SERVICE);
 	assertEq(hello.version, COMPLETION_VERSION);
 	assert(hello.methods.includes(COMPLETION_DESCRIBE), "hello advertises describe");
 
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "2.0", id: "b", method: COMPLETION_DESCRIBE });
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: "b", method: "completion.describe",
+	});
 	const described = replies[1].result as { bindings: CompletionBinding[] };
 	assertEq(described.bindings.length, 1);
 	assertEq(described.bindings[0].tool, "bash");
 	assertEq(described.bindings[0].resolver.name, ToolCompletionTool.NAME);
 
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "2.0", id: "c", method: "nope" });
+	bus.emit("pi-rpc/tool-completion", { jsonrpc: "2.0", id: "c", method: "nope" });
 	assertEq(replies[2].error?.code, -32601, "an unknown method is a JSON-RPC error");
 
-	off();
 	stop();
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "2.0", id: "d", method: "rpc.hello" });
+	bus.emit("pi-rpc/tool-completion", { jsonrpc: "2.0", id: "d", method: "rpc.hello" });
 	assertEq(replies.length, 3, "the unsubscribe stops serving");
+	off();
 });
 
 test("completion: the resolver waits for the ticket and returns its real output", async () => {
 	const client = new ScriptedClient(["running", "done"], "bridge-final-output\n");
-	const tool = new ToolCompletionTool({ client }, 1);
-	const result = await tool.execute({ version: 1, payload: { ticket: "t-1" } });
+	const signal = new AbortController().signal;
+	const tool = new ToolCompletionTool({ client }, 7);
+	const result = await tool.execute({ version: 1, payload: { ticket: "t-1" } }, signal);
 	assertEq(result.content[0].text, "bridge-final-output\n");
+	assertEq(result.details.ticket.id, "t-1");
+	assertEq(result.details.ticket.status, "done");
+	assertEq(JSON.stringify(result.details.toolCompletion),
+		'{"version":1,"state":"final"}');
+	assert("isError" in result, "the success result keeps the optional field");
 	assertEq(result.isError, undefined, "a clean exit is not an error");
-	assertEq(client.waits.length, 2, "the resolver waited until the ticket left running");
-	assertEq((result.details.toolCompletion as { state: string }).state, "final");
+	assertEq(client.calls.length, 3);
+	assertEq(client.calls[0].op, "wait");
+	assertEq(client.calls[0].id, "t-1");
+	assertEq(client.calls[0].timeout, 7);
+	assertEq(client.calls[0].signal, signal);
+	assertEq(client.calls[1].op, "wait");
+	assertEq(client.calls[1].timeout, 7);
+	assertEq(client.calls[1].signal, signal);
+	assertEq(client.calls[2].op, "outputAll");
+	assertEq(client.calls[2].id, "t-1");
+	assertEq(client.calls[2].signal, signal);
 });
 
 test("completion: a failed command keeps its output and reports the failure", async () => {
-	const client = new ScriptedClient(["failed"], "boom-out\n", 3, "signal 9");
-	const tool = new ToolCompletionTool({ client }, 1);
-	const result = await tool.execute({ version: 1, payload: { ticket: "t-1" } });
-	assertMatches(result.content[0].text, /boom-out/);
-	assertMatches(result.content[0].text, /\[failed exit 3 signal 9\]/);
-	assertEq(result.isError, true);
+	const failed = await new ToolCompletionTool(
+		{ client: new ScriptedClient(["failed"], "boom-out\n", 3, "signal 9") }, 1)
+		.execute({ version: 1, payload: { ticket: "t-1" } });
+	assertEq(failed.content[0].text, "boom-out\n\n[failed exit 3 signal 9]");
+	assertEq(failed.isError, true);
+
+	const nonzero = await new ToolCompletionTool(
+		{ client: new ScriptedClient(["done"], "boom-out\n", 3, "signal 9") }, 1)
+		.execute({ version: 1, payload: { ticket: "t-1" } });
+	assertEq(nonzero.content[0].text, "boom-out\n\n[done exit 3 signal 9]");
+	assertEq(nonzero.isError, true);
+
+	const cancelled = await new ToolCompletionTool(
+		{ client: new ScriptedClient(["cancelled"], "boom-out\n", null) }, 1)
+		.execute({ version: 1, payload: { ticket: "t-1" } });
+	assertEq(cancelled.content[0].text, "boom-out\n\n[cancelled]");
+	assertEq(cancelled.isError, true);
 });
 
-test("completion: an unsupported version or an empty payload fails loudly", async () => {
-	const tool = new ToolCompletionTool({ client: new ScriptedClient(["done"], "") }, 1);
-	let versionError = "";
-	try {
-		await tool.execute({ version: 2, payload: { ticket: "t-1" } });
-	} catch (error) {
-		versionError = (error as Error).message;
+test("completion: unsupported versions and malformed payloads fail loudly", async () => {
+	const client = new ScriptedClient(["done"], "");
+	const tool = new ToolCompletionTool({ client }, 1);
+	const refusal = async (
+		version: number,
+		payload: unknown,
+	): Promise<string> => {
+		try {
+			await tool.execute({ version, payload });
+			return "";
+		} catch (error) {
+			return (error as Error).message;
+		}
+	};
+	const versionMessage = "tool_completion: unsupported completion version 2; " +
+		"this resolver speaks 1.";
+	const payloadMessage =
+		"tool_completion: the payload names no operation to resolve.";
+	assertEq(await refusal(2, { ticket: "t-1" }), versionMessage);
+	assertEq(await refusal(2, {}), versionMessage, "version rejection wins");
+	for (const payload of [null, {}, { ticket: 1 }, { ticket: "" }]) {
+		assertEq(await refusal(1, payload), payloadMessage);
 	}
-	assertMatches(versionError, /unsupported completion version 2/);
-
-	let payloadError = "";
-	try {
-		await tool.execute({ version: 1, payload: { other: "x" } });
-	} catch (error) {
-		payloadError = (error as Error).message;
-	}
-	assertMatches(payloadError, /names no operation/);
+	assertEq(client.calls.length, 0, "refusals never touch the client");
 });
 
 test("completion: the resolver registers as a codemode tool, never model-facing", () => {
@@ -201,7 +247,8 @@ test("completion: the resolver registers as a codemode tool, never model-facing"
 test("completion: the resolver card and schema are pinned", async () => {
 	const registered: Array<Record<string, unknown>> = [];
 	const pi = { registerTool: (tool: Record<string, unknown>) => registered.push(tool) };
-	const client = new ScriptedClient(["done"], "bridge-final-output\n");
+	const client = new ScriptedClient(
+		["running", "done"], "bridge-final-output\n");
 	new ToolCompletionTool({ client }, 7).register(pi as never);
 	assertEq(registered.length, 1);
 	const card = registered[0];
@@ -225,8 +272,17 @@ test("completion: the resolver card and schema are pinned", async () => {
 		params: { version: number; payload: unknown },
 		signal?: AbortSignal,
 	) => Promise<{ content: Array<{ text: string }> }>;
-	const result = await execute("call-1", { version: 1, payload: { ticket: "t-1" } });
+	const signal = new AbortController().signal;
+	const result = await execute(
+		"call-1", { version: 1, payload: { ticket: "t-1" } }, signal);
 	assertEq(result.content[0].text, "bridge-final-output\n");
+	assertEq(client.calls.length, 3);
+	assertEq(client.calls[0].op, "wait");
+	assertEq(client.calls[0].timeout, 7);
+	assertEq(client.calls[0].signal, signal);
+	assertEq(client.calls[1].op, "wait");
+	assertEq(client.calls[2].op, "outputAll");
+	assertEq(client.calls[2].signal, signal);
 });
 
 test("completion: resolver bytes, empty output, and failure notes are pinned", async () => {
@@ -234,6 +290,10 @@ test("completion: resolver bytes, empty output, and failure notes are pinned", a
 		{ client: new ScriptedClient(["done"], "") }, 1)
 		.execute({ version: 1, payload: { ticket: "t-1" } });
 	assertEq(clean.content[0].text, "(no output)");
+	assertEq(clean.details.ticket.id, "t-1");
+	assertEq(JSON.stringify(clean.details.toolCompletion),
+		'{"version":1,"state":"final"}');
+	assert("isError" in clean);
 	assertEq(clean.isError, undefined);
 
 	const failed = await new ToolCompletionTool(
@@ -248,19 +308,34 @@ test("completion: truncation keeps the tail and its exact footer", async () => {
 	const result = await new ToolCompletionTool(
 		{ client: new ScriptedClient(["done"], lines) }, 1)
 		.execute({ version: 1, payload: { ticket: "t-1" } });
-	const expected = Array(DEFAULT_MAX_LINES).fill("x").join("\n") +
-		`\n[Output truncated: ${DEFAULT_MAX_LINES} of ${DEFAULT_MAX_LINES + 1} lines kept]`;
+	const footer = `\n[Output truncated: ${DEFAULT_MAX_LINES} of ` +
+		`${DEFAULT_MAX_LINES + 1} lines kept]`;
+	const expected = Array(DEFAULT_MAX_LINES).fill("x").join("\n") + footer;
 	assertEq(result.content[0].text, expected);
+
+	const longLine = "x".repeat(DEFAULT_MAX_BYTES + 1);
+	const single = await new ToolCompletionTool(
+		{ client: new ScriptedClient(["done"], longLine) }, 1)
+		.execute({ version: 1, payload: { ticket: "t-1" } });
+	assertEq(single.content[0].text, "x".repeat(DEFAULT_MAX_BYTES) +
+		"\n[Output truncated: 1 of 1 lines kept]");
+
+	const truncatedFailure = await new ToolCompletionTool(
+		{ client: new ScriptedClient(["failed"], lines, 3, "signal 9") }, 1)
+		.execute({ version: 1, payload: { ticket: "t-1" } });
+	assertEq(truncatedFailure.content[0].text,
+		expected + "\n[failed exit 3 signal 9]");
 });
 
 test("completion: cancellation stops before any output read", async () => {
 	const controller = new AbortController();
+	const reason = new Error("stop");
 	const client = {
 		waits: 0,
 		outputReads: 0,
 		async wait(): Promise<Ticket> {
 			this.waits += 1;
-			controller.abort(new Error("stop"));
+			controller.abort(reason);
 			return ticket("running");
 		},
 		async outputAll(): Promise<string> {
@@ -269,14 +344,14 @@ test("completion: cancellation stops before any output read", async () => {
 		},
 	};
 	const tool = new ToolCompletionTool({ client }, 1);
-	let message = "";
+	let caught: unknown;
 	try {
 		await tool.execute(
 			{ version: 1, payload: { ticket: "t-1" } }, controller.signal);
 	} catch (error) {
-		message = (error as Error).message;
+		caught = error;
 	}
-	assertEq(message, "stop");
+	assertEq(caught, reason);
 	assertEq(client.waits, 1);
 	assertEq(client.outputReads, 0);
 });
@@ -288,14 +363,16 @@ test("completion: RPC envelopes and unknown methods are pinned", () => {
 	];
 	const stop = new ToolCompletionService(bus, bindings).start();
 	const replies: unknown[] = [];
-	const off = bus.on(`pi-rpc/${COMPLETION_SERVICE}/reply`,
-		(data) => replies.push(data));
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`,
-		{ jsonrpc: "2.0", id: "a", method: "rpc.hello" });
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`,
-		{ jsonrpc: "2.0", id: "b", method: COMPLETION_DESCRIBE });
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`,
-		{ jsonrpc: "2.0", id: "c", method: "nope" });
+	const off = bus.on("pi-rpc/tool-completion/reply", (data) => replies.push(data));
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: "a", method: "rpc.hello",
+	});
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: "b", method: "completion.describe",
+	});
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: "c", method: "nope",
+	});
 	assertEq(JSON.stringify(replies), JSON.stringify([
 		{ jsonrpc: "2.0", id: "a", result: {
 			service: "tool-completion", version: 1,
@@ -306,14 +383,21 @@ test("completion: RPC envelopes and unknown methods are pinned", () => {
 			code: -32601, message: "method not found",
 		} },
 	]));
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { id: "d", method: "rpc.hello" });
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "1.0", id: "e", method: "rpc.hello" });
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "2.0", id: 1, method: "rpc.hello" });
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`, { jsonrpc: "2.0", id: "f", method: 1 });
+	bus.emit("pi-rpc/tool-completion", { id: "d", method: "rpc.hello" });
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "1.0", id: "e", method: "rpc.hello",
+	});
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: 1, method: "rpc.hello",
+	});
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: "f", method: 1,
+	});
 	assertEq(replies.length, 3, "malformed envelopes are ignored");
-	off();
 	stop();
-	bus.emit(`pi-rpc/${COMPLETION_SERVICE}`,
-		{ jsonrpc: "2.0", id: "g", method: "rpc.hello" });
+	bus.emit("pi-rpc/tool-completion", {
+		jsonrpc: "2.0", id: "g", method: "rpc.hello",
+	});
 	assertEq(replies.length, 3, "the unsubscribe stops serving");
+	off();
 });

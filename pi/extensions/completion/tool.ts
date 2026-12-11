@@ -41,16 +41,18 @@ export class ToolCompletionTool {
 			name: ToolCompletionTool.NAME,
 			label: "tool completion",
 			description:
-				"Resolve a tool result that was an acknowledgment: waits for the " +
-				"daemon-owned operation the producer started and returns its real " +
-				"output and status. Called by tools that resolve deferred results; " +
-				"it is not a model-facing tool.",
+				"Resolve a tool result that was an acknowledgment: waits for " +
+				"the daemon-owned operation the producer started and returns " +
+				"its real output and status. Called by tools that resolve " +
+				"deferred results; it is not a model-facing tool.",
 			parameters: Type.Object({
 				version: Type.Number({
-					description: "Completion schema version the caller understands",
+					description: "Completion schema version the caller " +
+						"understands",
 				}),
 				payload: Type.Unknown({
-					description: "The producer's opaque pending-completion payload",
+					description: "The producer's opaque pending-completion " +
+						"payload",
 				}),
 			}),
 			// Callable through ctx.executeTool, never declared to the model.
