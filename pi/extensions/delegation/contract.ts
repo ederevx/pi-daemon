@@ -38,9 +38,16 @@ export interface DelegationRequest {
 
 export class DelegationContract {
 	/** Bump when the terms change; receipts of an older version stop counting. */
-	static readonly VERSION = 5;
+	static readonly VERSION = 6;
 	/** The one tool that records an assessment. */
 	static readonly TOOL = "pre_delegation";
+	/** The custom message that carries the one close notice. */
+	static readonly CLOSE_NOTICE = "pi-delegation-close";
+	/** The closing obligation every launch carries. */
+	static readonly CLOSING =
+		"When a unit reports, close every session launched for it with " +
+		"`session_stop` on its agent ID. The unit stays unsettled until the " +
+		"stop confirms the run ended.";
 	/** The fewest agents a split runs at the same time. */
 	static readonly PARALLEL = 2;
 	/** Why a large task stays in this session. */
@@ -64,6 +71,25 @@ export class DelegationContract {
 		return receipt?.version === DelegationContract.VERSION;
 	}
 
+	/** The one actionable close instruction for a launch, or the peer gap. */
+	static closeInstruction(session: DelegatedSession): string {
+		if (session.peerTarget !== undefined) {
+			return `Delegated agent "${session.agentId}" reported from node ` +
+				`"${session.peerTarget}". This session's session_stop can only address the ` +
+				"local daemon. The unit stays unsettled until a stop on the owning " +
+				"node is confirmed.";
+		}
+		const stop = session.stop?.state;
+		const tail = stop === "pending"
+			? " The stop is pending. Repeat the same call after the run exits."
+			: stop === "refused"
+				? ` The last stop was refused (${session.stop?.reason ?? "unknown"}).`
+				: "";
+		return `Delegated agent "${session.agentId}" reported. Close it with ` +
+			`session_stop ${JSON.stringify({ name: session.name })}. The unit ` +
+			"stays unsettled until the run is confirmed ended." + tail;
+	}
+
 	/** What the model reads before it calls the assessment tool. */
 	description(): string {
 		return "Call before implementation work to state whether the task is " +
@@ -73,7 +99,8 @@ export class DelegationContract {
 			"unless an exemption applies; anything else is kept. The first " +
 			"call returns the delegation contract; call again when the gate " +
 			"asks or the task changes. Call it after the session's other " +
-			"prerequisites, whose reading otherwise counts as growth.";
+			"prerequisites, whose reading otherwise counts as growth. " +
+			DelegationContract.CLOSING;
 	}
 
 	/** The catalogue a branch reads on its first assessment. */
@@ -121,8 +148,13 @@ export class DelegationContract {
 			"  fresh \"independent-audit\" with its independenceReason saying what " +
 			"  the work must not learn. An independent audit that is delegated is " +
 			"  always fresh.",
-			"- Stopping an idle session at the end of a task is fine: its ",
-			"  conversation stays, and reaching it again resumes it.",
+			"- Ask each worker to send its final report to the parent with ",
+			"  comms_send and kind \"report\"; use other kinds for progress and ",
+			"  questions. Acknowledge the report as required by comms. " +
+			DelegationContract.CLOSING,
+			"- A launch stays open until session_stop confirms the run ended. ",
+			"  Reusing a reported unit waits for that close; acknowledging its ",
+			"  report does not settle it.",
 			"- Keep a large task that has parallel units, or has outgrown its ",
 			"  last assessment, only under an exemption:",
 			"    explicit-instructions - the request fully determines every step",
@@ -162,6 +194,12 @@ export class DelegationContract {
 		}
 		if (request.units.length === 0) {
 			return "pre_delegation: name at least one unit of the task.";
+		}
+		const open = registry.awaitingClose(new Set(ids));
+		if (open.length > 0) {
+			return open.map((session) =>
+				`pi-daemon: ${DelegationContract.closeInstruction(session)}`)
+				.join("\n");
 		}
 		const unproven = this.replacement.refusal(request, registry);
 		if (unproven !== undefined) return unproven;
@@ -235,6 +273,7 @@ export class DelegationContract {
 			`Recorded: ${receipt.decision}, ${receipt.units.length} unit(s)` +
 				`${exemption}.`,
 			`Measured: ${this.figure(size)}.`,
+			DelegationContract.CLOSING,
 		].join("\n");
 	}
 
@@ -245,7 +284,8 @@ export class DelegationContract {
 			`${DelegationRoutes.reach(session)} ` +
 			"If comms_reach finds no session or file, " +
 			"or this work must be independent, call pre_delegation again with " +
-			"fresh on that unit. Nothing was launched.";
+			"fresh on that unit. Nothing was launched. " +
+			DelegationContract.CLOSING;
 	}
 
 	/** The reason a launch no receipt assigned is refused. */
@@ -253,13 +293,15 @@ export class DelegationContract {
 		return `pi-daemon: comms_spawn is blocked: "${agentId}" is not a unit of ` +
 			"an accepted split. Call pre_delegation, wait for it to return, and " +
 			"launch the ids it assigns; a launch the user asks for directly needs " +
-			"delegation.enabled turned off. Nothing was launched.";
+			"delegation.enabled turned off. Nothing was launched. " +
+			DelegationContract.CLOSING;
 	}
 
 	/** The reason a launch waits for a new assessment. */
 	reassess(): string {
 		return "pi-daemon: comms_spawn is blocked: the delegation assessment no " +
 			"longer covers the work. Call pre_delegation, wait for it to return, " +
-			"then launch the ids it assigns. Nothing was launched.";
+			"then launch the ids it assigns. Nothing was launched. " +
+			DelegationContract.CLOSING;
 	}
 }
