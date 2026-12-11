@@ -46,6 +46,7 @@ if (missing.length > 0) {
   await import("./transcript.test.ts");
   await import("./control.test.ts");
   await import("./shared-text.test.ts");
+  await import("./tickets.test.ts");
   await import("./sessions.test.ts");
   // Isolated from the process-wide state each test needs: this file drives
   // its own publishers, and lifts every stop it sets.

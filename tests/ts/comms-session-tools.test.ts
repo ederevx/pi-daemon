@@ -126,6 +126,16 @@ test("comms_sessions: a relative directory is resolved here", async () => {
 	});
 });
 
+test("comms_sessions: an oversized answer ends with the session notice", async () => {
+	const answer = { status: "ok", sessions: [{ name: "x".repeat(60001) }] };
+	const env = invocation(answer);
+	await withEnv(env, async () => {
+		const result = await call("comms_sessions", {});
+		assert((result.content[0].text as string).endsWith("\n… truncated"),
+			"the session notice carries no length");
+	});
+});
+
 test("comms_reach: each target spelling reaches the CLI", async () => {
 	const env = invocation({ status: "hosted", name: "pi-new" });
 	await withEnv(env, async () => {

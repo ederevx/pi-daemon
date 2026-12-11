@@ -1,17 +1,16 @@
 /**
  * pi-daemon — one ticket's incremental output cursor.
  *
- * Owns a byte offset into a ticket's output log, decodes complete UTF-8
- * as chunks arrive (a sequence split across chunks is held until whole),
- * and retains only a bounded tail. The daemon serves at most one chunk
- * per read, so a pull is bounded by its chunk budget; `behind` records
- * that the budget stopped it with output still unread.
+ * Owns a byte offset into a ticket's output log and the decoded tail the
+ * stream keeps; the decoding itself belongs to OutputTail. The daemon
+ * serves at most one chunk per read, so a pull is bounded by its chunk
+ * budget; `behind` records that the budget stopped it with output still
+ * unread.
  */
 
-import { StringDecoder } from "node:string_decoder";
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 
-import { Utf8Tail } from "../shared/utf8-tail.ts";
+import { OutputTail } from "./output-tail.ts";
 
 /** The narrow read surface a stream needs: one ticket's bytes since a
  *  byte offset. Deliberately not TicketClient, so streams never import
@@ -26,15 +25,16 @@ export interface OutputSource {
 
 export class TicketStream {
 	private offset = 0;
-	private readonly decoder = new StringDecoder("utf8");
-	private retained = "";
+	private readonly output: OutputTail;
 	/** True while the last pull stopped at its chunk budget. */
 	behind = false;
 
 	constructor(
 		readonly id: string,
-		private readonly maxBytes = DEFAULT_MAX_BYTES,
-	) {}
+		maxBytes = DEFAULT_MAX_BYTES,
+	) {
+		this.output = new OutputTail(maxBytes);
+	}
 
 	/** Reads up to maxChunks chunks of new output; returns whether any
 	 *  bytes arrived. Callers bound the per-tick work with maxChunks;
@@ -51,15 +51,10 @@ export class TicketStream {
 				this.behind = true;
 				return pulled;
 			}
-			const { data, next } = await source.outputFrom(
-				this.id, this.offset, signal);
-			if (data.length === 0) {
+			if (!await this.read(source, signal)) {
 				this.behind = false;
 				return pulled;
 			}
-			this.offset = next;
-			this.retained = Utf8Tail.take(
-				this.retained + this.decoder.write(data), this.maxBytes);
 			pulled = true;
 		}
 		this.behind = true;
@@ -68,6 +63,19 @@ export class TicketStream {
 
 	/** The bounded decoded tail read so far. */
 	tail(): string {
-		return this.retained;
+		return this.output.text();
+	}
+
+	/** One chunk from the cursor; false when there was nothing new. */
+	private async read(
+		source: OutputSource,
+		signal?: AbortSignal,
+	): Promise<boolean> {
+		const { data, next } = await source.outputFrom(
+			this.id, this.offset, signal);
+		if (data.length === 0) return false;
+		this.offset = next;
+		this.output.append(data);
+		return true;
 	}
 }

@@ -632,6 +632,18 @@ test("peers: a node lists the peers that node reaches", async () => {
 	});
 });
 
+test("peers: an oversized answer ends with the mail truncation notice", async () => {
+	const answer = { status: "ok", payload: "x".repeat(60001) };
+	const env = invocation(answer);
+	await withEnv(env, async () => {
+		const result = await call("peers", {});
+		const text = result.content[0].text as string;
+		assert(text.endsWith(
+			`\n… truncated (${JSON.stringify(answer).length} chars)`),
+			"the notice names the full JSON length");
+	});
+});
+
 // -- the wait among pi's blocking tools -----------------------------------
 
 /** The receiver stand-in the foreground hold coordinates with: active
