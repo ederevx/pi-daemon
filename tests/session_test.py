@@ -643,6 +643,24 @@ class ListingTests(unittest.TestCase):
         self.assertFalse(self.store.inspect_snapshot("pi-a")
                          ["pendingSelection"])
 
+    def test_both_short_selector_forms_keep_a_generation_choosing(self):
+        from pi_platform import ProcessControl
+        launcher = ProcessControl()
+        for flag in ("-r", "-c"):
+            name = "pi-" + flag[1]
+            record, _ = self.store.reserve(
+                name, "/tmp", launcher.pi_argv([flag]), 80, 24, None, None,
+                launcher.pi_argv([flag]), owner())
+            self.assertTrue(record.selection_pending,
+                            "%s selects a conversation" % flag)
+            self.assertTrue(self.store.inspect_snapshot(name)
+                            ["pendingSelection"],
+                            "%s is read past the launcher's shell seam" % flag)
+        record, _ = self.store.reserve("pi-sh", "/tmp", ["sh", "-c", "true"],
+                                       80, 24, None, None, ["sh"], owner())
+        self.assertFalse(record.selection_pending,
+                         "a shell's -c is not a resume")
+
     def test_a_launch_that_has_not_named_its_conversation_is_no_absence(self):
         gone = os.path.join(self.base[0], "gone.jsonl")
         self.stop("pi-a", gone)

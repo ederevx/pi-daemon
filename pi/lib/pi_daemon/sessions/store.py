@@ -833,16 +833,38 @@ def _canonical(file):
         return file
 
 
+def _pi_arguments(argv):
+    """The arguments Pi itself receives, past a launcher's shell seam.
+
+    A hosted launch goes through `pi_platform`'s shell form, whose prefix
+    is a shell word sequence and whose tail after the seam is Pi's own;
+    anything else is taken as Pi's arguments from the first token."""
+    arguments = list(argv or ())
+    for index, arg in enumerate(arguments[:-1]):
+        if arg.startswith("exec ") and '"$@"' in arg:
+            tail = arguments[index + 1:]
+            return tail[1:] if tail else tail
+    return None
+
+
 def _selects_conversation(argv):
     """Whether a launch resumes a conversation by a selector pi resolves."""
-    for index, arg in enumerate(argv or ()):
+    tail = _pi_arguments(argv)
+    arguments = list(argv or ())
+    program = os.path.basename(arguments[0]).lower() if arguments else ""
+    for index, arg in enumerate(arguments):
         if arg == "--":
             return False
         if arg in ("--resume", "--continue"):
             return True
-        # The short forms are only pi's when they lead: `sh -c` is not a
-        # resume, and a command that follows an option is its value.
-        if index == 0 and arg in ("-r", "-c"):
+        # The short forms belong to Pi when the command is Pi's: inside a
+        # launcher's tail, or leading a bare command. `sh -c` is neither.
+        if arg not in ("-r", "-c"):
+            continue
+        if tail is not None or index == 0:
+            return True
+        # A bare `pi -r` names its program; `sh -c` does not.
+        if index == 1 and program in ("pi", "pi.js", "pi.cmd", "pi.exe"):
             return True
     return False
 

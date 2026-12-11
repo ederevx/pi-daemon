@@ -613,12 +613,12 @@ test("only this node's fresh inspection proves a session gone", async () => {
     { id: "one", work: "first unit", after: [], fresh: "gone" as const },
     SPLIT.units[1],
   ] };
-  const launched = async () => {
+  const launched = async (node = "node") => {
     const session = new Session();
     const ids = agentIds(await assessed(pi, session, SPLIT));
     session.spawn({
       status: "spawned",
-      agent: { agentId: ids[0], nodeId: "node" },
+      agent: { agentId: ids[0], nodeId: node },
       session: { name: "one-session" },
     });
     return session;
@@ -650,12 +650,12 @@ test("a reach by the other spelling withdraws the absence", async () => {
     { id: "one", work: "first unit", after: [], fresh: "gone" as const },
     SPLIT.units[1],
   ] };
-  const launched = async () => {
+  const launched = async (node = "node") => {
     const session = new Session();
     const ids = agentIds(await assessed(pi, session, SPLIT));
     session.spawn({
       status: "spawned",
-      agent: { agentId: ids[0], nodeId: "node" },
+      agent: { agentId: ids[0], nodeId: node },
       session: { name: "one-session" },
     });
     return session;
@@ -680,12 +680,12 @@ test("a reach by the other spelling withdraws the absence", async () => {
   assertEq((await assess(pi, byFile.ctx(), gone)).isError, true,
     "an open by file names the session in its answer alone");
 
-  const scoped = await launched();
+  const scoped = await launched("worker");
   scoped.reach(inspection("inactive", "absent", "one-session", "worker"));
   scoped.reachBySelector({ name: "one-session", nodeId: "node",
     status: "ok" });
   assertEq((await assess(pi, scoped.ctx(), gone)).isError, true,
-    "an absence on another node still refuses without local evidence");
+    "the worker's absence survives an open that answered for node");
 });
 
 test("an inspection before the launch proves nothing", async () => {
