@@ -603,7 +603,7 @@ class RetentionTest(unittest.TestCase):
             self.settings.gc_idle_hours, interval=0.01)
         self.addCleanup(retention.stop)
         retention.sweep = failing
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
             retention.start()
             try:
                 self.assertTrue(passes.wait(5),
@@ -611,6 +611,9 @@ class RetentionTest(unittest.TestCase):
             finally:
                 retention.stop()
         self.assertGreaterEqual(len(calls), 3)
+        self.assertIn("RuntimeError: a pass that cannot finish",
+                      errors.getvalue(),
+                      "a failed pass is named in the journal")
 
     # -- the hold ----------------------------------------------------------
 
