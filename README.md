@@ -164,6 +164,7 @@ pi/
   extensions/daemon.ts   # /bg: detach/handover, /daemon-purge, reload relay
                          # + the daemon_gc_reap tool
   extensions/offload.ts  # ticket offloading + daemon_tasks tool
+  extensions/offload/    # ticket client, delivery, bash hand-off, tool, dock
   extensions/tickets/    # multi-ticket stream cursor, feed, wait loop, view
   extensions/pre-daemon.ts # pre_daemon onboarding: catalog + first-call gate
   extensions/pre-delegation.ts # pre_delegation: delegation contract + gate
