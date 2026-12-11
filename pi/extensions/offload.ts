@@ -51,7 +51,6 @@ import {
 	truncateTail,
 	DynamicBorder,
 	getSettingsListTheme,
-	getShellConfig,
 	keyHint,
 	type BashOperations,
 } from "@earendil-works/pi-coding-agent";
@@ -77,6 +76,8 @@ import { RunStatePublisher } from "./session-state/publisher.ts";
 import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
 import { DaemonTasks } from "./offload/daemon-tasks.ts";
 import { DaemonTasksDock } from "./offload/daemon-tasks-dock.ts";
+import { OffloadedBash } from "./offload/offloaded-bash.ts";
+import { SleepGuard } from "./offload/sleep-guard.ts";
 import { SessionKey } from "./offload/session-key.ts";
 import { TicketNotification } from "./offload/ticket-notification.ts";
 import type { Ticket } from "./offload/ticket-record.ts";
@@ -301,168 +302,6 @@ export function sessionKeyOf(sessionFile?: string | null): string {
 	return SessionKey.of(sessionFile);
 }
 
-/** The pi-rc subprocess surface: one method per client command. */
-/** Ambiguous submit recovery: find a shell ticket created recently for
- *  this session with the exact same command, so the caller adopts the
- *  daemon's copy instead of re-running the command locally. */
-async function adoptRecentShellTicket(
-	tasks: DaemonTasks,
-	sessionFile: string | null,
-	command: string,
-): Promise<string | null> {
-	try {
-		const tickets = await tasks.list(sessionFile);
-		const cutoff = Date.now() / 1000 - 60;
-		const matches = tickets
-			.filter((t) => t.kind === "shell" && t.command === command
-				&& (t.created ?? 0) >= cutoff)
-			.sort((a, b) => b.created - a.created);
-		return matches[0]?.id ?? null;
-	} catch {
-		return null;
-	}
-}
-
-/** The session env vars the offloaded command should inherit beyond the
- *  pi process environment pi-rc already forwards. */
-function sessionEnvExtra(env?: NodeJS.ProcessEnv): Record<string, string> {
-	const extra: Record<string, string> = {};
-	if (!env) return extra;
-	for (const key of [
-		"PI_SESSION_ID",
-		"PI_SESSION_FILE",
-		"PI_PROVIDER",
-		"PI_MODEL",
-		"PI_REASONING_LEVEL",
-	]) {
-		const value = env[key];
-		if (typeof value === "string" && value) extra[key] = value;
-	}
-	return extra;
-}
-
-/** Refuses a bash call whose point is to wait. A handed-off command is
- *  already daemon-owned and its result is steered in automatically, so a
- *  blocking wait belongs to `daemon_tasks result ... wait`, never to a
- *  `sleep`. Only command positions count, so a `sleep` word in an
- *  argument (`grep sleep file`) is not a wait and stays allowed. */
-class SleepGuard {
-	/** Words that still leave `sleep` the first real command word. */
-	private static readonly LAUNCHERS = new Set([
-		"sudo", "nohup", "time", "env", "command", "exec", "timeout",
-	]);
-
-	/** True when any command in the compound line is a sleep call. */
-	blocks(command: string): boolean {
-		return command
-			.split(/\n|[;&|()]+/)
-			.some((segment) => this.sleeps(segment.trim().split(/\s+/)));
-	}
-
-	/** True when the segment's first real word is `sleep`, skipping
-	 *  leading assignments, options, durations, shell keywords, and
-	 *  launchers. */
-	private sleeps(words: string[]): boolean {
-		for (const word of words) {
-			if (!word) continue;
-			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
-			if (/^-/.test(word)) continue;
-			if (/^[0-9.]+[smhd]?$/.test(word)) continue;
-			if (word === "do" || word === "then" || word === "else") continue;
-			if (SleepGuard.LAUNCHERS.has(word)) continue;
-			return word === "sleep";
-		}
-		return false;
-	}
-}
-
-/** The shared guard: stateless, so one instance serves every call. */
-const SLEEP_GUARD = new SleepGuard();
-
-/** The offloading bash backend: submits every command to the daemon and
- *  returns a successful claim at once, so the daemon always owns
- *  execution and no task holds the agent. The submit-armed delivery
- *  watcher waits on the ticket and reports the full result as one steer;
- *  a bash timeout travels with the ticket and is enforced daemon-side.
- *  Falls back to the local shell only when the daemon was never in play.
- *  Owns its fallback backend and its per-call state. */
-class OffloadedBash implements BashOperations {
-	constructor(
-		private readonly localBash: BashOperations,
-		private readonly tasks: DaemonTasks,
-		private readonly policy: Pick<OffloadPolicy, "enabled">,
-		private readonly completions: ToolCompletionCalls,
-	) {}
-
-	private offloadDisabled(): boolean {
-		return !this.policy.enabled();
-	}
-
-	exec: BashOperations["exec"] = async (command, cwd, { onData, signal, timeout, env }) => {
-		if (this.offloadDisabled()) {
-			return this.localBash.exec(command, cwd, { onData, signal, timeout, env });
-		}
-		if (SLEEP_GUARD.blocks(command)) {
-			// A waiting command is a hand-off the agent is trying to bridge
-			// itself. Refuse it before the daemon sees it and name the two
-			// real continuations: keep calling tools, or block with the
-			// task tool.
-			onData(Buffer.from(
-				`[pi-daemon] refused \`sleep\`: a handed-off command is already ` +
-				`daemon-owned, so its result is steered in automatically - keep ` +
-				`calling tools instead. To block for a ticket, call ` +
-				`daemon_tasks result <id> wait=<seconds> (daemon_tasks list ` +
-				`finds the id).\n`));
-			return { exitCode: 1 };
-		}
-		const sessionFile =
-			typeof env?.PI_SESSION_FILE === "string" ? env.PI_SESSION_FILE : null;
-		let id: string;
-		try {
-			id = await this.tasks.submit(
-				sessionFile, cwd, command, sessionEnvExtra(env), timeout);
-		} catch (exc) {
-			if (!(exc instanceof DaemonUnavailable) || !exc.ambiguous) {
-				// Daemon unreachable (contact never established) or a
-				// deterministic refusal: the command never started in
-				// the daemon, so local fallback is safe and exclusive.
-				return this.localBash.exec(command, cwd, { onData, signal, timeout, env });
-			}
-			// Ambiguous: the ticket may already be running. Adopt a
-			// matching recent ticket instead of re-running locally.
-			const adopted = await adoptRecentShellTicket(
-				this.tasks, sessionFile, command);
-			if (adopted === null) {
-				onData(Buffer.from(
-					`[pi-daemon submit outcome unknown; NOT re-running ` +
-					`locally to avoid duplication - check daemon_tasks ` +
-					`list to locate the ticket]\n`));
-				return { exitCode: 1 };
-			}
-			id = adopted;
-		}
-		// Handed off: the ticket is daemon-owned from here. The delivery
-		// watcher armed by submit() waits on it and steers the full result
-		// in before the next model call, so the agent never bridges the
-		// deferral itself. The claim is a success - never the stock tool's
-		// null exit code, which renders as both a failure and a hand-off
-		// the agent could respond to. The claim also advertises the ticket
-		// and its two continuations, so an agent that reaches for a sleep
-		// instead learns it may simply keep calling tools (the result is
-		// steered in) or block explicitly with daemon_tasks result.
-		// Handed off: this call's result is an acknowledgment, so it is marked
-		// pending on the operation it started and a caller that needs the
-		// output can resolve it instead of forwarding the claim. The local
-		// fallback above stays unmarked, which means final.
-		this.completions.pending({ ticket: id });
-		onData(Buffer.from(
-			`[pi-daemon] ticket ${id} taken by the daemon; the result is ` +
-			`steered in automatically.\n` +
-			`Block with daemon_tasks result ${id} wait=<seconds>, or keep ` +
-			`calling commands.\n`));
-		return { exitCode: 0 };
-	};
-}
 export default function (pi: ExtensionAPI) {
 	const exec = (
 		file: string,
@@ -494,7 +333,8 @@ export default function (pi: ExtensionAPI) {
 	// calls own the per-call mark that tells a caller the result it got is
 	// an acknowledgment.
 	const completions = new ToolCompletionCalls();
-	const backend = new OffloadedBash(localBash, tasks, policy, completions);
+	const guard = new SleepGuard();
+	const backend = new OffloadedBash(localBash, tasks, policy, completions, guard);
 
 
 	// bash tool override: same schema, renderers, prompt snippet, and
@@ -576,7 +416,7 @@ export default function (pi: ExtensionAPI) {
 					if (!params.command) {
 						throw new Error("submit needs a command");
 					}
-					if (SLEEP_GUARD.blocks(params.command)) {
+					if (guard.blocks(params.command)) {
 						throw new Error(
 							"[pi-daemon] refused `sleep` in daemon_tasks submit: " +
 							"a ticket whose point is to wait has no work for the " +
