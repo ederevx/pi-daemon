@@ -9,8 +9,6 @@
  * itself carries its own session tag.
  */
 
-import { createHash } from "node:crypto";
-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { SessionName } from "../sessions/session-name.ts";
@@ -44,7 +42,7 @@ export class DelegationRegistry {
 	private readonly given = new Map<string, string[]>();
 	private readonly units = new Map<string, DelegationUnit>();
 	private readonly sessions = new Map<string, DelegatedSession>();
-	private readonly failed = new Set<string>();
+	private readonly failures = new Set<string>();
 	/** When each agent id's launch was answered, so evidence can follow it. */
 	private readonly launchTimes = new Map<string, number>();
 	/** The newest inspection of one name on one node. */
@@ -52,7 +50,7 @@ export class DelegationRegistry {
 	/** The entries on the active branch: evidence must be among them. */
 	private readonly branch = new Set<unknown>();
 
-	private constructor(private readonly sessionId: string) {}
+	private constructor(readonly sessionId: string) {}
 
 	/** The launches and assessments this session file records. */
 	static read(ctx: Pick<ExtensionContext, "sessionManager">): DelegationRegistry {
@@ -115,22 +113,19 @@ export class DelegationRegistry {
 		return this.branch.has(entry);
 	}
 
-	/** The id a unit launches under: the one it has, unless that launch
-	 *  failed or the unit asks for a fresh session. */
-	/** The id a unit launches under: the one it has, unless that launch
-	 *  failed or the unit asks for a fresh session. */
-	current(unitId: string): string | undefined {
-		return this.given.get(unitId)?.at(-1);
+	/** Every agent id a unit was given, oldest first. */
+	ids(unitId: string): readonly string[] {
+		return this.given.get(unitId) ?? [];
 	}
 
-	assign(unitId: string, fresh: boolean): string {
-		const given = this.given.get(unitId) ?? [];
-		const last = given.at(-1);
-		if (last !== undefined && !fresh && !this.failed.has(last)) return last;
-		const tag = createHash("sha256").update(this.sessionId)
-			.digest("hex").slice(0, 8);
-		const base = `${unitId}-${tag}`;
-		return given.length === 0 ? base : `${base}-${given.length + 1}`;
+	/** The newest agent id a unit was given. */
+	current(unitId: string): string | undefined {
+		return this.ids(unitId).at(-1);
+	}
+
+	/** Whether an id's launch was answered as failed. */
+	failed(agentId: string): boolean {
+		return this.failures.has(agentId);
 	}
 
 	/** One assessment's unit ids, so a later assessment reuses them. */
@@ -154,7 +149,7 @@ export class DelegationRegistry {
 		} | undefined;
 		const agentId = answer?.agent?.agentId;
 		if (!agentId) return;
-		if (answer.status === "failed") this.failed.add(agentId);
+		if (answer.status === "failed") this.failures.add(agentId);
 		this.launchTimes.set(agentId, at);
 		if (answer.status !== "spawned") return;
 		const node = answer.agent?.nodeId ?? (details?.argv as string[] | undefined)

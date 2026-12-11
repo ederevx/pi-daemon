@@ -18,8 +18,8 @@ import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import {
 	DelegationContract,
 	type DelegationRequest,
-	type DelegationUnitRequest,
 } from "./contract.ts";
+import { DelegationBinder } from "./binder.ts";
 import type { DelegationLedger, DelegationReceipt } from "./ledger.ts";
 import { DelegationRegistry } from "./registry.ts";
 import { DelegationRoutes } from "./routes.ts";
@@ -39,6 +39,7 @@ export class PreDelegationTool {
 		private readonly sizer: TaskSizer,
 		private readonly contract: DelegationContract,
 		private readonly routes: DelegationRoutes = new DelegationRoutes(),
+		private readonly binder: DelegationBinder = new DelegationBinder(),
 	) {}
 
 	/** Register the tool and its escape declaration. */
@@ -116,7 +117,33 @@ export class PreDelegationTool {
 			throw new Error("pre_delegation must be called directly; a nested " +
 				"call leaves no result on the branch the gate reads.");
 		}
-		const request: DelegationRequest = {
+		const request = this.request(params);
+		const snapshot = this.ledger.snapshot(ctx);
+		const size = this.sizer.measure(ctx, snapshot);
+		const registry = DelegationRegistry.read(ctx);
+		const refusal = this.contract.refusal(request, size, registry);
+		if (refusal !== undefined) {
+			return {
+				content: [{ type: "text", text: refusal }],
+				isError: true,
+				details: {},
+			};
+		}
+		const receipt = this.binder.receipt(request, size, registry);
+		const text = [
+			this.contract.recorded(receipt, size),
+			this.routes.render(receipt, snapshot.receipt, registry),
+			...(snapshot.receipt && !snapshot.compacted
+				? [] : [this.contract.catalog()]),
+		].filter(Boolean).join("\n\n");
+		return {
+			content: [{ type: "text", text }],
+			details: { receipt },
+		};
+	}
+	/** The parameters as the rules read them: trimmed, empty work dropped. */
+	private request(params: DelegationParams): DelegationRequest {
+		return {
 			...params,
 			units: params.units
 				.map((unit) => ({
@@ -129,43 +156,6 @@ export class PreDelegationTool {
 				}))
 				.filter((unit) => unit.work !== ""),
 		};
-		const snapshot = this.ledger.snapshot(ctx);
-		const size = this.sizer.measure(ctx, snapshot);
-		const registry = DelegationRegistry.read(ctx);
-		const refusal = this.contract.refusal(request, size, registry);
-		if (refusal !== undefined) {
-			return {
-				content: [{ type: "text", text: refusal }],
-				isError: true,
-				details: {},
-			};
-		}
-		const receipt: DelegationReceipt = {
-			version: DelegationContract.VERSION,
-			decision: request.decision,
-			units: request.units.map((unit) => ({
-				id: unit.id,
-				work: unit.work,
-				...(request.decision === "split"
-					? { agentId: registry.assign(unit.id, unit.fresh !== undefined) }
-					: {}),
-				...(unit.fresh ? { fresh: unit.fresh } : {}),
-				...(unit.independenceReason
-					? { independenceReason: unit.independenceReason } : {}),
-			})),
-			...(request.exemption ? { exemption: request.exemption } : {}),
-			reason: request.reason,
-			...(size.reading ? { reading: size.reading } : {}),
-		};
-		const text = [
-			this.contract.recorded(receipt, size),
-			this.routes.render(receipt, snapshot.receipt, registry),
-			...(snapshot.receipt && !snapshot.compacted
-				? [] : [this.contract.catalog()]),
-		].filter(Boolean).join("\n\n");
-		return {
-			content: [{ type: "text", text }],
-			details: { receipt },
-		};
 	}
+
 }
