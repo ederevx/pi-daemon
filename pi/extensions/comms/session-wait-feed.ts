@@ -9,6 +9,8 @@
  * replaces that text with everything the wait read.
  */
 
+import { CommsSessionLine } from "./session-wait-line.ts";
+
 /** One activity or state event as a wait page carries it. */
 export interface SessionWaitEvent {
 	type?: string;
@@ -40,7 +42,6 @@ export class SessionWaitFeed {
 	/** Header plus this many lines is pi's collapsed preview, so the live
 	 *  tail is never hidden behind an expand hint. */
 	private static readonly LIVE_LINES = 9;
-	private static readonly LINE_CHARS = 300;
 
 	private readonly lines: string[] = [];
 	private runState: string | undefined;
@@ -62,7 +63,7 @@ export class SessionWaitFeed {
 		for (const event of page.events ?? []) {
 			if (event.type === "activity" && event.kind !== "user")
 				this.active = true;
-			const line = SessionWaitFeed.line(event);
+			const line = CommsSessionLine.of(event);
 			if (line) this.lines.push(line);
 		}
 	}
@@ -83,7 +84,7 @@ export class SessionWaitFeed {
 		const shown = this.lines.slice(-SessionWaitFeed.LIVE_LINES);
 		const text = [
 			`${this.name} (${this.runState ?? "unknown"}, ${this.age()}s)`,
-			...(shown.length ? shown.map(SessionWaitFeed.clip)
+			...(shown.length ? shown.map(CommsSessionLine.clip)
 				: ["(no activity yet)"]),
 		].join("\n");
 		if (text === this.published) return;
@@ -135,57 +136,5 @@ export class SessionWaitFeed {
 	/** The line marking the body lines dropped from the front. */
 	private static omission(count: number): string {
 		return `… ${count} earlier lines omitted`;
-	}
-
-	/** One event as the line a reader sees, or none for a state change. */
-	private static line(event: SessionWaitEvent): string | undefined {
-		switch (event.type) {
-			case "activity":
-				return SessionWaitFeed.activity(event);
-			case "ended":
-				return `ended: ${event.reason ?? "gone"}`;
-			default:
-				return undefined;
-		}
-	}
-
-	private static activity(event: SessionWaitEvent): string {
-		if (event.kind === "gap") {
-			return "(the conversation changed; reading it from its start)";
-		}
-		if (event.elided) {
-			return `${event.kind ?? "activity"} ${event.entryId ?? ""}` +
-				" (elided: too large for a page)";
-		}
-		const text = SessionWaitFeed.clean(event.text);
-		switch (event.kind) {
-			case "user":
-				return `user: ${text}`;
-			case "assistant":
-				return `assistant: ${text}`;
-			case "renamed":
-				return `renamed: ${text}`;
-			case "tool_call":
-				return `→ ${event.tool ?? "tool"}` +
-					(event.args ? ` ${event.args}` : "");
-			case "tool_result":
-				return `← ${event.tool ?? "tool"}` +
-					(event.isError ? " (error)" : "") +
-					(text ? `: ${text}` : "");
-			case "compaction":
-				return "(compacted)";
-			default:
-				return `${event.kind ?? "activity"} ${event.entryId ?? ""}`
-					.trimEnd();
-		}
-	}
-
-	private static clean(text: string | undefined): string {
-		return (text ?? "").replace(/\s+/g, " ").trim();
-	}
-
-	private static clip(line: string): string {
-		return line.length <= SessionWaitFeed.LINE_CHARS ? line
-			: `${line.slice(0, SessionWaitFeed.LINE_CHARS)}…`;
 	}
 }
