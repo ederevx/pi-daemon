@@ -28,11 +28,3 @@ export class EndpointResolver {
 				?? new LegacyEndpoint(this.env, this.platform).path());
 	}
 }
-
-/** The function entry daemon.ts imports. */
-export function resolveEndpointPath(
-	explicit?: string,
-	platform: string = process.platform,
-): string {
-	return new EndpointResolver(process.env, platform).resolve(explicit);
-}
