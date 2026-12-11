@@ -42,14 +42,22 @@ export interface DelegationSnapshot {
 	compacted: boolean;
 }
 
-/** The structural subset of a session entry this module reads. */
+/** The structural subset of a session entry the delegation owners read. */
 export interface BranchEntry {
+	/** The entry's id and its parent, for call ancestry in the transcript. */
+	id?: string;
+	parentId?: string | null;
 	type: string;
+	customType?: string;
+	data?: Record<string, unknown>;
+	details?: Record<string, unknown>;
 	message?: {
 		role?: string;
 		toolName?: string;
+		toolCallId?: string;
 		isError?: boolean;
 		details?: unknown;
+		content?: unknown;
 	};
 }
 
