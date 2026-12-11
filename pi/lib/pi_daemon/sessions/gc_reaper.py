@@ -2,7 +2,10 @@
 
 import json
 import os
+import sys
+import threading
 import time
+import traceback
 import uuid
 
 from ..atomic_state_file import AtomicStateFile
@@ -37,6 +40,7 @@ class GcReaper:
         self._config = config
         self._clock = clock
         self._offers = {}
+        self._lock = threading.RLock()
 
     def directory(self):
         return self._directory
@@ -46,6 +50,10 @@ class GcReaper:
 
     def sweep(self, now=None):
         """Offer the request to every run that is due; return their names."""
+        with self._lock:
+            return self._sweep(now)
+
+    def _sweep(self, now):
         now = self._clock() if now is None else now
         window = self._config.session_reap_idle_hours
         if window <= 0:
@@ -65,47 +73,85 @@ class GcReaper:
         return offered
 
     def acknowledge(self, name, request_id, run=None, generation=None):
-        """Consume the offer this session was given, or refuse it.
+        """Consume the offer in the turn it was raised for, or refuse it.
 
         The identity, the request id and the relay's own activity revision
-        must all still match: a successor under the same name, a viewer
-        that attached meanwhile, or an older offer refuses. A refusal is an
-        answer, not an error, so a client can tell the daemon did not act.
+        must all still match, and the run must still be inside the model
+        turn the offer was raised for: an offer a later turn reached is
+        refused rather than charged to it. A refusal is an answer, not an
+        error, so a client can tell the daemon did not act.
         """
-        offer = self._offers.get(name)
-        if offer is None or offer["requestId"] != request_id \
-                or (run is not None and offer["run"] != run) \
-                or (generation is not None and offer["generation"] != generation):
-            return {"acknowledged": False}
-        if offer.get("claimed"):
+        with self._lock:
+            offer = self._named(name, request_id, run, generation)
+            if offer is None or not self._store.reap_turn(
+                    offer["run"], offer["generation"], offer["turn"]):
+                return {"acknowledged": False}
+            if not offer["claimed"]:
+                if not self._claim(offer):
+                    return {"acknowledged": False}
+                offer["claimed"] = True
+                self._remove(name)
             return {"acknowledged": True, "requestId": request_id}
-        if not self._relay.claim_reap(offer["run"], offer["generation"],
-                                      offer["revision"], request_id):
-            return {"acknowledged": False}
-        if not self._store.mark_reap(offer["run"], offer["generation"]):
-            self._relay.release_reap(offer["run"], offer["generation"],
-                                     request_id)
-            return {"acknowledged": False}
-        offer["claimed"] = True
-        self._remove(name)
-        return {"acknowledged": True, "requestId": request_id}
 
     def release(self, name, request_id, run=None, generation=None):
         """Hand back a claim whose acknowledgement never reached it."""
+        with self._lock:
+            offer = self._named(name, request_id, run, generation)
+            if offer is None:
+                return False
+            released = self._hand_back(offer)
+            self._forget(name)
+            return released
+
+    # -- internals ---------------------------------------------------------
+
+    def _named(self, name, request_id, run, generation):
+        """The offer this acknowledgement names, or none."""
         offer = self._offers.get(name)
         if offer is None or offer["requestId"] != request_id \
                 or (run is not None and offer["run"] != run) \
                 or (generation is not None
                     and offer["generation"] != generation):
-            return False
-        released = self._relay.release_reap(offer["run"], offer["generation"],
-                                            request_id)
-        # A run that stays alive after a failed answer must not seal as
-        # settled by the reason of an ending that never happened.
-        self._store.clear_reap(offer["run"], offer["generation"])
-        self._offers.pop(name, None)
-        self._remove(name)
+            return None
+        return offer
+
+    def _claim(self, offer):
+        """Take the relay claim and the reason together, or neither."""
+        marked = False
+        try:
+            if self._relay.claim_reap(offer["run"], offer["generation"],
+                                      offer["revision"], offer["requestId"]):
+                marked = self._store.mark_reap(
+                    offer["run"], offer["generation"], offer["turn"])
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        if not marked:
+            # A claim that timed out may still land; the relay's queue is in
+            # order, so this release runs behind it.
+            self._hand_back(offer)
+        return marked
+
+    def _hand_back(self, offer):
+        """Give back whatever this offer took, on both sides."""
+        released = False
+        try:
+            released = self._relay.release_reap(
+                offer["run"], offer["generation"], offer["requestId"])
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        try:
+            self._store.clear_reap(offer["run"], offer["generation"])
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
         return released
+
+    def _abandoned(self, offer, candidate, now):
+        """A claimed run that went on living: its ending never came."""
+        if candidate["turn"] > offer["turn"] + 1:
+            return True
+        return candidate["state"] == "idle" \
+            and candidate["since"] is not None \
+            and now - candidate["since"] > self._config.reap_claim_grace
 
     def purge(self):
         """Drop requests a previous run left: no stale offer may fire."""
@@ -113,8 +159,6 @@ class GcReaper:
         parent = os.path.dirname(self._directory)
         for name in RETIRED_REQUEST_DIRS:
             self._discard_directory(os.path.join(parent, name))
-
-    # -- internals ---------------------------------------------------------
 
     @staticmethod
     def _discard_directory(directory):
@@ -139,8 +183,17 @@ class GcReaper:
             # the claim it would inherit belongs to the run that ended.
             self._forget(name)
             current = None
-        if current is not None and current.get("claimed"):
+        if current is not None and current["claimed"]:
+            if self._abandoned(current, candidate, now):
+                self._hand_back(current)
+                self._forget(name)
             return False
+        if current is not None and candidate["state"] == "idle" \
+                and candidate["turn"] > current["turn"]:
+            # Its turn ended unanswered: withdraw the file so a reloaded
+            # extension cannot surface it again. The entry stays, so the
+            # episode is not re-asked.
+            self._remove(name)
         if candidate["phase"] != "running" \
                 or candidate["desired"] != "running" \
                 or candidate["state"] != "idle" \

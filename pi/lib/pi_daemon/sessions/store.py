@@ -247,23 +247,28 @@ class SessionStore:
                 "turn": int(state.get("run") or 0),
             }
 
-    def mark_reap(self, key, generation):
-        """Record a consented reap without changing what the run wants.
+    def reap_turn(self, key, generation, turn):
+        """Whether this run is inside the turn an offer at `turn` raised."""
+        with self._lock:
+            record = self._by_id(key)
+            return record is not None \
+                and record.generation == generation and record.live() \
+                and _answering(self._run_states.get(key), turn)
+
+    def mark_reap(self, key, generation, turn):
+        """Record a consented reap, only inside the turn it was offered to.
 
         The session ends through its own clean shutdown; this only names
         why the run ended, so a stop the daemon asked for and a stop the
-        daemon forced stay distinguishable.
+        daemon forced stay distinguishable. The write lands before memory
+        changes, so a failed one names no ending that was never recorded.
         """
         with self._lock:
-            record = self._by_id(key)
-            if record is None or record.generation != generation \
-                    or not record.live():
+            if not self.reap_turn(key, generation, turn):
                 return False
-            state = self._run_states.get(key)
-            if state is None:
-                return False
+            state = self._run_states[key]
+            self._write_run_state(key, dict(state, stop_reason="reap"))
             state["stop_reason"] = "reap"
-            self._write_run_state(key, state)
             return True
 
     def clear_reap(self, key, generation):
@@ -850,6 +855,12 @@ class SessionStore:
 
 def _announced(state):
     return bool(state.get("announced")) or int(state.get("seq") or 0) > 0
+
+
+def _answering(state, turn):
+    """The one model turn an offer raised at idle turn `turn` started."""
+    return state is not None and state.get("state") in ("busy", "waiting") \
+        and int(state.get("run") or 0) == turn + 1
 
 
 def _canonical(file):
