@@ -199,7 +199,8 @@ class DaemonApplication:
                                     sessions.recorded_file,
                                     sessions.holders, sessions.revivable,
                                     sessions.collect_unheld,
-                                    sessions.prune_records)
+                                    sessions.prune_records,
+                                    sessions.held_files)
         service.start()
         return service
 

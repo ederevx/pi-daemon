@@ -133,6 +133,17 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(self.seal("idle", True, "lost", None)["verdict"],
                          "lost-at-prompt")
 
+    def test_an_abnormal_consented_reap_is_not_settled(self):
+        crashed = self.seal("idle", True, "reap", -9)
+        self.assertEqual((crashed["verdict"], crashed["cause"],
+                          crashed["signal"]),
+                         ("crashed-at-prompt", "signal", "SIGKILL"))
+        died = self.seal("busy", True, "reap", 1)
+        self.assertEqual((died["verdict"], died["cause"]),
+                         ("died-mid-run", "exit"))
+        self.assertNotEqual(self.seal("idle", True, "reap", None)["verdict"],
+                            "settled", "an unobserved exit proves nothing")
+
 
 class IdentityTests(unittest.TestCase):
     def test_a_live_process_matches_itself(self):
@@ -398,6 +409,38 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(other.recover("i-2", skip=[record.id]), 1)
         self.assertFalse(other.get("pi-a").live())
         self.assertIsNone(other.run_state("pi-a")["ended"])
+
+    def test_an_unsealed_exited_run_holds_its_conversation(self):
+        conversation = os.path.join(self.base[0], "wire.jsonl")
+        record, _ = reserve(self.store, name="pi-a", file=conversation)
+        other = SessionStore(os.path.join(self.base[0], "sessions.json"),
+                             os.path.join(self.base[0], "runs"), self.config)
+        other.load()
+        self.assertEqual(other.recover("i-2", skip=[record.id]), 1)
+        self.assertEqual(other.live_files(), set(),
+                         "an exited record announces no live run")
+        self.assertIn(conversation, other.held_files())
+        self.assertEqual(
+            other.collect_unheld([conversation], lambda files: files), [])
+        # The hold is the record's, not the instance's that read it.
+        later = SessionStore(os.path.join(self.base[0], "sessions.json"),
+                             os.path.join(self.base[0], "runs"), self.config)
+        later.load()
+        self.assertIn(conversation, later.held_files())
+        self.assertEqual(
+            later.collect_unheld([conversation], lambda files: files), [])
+
+    def test_a_recovered_run_releases_the_conversation_it_backed(self):
+        conversation = os.path.join(self.base[0], "wire.jsonl")
+        reserve(self.store, name="pi-a", file=conversation)
+        other = SessionStore(os.path.join(self.base[0], "sessions.json"),
+                             os.path.join(self.base[0], "runs"), self.config)
+        other.load()
+        self.assertEqual(other.recover("i-2"), 1)
+        self.assertNotIn(conversation, other.held_files())
+        self.assertEqual(
+            other.collect_unheld([conversation], lambda files: files),
+            [conversation])
 
     def test_a_busy_transition_counts_a_run_once(self):
         reserve(self.store)
@@ -1777,6 +1820,9 @@ class ReapTests(unittest.TestCase):
         self.advance(self.WINDOW + 0.1)
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
+        # The offer stands for the model turn it raised: the run is inside
+        # that turn when it answers.
+        self.settle(record, "busy")
         answer = self.reaper.acknowledge(name, request["requestId"],
                                          record.id, record.generation)
         self.assertEqual(answer, {"acknowledged": True,
@@ -1794,6 +1840,8 @@ class ReapTests(unittest.TestCase):
         self.advance(self.WINDOW + 0.1)
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
+        # The turn answered the offer: only the viewer can refuse it now.
+        self.settle(record, "busy")
         viewer, peer = socket.socketpair()
         self.addCleanup(peer.close)
         self.addCleanup(viewer.close)
@@ -1811,11 +1859,105 @@ class ReapTests(unittest.TestCase):
                                          record.id, record.generation)
         self.assertFalse(answer["acknowledged"])
 
+    def test_a_later_turn_cannot_spend_the_offer(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        # The turn after the offer's own: work this episode never raised.
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        self.settle(record, "busy")
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation)
+        self.assertFalse(answer["acknowledged"], "a stale turn is refused")
+        self.assertIsNone(self.store.stop_reason(record.id))
+        self.assertTrue(self.relay.input(record.id, b"x"),
+                        "a refused offer claims nothing")
+
+    def test_an_ended_turn_cannot_spend_the_offer(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        # The turn the offer raised took its answer: the run is idle again.
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation)
+        self.assertFalse(answer["acknowledged"])
+        self.assertIsNone(self.store.stop_reason(record.id))
+
+    def test_a_failed_mark_gives_the_claim_back(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
+        errors = io.StringIO()
+        with mock.patch.object(sys, "stderr", errors), \
+                mock.patch.object(self.store, "_write_run_state",
+                                  side_effect=OSError("disk full")):
+            answer = self.reaper.acknowledge(name, request["requestId"],
+                                             record.id, record.generation)
+        self.assertFalse(answer["acknowledged"])
+        self.assertIsNone(self.store.stop_reason(record.id),
+                          "an unrecorded ending names no reason")
+        self.assertTrue(self.relay.input(record.id, b"x"),
+                        "a claim that never landed admits input")
+        self.assertIn("disk full", errors.getvalue(),
+                      "the failed write is named")
+        self.assertTrue(os.path.exists(self.reaper.request_path(name)),
+                        "the offer is still the run's to accept")
+
+    def test_a_claim_its_run_outlived_idle_is_handed_back(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
+        self.assertTrue(self.reaper.acknowledge(
+            name, request["requestId"], record.id,
+            record.generation)["acknowledged"])
+        self.settle(record, "idle")
+        grace = self.config.reap_claim_grace
+        # Inside the grace the claim stands: the shutdown it named may be
+        # under way.
+        self.advance(grace / 7200.0)
+        self.assertEqual(self.reaper.sweep(), [])
+        self.assertFalse(self.relay.input(record.id, b"x"),
+                         "a claim inside its grace still fences the run")
+        # Past it the ending never came, and the run takes input again.
+        self.advance(grace / 3600.0)
+        self.assertEqual(self.reaper.sweep(), [])
+        self.assertIsNone(self.store.stop_reason(record.id))
+        self.assertTrue(self.relay.input(record.id, b"x"))
+
+    def test_a_claim_the_run_outlived_is_handed_back(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
+        self.assertTrue(self.reaper.acknowledge(
+            name, request["requestId"], record.id,
+            record.generation)["acknowledged"])
+        self.assertFalse(self.relay.input(record.id, b"x"),
+                         "the claim fences the run while it stands")
+        # The run went on working: the ending the claim named never came.
+        self.settle(record, "idle")
+        self.settle(record, "busy")
+        self.assertEqual(self.reaper.sweep(), [])
+        self.assertIsNone(self.store.stop_reason(record.id))
+        self.assertTrue(self.relay.input(record.id, b"x"),
+                        "an abandoned claim is given back")
+
     def test_the_claim_can_be_handed_back(self):
         record = self.running()
         self.advance(self.WINDOW + 0.1)
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
         self.reaper.acknowledge(name, request["requestId"],
                                 record.id, record.generation)
         self.assertTrue(self.reaper.release(name, request["requestId"]))
@@ -1833,6 +1975,7 @@ class ReapTests(unittest.TestCase):
         self.advance(self.WINDOW + 0.1)
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
         self.reaper.acknowledge(name, request["requestId"],
                                 record.id, record.generation)
         viewer, peer = socket.socketpair()
@@ -1910,6 +2053,7 @@ class ReapTests(unittest.TestCase):
         self.advance(self.WINDOW + 0.1)
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
         self.reaper.acknowledge(name, request["requestId"],
                                 record.id, record.generation)
         # The same conversation returns under the same name and a new run
@@ -1932,6 +2076,7 @@ class ReapTests(unittest.TestCase):
         self.advance(self.WINDOW + 0.1)
         [name] = self.reaper.sweep()
         request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
         self.reaper.acknowledge(name, request["requestId"],
                                 record.id, record.generation)
         self.reaper.release(name, request["requestId"])

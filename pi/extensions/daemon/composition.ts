@@ -27,4 +27,6 @@ export default function (pi: ExtensionAPI) {
 	new SettingsCommand(pi).register();
 	new PurgeCommand(pi, app).register();
 	new SessionHooks(pi, app).install();
+	// Last: the session hooks' listener positions are part of their contract.
+	gcReap.bindTurns();
 }

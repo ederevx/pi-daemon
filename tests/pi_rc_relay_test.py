@@ -318,10 +318,12 @@ class TerminalPresentationTest(unittest.TestCase):
             except OSError:
                 pass
 
-    def _run(self, terminal):
+    def _run(self, terminal, send=b""):
         bridge = pi_rc.Bridge(mock.Mock(), self.relay, "name",
                               terminal=terminal)
         self.addCleanup(bridge.resizer.close)
+        if send:
+            self.peer.sendall(send)
         self.peer.close()
         return bridge.run()
 
@@ -329,12 +331,32 @@ class TerminalPresentationTest(unittest.TestCase):
         terminal = TerminalPresentationTest.FakeTerminal()
         self.assertEqual(self._run(terminal), "closed")
         self.assertEqual(terminal.presentations,
-                         [pi_rc.BRIDGE_TERMINAL_RESET],
-                         "the exact reset, once, after the bridge ended")
-        self.assertIn(b"\x1b[?1049l", terminal.presentations[0],
-                      "the alternate screen is left")
+                         [pi_rc.BRIDGE_END_OUTPUT + pi_rc.BRIDGE_TERMINAL_RESET
+                          + pi_rc.BRIDGE_PARK_CURSOR],
+                         "the baseline, once, after the bridge ended")
         self.assertIn(b"\x1b[?25h", terminal.presentations[0],
                       "the cursor is shown")
+
+    def test_a_main_screen_attach_keeps_its_viewport(self):
+        terminal = TerminalPresentationTest.FakeTerminal()
+        self.assertEqual(self._run(terminal, b"a frame on the main screen"),
+                         "closed")
+        [presentation] = terminal.presentations
+        self.assertNotIn(b"\x1b[2J", presentation, "nothing is erased")
+        self.assertNotIn(b"\x1b[?1049l", presentation,
+                         "a screen never entered is never left")
+        self.assertTrue(presentation.endswith(pi_rc.BRIDGE_PARK_CURSOR),
+                        "the prompt starts below the frame")
+
+    def test_a_session_that_took_the_alternate_screen_leaves_it(self):
+        terminal = TerminalPresentationTest.FakeTerminal()
+        self.assertEqual(self._run(terminal, b"\x1b[?1049hframe"), "closed")
+        [presentation] = terminal.presentations
+        self.assertIn(pi_rc.BRIDGE_LEAVE_ALTERNATE, presentation,
+                      "the alternate screen is left")
+        self.assertNotIn(b"\x1b[2J", presentation, "leaving restores it")
+        self.assertFalse(presentation.endswith(pi_rc.BRIDGE_PARK_CURSOR),
+                         "the restored cursor is not moved")
 
     def test_a_bridge_that_never_took_the_terminal_owes_no_reset(self):
         terminal = TerminalPresentationTest.FakeTerminal(fail=True)
@@ -342,6 +364,32 @@ class TerminalPresentationTest(unittest.TestCase):
             self._run(terminal)
         self.assertEqual(terminal.presentations, [b""],
                          "a failed enter restores without the reset")
+
+    def test_a_session_that_left_the_alternate_screen_is_not_left_again(self):
+        terminal = TerminalPresentationTest.FakeTerminal()
+        self.assertEqual(
+            self._run(terminal, b"\x1b[?1049hframe\x1b[?1049l"), "closed")
+        [presentation] = terminal.presentations
+        self.assertNotIn(pi_rc.BRIDGE_LEAVE_ALTERNATE, presentation)
+        self.assertFalse(presentation.endswith(pi_rc.BRIDGE_PARK_CURSOR))
+
+
+class ScreenTrackerTest(unittest.TestCase):
+    """The tracker reads the bytes the terminal took, and no others."""
+
+    def test_a_sequence_split_across_writes_is_still_read(self):
+        tracker = pi_rc.ScreenTracker()
+        tracker.feed(b"\x1b[?10")
+        self.assertIsNone(tracker.alternate)
+        tracker.feed(b"49h")
+        self.assertTrue(tracker.alternate, "the split sequence was joined")
+        tracker.feed(b"\x1b[?1049l")
+        self.assertFalse(tracker.alternate)
+
+    def test_an_unrelated_mode_never_moves_the_screen(self):
+        tracker = pi_rc.ScreenTracker()
+        tracker.feed(b"\x1b[?25l\x1b[?1000h\x1b[?2026h")
+        self.assertIsNone(tracker.alternate, "only a screen mode counts")
 
 
 class PosixTerminalPresentationTest(unittest.TestCase):
@@ -411,6 +459,7 @@ def main():
         loader.loadTestsFromTestCase(BridgePumpSocketTest),
         loader.loadTestsFromTestCase(BridgeResizeTest),
         loader.loadTestsFromTestCase(TerminalPresentationTest),
+        loader.loadTestsFromTestCase(ScreenTrackerTest),
         loader.loadTestsFromTestCase(PosixTerminalPresentationTest),
     ])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

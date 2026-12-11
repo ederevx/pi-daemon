@@ -62,6 +62,7 @@ RANGES = {
 FLOORS = {
     "gc_idle_hours": 0.0,
     "session_reap_idle_hours": 0.0,
+    "reap_claim_grace": 0.0,
 }
 
 # Fields with a hard upper bound: a longer window is a mistake, not a
@@ -140,6 +141,9 @@ class ServiceConfig:
     # A detached, model-idle session is asked to reap itself after this
     # long; a zero window disables the request, never the session.
     session_reap_idle_hours: float = 1.0
+    # A claimed run that is still idle this long after its last state
+    # change went on living: the ending the claim named never came.
+    reap_claim_grace: float = 60.0
     session_maintenance_interval: float = 60.0
     # A conversation nobody has touched for this long is deleted; a zero
     # window disables deletion rather than expiring everything at once.

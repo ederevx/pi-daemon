@@ -275,10 +275,11 @@ refuses startup rather than starting empty, because an empty registry
 would let a new instance mint names that are still someone's.
 
 A verdict is decided in one place, `RunOutcome.seal`, and the order is
-the contract: daemon stop, then explicit stop, then reload death, then
-lost ownership, then a death mid-run (a signal or a non-zero exit) or
-an exit mid-run, then a crash at the prompt, then an aborted run, then
-`unknown` for a run that never announced itself, and otherwise settled.
+the contract: daemon stop, then explicit stop, then a consented reap that
+exited cleanly (an abnormal one is named by its exit, below), then reload
+death, then lost ownership, then a death mid-run (a signal or a non-zero
+exit) or an exit mid-run, then a crash at the prompt, then an aborted run,
+then `unknown` for a run that never announced itself, and otherwise settled.
 `ended` is the current run's verdict and `history` holds only earlier
 runs: a reopen moves the previous `ended` into `history`, so a death
 and a revive never erase the death and never repeat it. A run is sealed

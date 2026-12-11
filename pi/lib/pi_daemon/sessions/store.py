@@ -129,6 +129,33 @@ class SessionStore:
                 files.add(named)
         return files
 
+    def held_files(self):
+        """Files deletion must leave alone: the live ones, plus those of an
+        exited run nothing has proven over."""
+        with self._lock:
+            return self._held_files_locked()
+
+    def _held_files_locked(self):
+        files = self._live_files_locked()
+        for record in self._sessions.values():
+            if record.live() or not self._unsealed_locked(record):
+                continue
+            for file in (self.file_of(record.name),
+                         _named_file(record.argv, record.dir)):
+                if file:
+                    files.add(file)
+        return files
+
+    def _unsealed_locked(self, record):
+        """Whether an ended record's run may still be one nothing sealed.
+
+        A run state that cannot be read proves no ending, so it holds too.
+        """
+        state = self._run_state_for(record.id)
+        if state is None:
+            return True
+        return bool(state.get("open", not state.get("ended")))
+
     def inspect_snapshot(self, name):
         """One name's run, seal, path and its live paths, in one lock.
 
@@ -162,7 +189,7 @@ class SessionStore:
             }
 
     def collect_unheld(self, files, remove):
-        """Run `remove` over the files no live run can use, under one lock.
+        """Run `remove` over the files no run holds, under one lock.
 
         The holder check and the removal are a single locked step, so a
         reservation published meanwhile keeps its conversation; the caller
@@ -174,7 +201,7 @@ class SessionStore:
         with self._lock:
             if self._pending_selection_locked():
                 return []
-            live = {_canonical(file) for file in self._live_files_locked()}
+            live = {_canonical(file) for file in self._held_files_locked()}
             return list(remove([file for file in files
                                 if _canonical(file) not in live]) or ())
 
@@ -220,23 +247,28 @@ class SessionStore:
                 "turn": int(state.get("run") or 0),
             }
 
-    def mark_reap(self, key, generation):
-        """Record a consented reap without changing what the run wants.
+    def reap_turn(self, key, generation, turn):
+        """Whether this run is inside the turn an offer at `turn` raised."""
+        with self._lock:
+            record = self._by_id(key)
+            return record is not None \
+                and record.generation == generation and record.live() \
+                and _answering(self._run_states.get(key), turn)
+
+    def mark_reap(self, key, generation, turn):
+        """Record a consented reap, only inside the turn it was offered to.
 
         The session ends through its own clean shutdown; this only names
         why the run ended, so a stop the daemon asked for and a stop the
-        daemon forced stay distinguishable.
+        daemon forced stay distinguishable. The write lands before memory
+        changes, so a failed one names no ending that was never recorded.
         """
         with self._lock:
-            record = self._by_id(key)
-            if record is None or record.generation != generation \
-                    or not record.live():
+            if not self.reap_turn(key, generation, turn):
                 return False
-            state = self._run_states.get(key)
-            if state is None:
-                return False
+            state = self._run_states[key]
+            self._write_run_state(key, dict(state, stop_reason="reap"))
             state["stop_reason"] = "reap"
-            self._write_run_state(key, state)
             return True
 
     def clear_reap(self, key, generation):
@@ -823,6 +855,12 @@ class SessionStore:
 
 def _announced(state):
     return bool(state.get("announced")) or int(state.get("seq") or 0) > 0
+
+
+def _answering(state, turn):
+    """The one model turn an offer raised at idle turn `turn` started."""
+    return state is not None and state.get("state") in ("busy", "waiting") \
+        and int(state.get("run") or 0) == turn + 1
 
 
 def _canonical(file):

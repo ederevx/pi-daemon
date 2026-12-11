@@ -15,7 +15,8 @@ RUN_ABORTED = "run-aborted"
 UNKNOWN_RUN = "unknown"
 SETTLED = "settled"
 
-CAUSES = ("daemon", "reload", "signal", "exit", "unknown", "abort", "lost")
+CAUSES = ("daemon", "reload", "signal", "exit", "unknown", "abort", "lost",
+          "reap")
 
 
 # The names a signalled exit is reported under. Windows knows only a handful
@@ -53,7 +54,9 @@ class RunOutcome:
             return DAEMON_STOPPED, "daemon"
         if reason in ("stop", "purge"):
             return STOPPED, "daemon"
-        if reason == "reap":
+        # Consent names a clean ending only; an abnormal exit falls through
+        # to the verdict it earns.
+        if reason == "reap" and not abnormal:
             return SETTLED, "reap"
         if reason == "reload":
             return RELOAD_DEATH, "reload"

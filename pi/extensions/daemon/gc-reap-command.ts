@@ -7,7 +7,9 @@ import { RuntimeLayout } from "./paths.ts";
 
 /** Owns the daemon's reap offer and the `daemon_gc_reap` tool. */
 export class GcReapCommand {
-	private pending: string | null = null;
+	/** The surfaced offer, and whether the run carrying it has begun. */
+	private pending: { requestId: string; bound: boolean } | null = null;
+	private running = false;
 	private readonly watcher: GcReapWatcher;
 
 	constructor(
@@ -19,7 +21,7 @@ export class GcReapCommand {
 				// The turn this starts publishes its own busy state through
 				// the agent_start hook, so the record never reads idle while
 				// the agent answers the offer.
-				this.pending = requestId;
+				this.pending = { requestId, bound: this.running };
 				// A custom message, not a user prompt: pi takes an object
 				// here, and a bare string reaches the model as an empty turn.
 				void this.pi.sendMessage({
@@ -40,11 +42,25 @@ export class GcReapCommand {
 	start(): void {
 		this.pi.on("session_start", async () => {
 			this.pending = null;
+			this.running = false;
 			this.watcher.start();
 		});
 		this.pi.on("session_shutdown", async () => {
 			this.pending = null;
 			this.watcher.stop();
+		});
+	}
+
+	/** Tie an offer to one agent run. Registered after the session hooks,
+	 *  whose listener positions are part of their contract. */
+	bindTurns(): void {
+		this.pi.on("agent_start", async () => {
+			this.running = true;
+			if (this.pending) this.pending.bound = true;
+		});
+		this.pi.on("agent_settled", async () => {
+			this.running = false;
+			if (this.pending?.bound) this.pending = null;
 		});
 	}
 
@@ -64,8 +80,11 @@ export class GcReapCommand {
 			],
 			parameters: Type.Object({}),
 			execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => {
-				const requestId = this.pending;
-				if (!requestId) {
+				// Taken before the answer: one offer, one attempt. A refusal
+				// hands the claim back, so nothing is left to retry.
+				const offer = this.pending;
+				this.pending = null;
+				if (!offer) {
 					return {
 						content: [{
 							type: "text",
@@ -74,7 +93,7 @@ export class GcReapCommand {
 						details: undefined,
 					};
 				}
-				if (!await this.app.acknowledgeGcReap(requestId)) {
+				if (!await this.app.acknowledgeGcReap(offer.requestId)) {
 					return {
 						content: [{
 							type: "text",
@@ -84,7 +103,6 @@ export class GcReapCommand {
 						details: undefined,
 					};
 				}
-				this.pending = null;
 				ctx.shutdown();
 				return {
 					content: [{ type: "text", text: "reaping this session" }],

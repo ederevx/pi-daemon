@@ -283,7 +283,11 @@ hosted session backs, so pi-daemon remains the owner of cleanup; a
 conversation a live session holds is left to the ask-only reaper. The
 sweep is off by default (`PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC` together with
 `PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE`, both of which the timer needs) and takes
-bounded, oldest-first batches; it only ever considers a conversation a
+bounded, oldest-first batches; where the owner turns both on they stay on,
+because the timer is the intended owner of the sweep and what keeps it safe
+is that it judges every file again at its removal. The batch bound counts the
+deletions a pass makes, so a file that cannot be taken holds no other back;
+it only ever considers a conversation a
 stopped record still backs, so one this daemon never hosted is left to
 its owner, and `transcriptGcExclusive` is what lets the timer rather
 than a review delete those candidates. A platform without descriptor-relative
