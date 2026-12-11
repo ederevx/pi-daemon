@@ -841,6 +841,8 @@ test("one independent audit launches at any size", async () => {
   const accepted = await assessed(pi, session, audit);
   assertEq(accepted.details.receipt.units.length, 1, "one unit is the split");
   const [id] = agentIds(accepted);
+  assert(typeof id === "string" && id.trim().length > 0,
+    "the audit split assigns a nonempty agent id");
   assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: id } },
     session.ctx()), undefined, "the audit's id launches");
   assertMatches(pi.gate({ toolName: "comms_spawn",
