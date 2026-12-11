@@ -29,14 +29,14 @@ export interface DelegatedSession {
 }
 
 /** What an inspection of one name found, and where it was taken. */
-interface Inspection {
-	at: number;
-	name: string;
-	node?: string;
-	run?: string;
-	conversation?: string;
+export interface Inspection {
+	readonly at: number;
+	readonly name: string;
+	readonly node?: string;
+	readonly run?: string;
+	readonly conversation?: string;
 	/** The entry it came from, so a branch without it cannot cite it. */
-	entry?: unknown;
+	readonly entry?: unknown;
 }
 
 export class DelegationRegistry {
@@ -46,7 +46,7 @@ export class DelegationRegistry {
 	private readonly sessions = new Map<string, DelegatedSession>();
 	private readonly failed = new Set<string>();
 	/** When each agent id's launch was answered, so evidence can follow it. */
-	private readonly launchedAt = new Map<string, number>();
+	private readonly launchTimes = new Map<string, number>();
 	/** The newest inspection of one name on one node. */
 	private readonly inspections = new Map<string, Inspection>();
 	/** The entries on the active branch: evidence must be among them. */
@@ -79,21 +79,6 @@ export class DelegationRegistry {
 		return registry;
 	}
 
-	/** Whether an inspection taken after this id's launch proved it gone:
-	 *  no live run under that name on that node, and no conversation left.
-	 *  A launch whose node is unknown cannot be proved gone from here. */
-	gone(agentId: string): boolean {
-		const session = this.sessions.get(agentId);
-		const launched = this.launchedAt.get(agentId);
-		if (!session || session.node === undefined || launched === undefined) {
-			return false;
-		}
-		const seen = this.inspections.get(DelegationRegistry.key(session));
-		if (seen === undefined || seen.at <= launched) return false;
-		return seen.entry !== undefined && this.branch.has(seen.entry)
-			&& seen.run === "inactive" && seen.conversation === "absent";
-	}
-
 	/** The session a unit's current id launched, if it did. */
 	running(unitId: string): DelegatedSession | undefined {
 		const agentId = this.given.get(unitId)?.at(-1);
@@ -113,6 +98,21 @@ export class DelegationRegistry {
 	/** Every session this conversation launched that settled. */
 	all(): DelegatedSession[] {
 		return [...this.sessions.values()];
+	}
+
+	/** Where in the file an id's launch was answered. */
+	launchedAt(agentId: string): number | undefined {
+		return this.launchTimes.get(agentId);
+	}
+
+	/** The newest inspection of a session's name on that session's node. */
+	inspectionOf(session: DelegatedSession): Inspection | undefined {
+		return this.inspections.get(DelegationRegistry.key(session));
+	}
+
+	/** Whether an entry is on the active branch. */
+	onBranch(entry: unknown): boolean {
+		return this.branch.has(entry);
 	}
 
 	/** The id a unit launches under: the one it has, unless that launch
@@ -155,7 +155,7 @@ export class DelegationRegistry {
 		const agentId = answer?.agent?.agentId;
 		if (!agentId) return;
 		if (answer.status === "failed") this.failed.add(agentId);
-		this.launchedAt.set(agentId, at);
+		this.launchTimes.set(agentId, at);
 		if (answer.status !== "spawned") return;
 		const node = answer.agent?.nodeId ?? (details?.argv as string[] | undefined)
 			?.find((word) => word.startsWith("--at="))

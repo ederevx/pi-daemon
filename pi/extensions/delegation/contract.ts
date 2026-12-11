@@ -9,6 +9,7 @@
 
 import type { DelegationReceipt, DelegationUnit } from "./ledger.ts";
 import type { DelegatedSession, DelegationRegistry } from "./registry.ts";
+import { DelegationReplacement } from "./replacement.ts";
 import { DelegationRoutes } from "./routes.ts";
 import type { TaskSize } from "./task-size.ts";
 
@@ -68,6 +69,11 @@ export class DelegationContract {
 			"asks or the task changes. Call it after the session's other " +
 			"prerequisites, whose reading otherwise counts as growth.";
 	}
+
+	constructor(
+		private readonly replacement: DelegationReplacement =
+			new DelegationReplacement(),
+	) {}
 
 	/** The catalogue a branch reads on its first assessment. */
 	catalog(): string {
@@ -156,8 +162,8 @@ export class DelegationContract {
 		if (request.units.length === 0) {
 			return "pre_delegation: name at least one unit of the task.";
 		}
-		const freshFault = this.freshFault(request, registry);
-		if (freshFault !== undefined) return freshFault;
+		const unproven = this.replacement.refusal(request, registry);
+		if (unproven !== undefined) return unproven;
 		const held = request.units.filter((unit) => registry.running(unit.id));
 		const ready = request.units.filter((unit) => unit.after.length === 0);
 		const parallel = ready.length >= DelegationContract.PARALLEL;
@@ -229,46 +235,6 @@ export class DelegationContract {
 				`${exemption}.`,
 			`Measured: ${this.figure(size)}.`,
 		].join("\n");
-	}
-
-	/** Why a replacement claim is not allowed, or undefined when it stands. */
-	private freshFault(
-		request: DelegationRequest,
-		registry: DelegationRegistry,
-	): string | undefined {
-		for (const unit of request.units) {
-			if (unit.fresh === undefined) {
-				if (unit.independenceReason !== undefined) {
-					return `pre_delegation: ${unit.id} gives an independence reason ` +
-						"without asking for a fresh session: name fresh " +
-						"\"independent-audit\".";
-				}
-				continue;
-			}
-			if (unit.fresh === "independent-audit") {
-				if (!unit.independenceReason?.trim()) {
-					return `pre_delegation: ${unit.id} asks for an independent audit, so ` +
-						"it needs independenceReason: what the work must not learn from " +
-						"the session it replaces.";
-				}
-				continue;
-			}
-			if (unit.independenceReason !== undefined) {
-				return `pre_delegation: ${unit.id} asks for a gone session, not an ` +
-					"independent one; drop independenceReason.";
-			}
-			const agentId = registry.current(unit.id);
-			if (agentId === undefined || !registry.gone(agentId)) {
-				const session = agentId === undefined ? undefined
-					: registry.session(agentId);
-				return `pre_delegation: ${unit.id} claims its session is gone, but no ` +
-					"inspection after its launch showed it inactive with no " +
-					"conversation. Call comms_reach action \"inspect\" on " +
-					`${session ? `name "${session.name}"` : "the unit's session"} and ` +
-					"repeat with fresh: gone.";
-			}
-		}
-		return undefined;
 	}
 
 	/** The reason a duplicate launch is refused. */
