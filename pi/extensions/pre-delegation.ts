@@ -23,5 +23,5 @@ export default function (pi: ExtensionAPI) {
 	const contract = new DelegationContract();
 	new PreDelegationTool(ledger, sizer, contract).register(pi);
 	new DelegationGate(policy, ledger, sizer, contract).register(pi);
-	new ReuseGate(policy, contract).register(pi);
+	new ReuseGate(policy, contract, ledger, sizer).register(pi);
 }

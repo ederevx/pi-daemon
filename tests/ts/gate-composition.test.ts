@@ -416,7 +416,7 @@ async function registerOwners(
 				const delegation = new DelegationContract();
 				new PreDelegationTool(ledger, sizer, delegation).register(host as any);
 				new DelegationGate(policy, ledger, sizer, delegation).register(host as any);
-				new ReuseGate(policy, delegation).register(host as any);
+				new ReuseGate(policy, delegation, ledger, sizer).register(host as any);
 				break;
 			}
 			case "memory": {
