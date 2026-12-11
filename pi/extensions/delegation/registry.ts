@@ -32,9 +32,9 @@ export interface DelegatedSession {
 	peerTarget?: string;
 	/** The parent address the launch was opened for. */
 	parent?: { agentId?: string; nodeId?: string };
-	/** The final report it sent, matched to its persisted envelope. */
+	/** The report its close is owed for. */
 	report?: { messageId: string; at: number };
-	/** The one notice already written for this launch, so it never repeats. */
+	/** The one notice already written for that report. */
 	noticeAt?: number;
 	/** The latest close attempt: only `ended` settles the unit. */
 	stop?: {
@@ -73,6 +73,12 @@ interface CloseEvidence {
 	reason?: string;
 }
 
+/** One piece of close evidence, in the order the file carries it. */
+type Evidence =
+	| { readonly at: number; readonly report: Report }
+	| { readonly at: number; readonly close: CloseEvidence }
+	| { readonly at: number; readonly notice: string };
+
 export class DelegationRegistry {
 	/** Every agent id a unit was given, oldest first. */
 	private readonly given = new Map<string, string[]>();
@@ -109,9 +115,7 @@ export class DelegationRegistry {
 		const calls: Array<{
 			id: string; name?: string; args?: Record<string, unknown>; at: number;
 		}> = [];
-		const reports: Report[] = [];
-		const closes: CloseEvidence[] = [];
-		const notices = new Map<string, number>();
+		const evidence: Evidence[] = [];
 		for (const [at, entry] of entries.entries()) {
 			const message = entry.message;
 			if (entry.type === "message" && message?.role === "assistant") {
@@ -120,14 +124,14 @@ export class DelegationRegistry {
 			}
 			if (entry.type === "custom" && entry.customType === COMMS_LOG) {
 				const report = registry.report(entry, at);
-				if (report) reports.push(report);
+				if (report) evidence.push({ at, report });
 				continue;
 			}
 			if (entry.type === "custom_message"
 				&& entry.customType === DelegationContract.CLOSE_NOTICE) {
 				const agentId = (entry.details as { agentId?: unknown } | undefined)
 					?.agentId;
-				if (typeof agentId === "string") notices.set(agentId, at);
+				if (typeof agentId === "string") evidence.push({ at, notice: agentId });
 				continue;
 			}
 			if (entry.type !== "message" || message?.role !== "toolResult") continue;
@@ -141,14 +145,14 @@ export class DelegationRegistry {
 			}
 			if (message.toolName === "session_stop") {
 				const close = registry.close(message, at, entry, byId, calls);
-				if (close) closes.push(close);
+				if (close) evidence.push({ at, close });
 			}
 			if (message.toolName === DelegationContract.TOOL && !message.isError) {
 				registry.receipt(details?.receipt as
 					DelegationReceipt | undefined);
 			}
 		}
-		registry.settle(reports, closes, notices);
+		registry.settle(evidence);
 		return registry;
 	}
 
@@ -438,43 +442,58 @@ export class DelegationRegistry {
 			? args as Record<string, unknown> : undefined;
 	}
 
-	/** Apply report, notice and close evidence to the launches they name. */
-	private settle(
-		reports: Report[],
-		closes: CloseEvidence[],
-		notices: Map<string, number>,
-	): void {
-		for (const report of reports) {
-			const session = this.sessions.get(report.agentId);
-			if (!session || session.unit === undefined) continue;
-			if (session.node && report.node && session.node !== report.node) {
+	/** Apply report, notice and close evidence in the order it was written. */
+	private settle(evidence: readonly Evidence[]): void {
+		for (const item of evidence) {
+			if ("notice" in item) {
+				const session = this.sessions.get(item.notice);
+				if (session && session.noticeAt === undefined) {
+					session.noticeAt = item.at;
+				}
 				continue;
 			}
-			if (session.parent?.agentId !== undefined
-				&& report.to?.agentId !== undefined
-				&& session.parent.agentId !== report.to.agentId) continue;
-			if (session.parent?.nodeId !== undefined
-				&& report.to?.nodeId !== undefined
-				&& session.parent.nodeId !== report.to.nodeId) continue;
-			const lower = this.spawnAt.get(report.agentId)
-				?? this.launchTimes.get(report.agentId) ?? 0;
-			if (report.at < lower) continue;
-			session.report ??= { messageId: report.messageId, at: report.at };
+			if ("report" in item) {
+				this.applyReport(item.report);
+				continue;
+			}
+			this.applyClose(item.close);
 		}
-		for (const [agentId, at] of notices) {
-			const session = this.sessions.get(agentId);
-			if (session && session.noticeAt === undefined) session.noticeAt = at;
+	}
+
+	/** One report: the first, or a new envelope after a confirmed close,
+	 *  owes a close. */
+	private applyReport(report: Report): void {
+		const session = this.sessions.get(report.agentId);
+		if (!session) return;
+		if (session.node && report.node && session.node !== report.node) return;
+		if (session.parent?.agentId !== undefined
+			&& report.to?.agentId !== undefined
+			&& session.parent.agentId !== report.to.agentId) return;
+		if (session.parent?.nodeId !== undefined
+			&& report.to?.nodeId !== undefined
+			&& session.parent.nodeId !== report.to.nodeId) return;
+		const lower = this.spawnAt.get(report.agentId)
+			?? this.launchTimes.get(report.agentId) ?? 0;
+		if (report.at < lower) return;
+		if (session.report?.messageId === report.messageId) return;
+		if (session.report !== undefined && session.stop?.state !== "ended") {
+			return;
 		}
-		for (const close of closes) {
-			const session = this.sessions.get(close.agentId);
-			if (!session || session.stop?.state === "ended") continue;
-			session.stop = close.ended
-				? { at: close.at, state: "ended" }
-				: close.error !== undefined
-					? { at: close.at, state: "refused",
-						reason: close.reason ?? close.error }
-					: { at: close.at, state: "pending" };
-		}
+		session.report = { messageId: report.messageId, at: report.at };
+		session.stop = undefined;
+		session.noticeAt = undefined;
+	}
+
+	/** One close: the first confirmation of an ended run stands. */
+	private applyClose(close: CloseEvidence): void {
+		const session = this.sessions.get(close.agentId);
+		if (!session || session.stop?.state === "ended") return;
+		session.stop = close.ended
+			? { at: close.at, state: "ended" }
+			: close.error !== undefined
+				? { at: close.at, state: "refused",
+					reason: close.reason ?? close.error }
+				: { at: close.at, state: "pending" };
 	}
 
 	/** One reach outcome on the branch: an inspection says what it found,

@@ -38,7 +38,7 @@ export interface DelegationRequest {
 
 export class DelegationContract {
 	/** Bump when the terms change; receipts of an older version stop counting. */
-	static readonly VERSION = 6;
+	static readonly VERSION = 7;
 	/** The one tool that records an assessment. */
 	static readonly TOOL = "pre_delegation";
 	/** The custom message that carries the one close notice. */
@@ -75,9 +75,9 @@ export class DelegationContract {
 	static closeInstruction(session: DelegatedSession): string {
 		if (session.peerTarget !== undefined) {
 			return `Delegated agent "${session.agentId}" reported from node ` +
-				`"${session.peerTarget}". This session's session_stop can only address the ` +
-				"local daemon. The unit stays unsettled until a stop on the owning " +
-				"node is confirmed.";
+				`"${session.peerTarget}". A stop here can only address the ` +
+				"local daemon. The unit stays unsettled until a stop on the " +
+				"owning node is confirmed.";
 		}
 		const stop = session.stop?.state;
 		const tail = stop === "pending"
@@ -176,9 +176,11 @@ export class DelegationContract {
 			"  share of the model's window since the last assessment, or the ",
 			"  conversation was compacted. Keeping a large task then needs an ",
 			"  exemption.",
-			"- comms_spawn is refused only for an agent id this conversation " +
-				"already launched. Nothing else is blocked, and a session " +
-				"started by comms_spawn is exempt until it is reopened.",
+			"- comms_spawn is refused for an id this conversation already launched, " +
+				"for an id no accepted split assigned, or while the work has outgrown " +
+				"its last assessment. A reported unit refuses its own spawn, send and " +
+				"reopen until it is closed. A session comms_spawn started owes every " +
+				"launch it makes the same close.",
 		].join("\n");
 	}
 

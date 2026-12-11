@@ -1252,6 +1252,48 @@ test("a reported launch earns one close notice and the close silences it", async
   assertEq(boundary(pi, session), undefined, "the close silences the notice");
 });
 
+test("a report after a confirmed close reopens the launch and is noticed once", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  const answer = await assessed(pi, session, SPLIT);
+  const [one] = agentIds(answer);
+  session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
+    session: { name: one } });
+  session.report(one, "report", "m-1");
+  assertEq(boundary(pi, session)?.entries?.length, 1, "the first report is noticed");
+
+  session.stop(one);
+  assertEq(boundary(pi, session), undefined, "the close silences it");
+
+  session.report(one, "report", "m-2");
+  assertEq(boundary(pi, session)?.entries?.length, 1,
+    "the reopened launch earns its own notice");
+  assertEq(boundary(pi, session), undefined, "and that notice never repeats");
+});
+
+test("a spawned parent owes its launches a close without a receipt", async () => {
+  const { pi } = owner();
+  const session = new Session();
+  for (const agentId of ["child", "open-child"]) {
+    session.spawn({ status: "spawned", agent: { agentId, nodeId: "local" },
+      session: { name: agentId } });
+  }
+  session.report("child");
+  await withEnv({ PI_COMMS_SPAWN_ID: "spawn-1" }, () => {
+    assertEq(boundary(pi, session)?.entries?.length, 1, "the report is noticed");
+    assertEq(boundary(pi, session), undefined, "once");
+    assert(pi.gate({ toolName: "comms_send", input: { to: "child" } },
+      session.ctx())?.block, "a continuation waits for the close");
+    assertEq(pi.gate({ toolName: "comms_send", input: { to: "open-child" } },
+      session.ctx()), undefined, "an unreported launch is untouched");
+    assertEq(pi.gate({ toolName: "comms_spawn", input: { agentId: "other" } },
+      session.ctx()), undefined, "a new launch stays possible");
+    session.stop("child");
+    assertEq(pi.gate({ toolName: "comms_send", input: { to: "child" } },
+      session.ctx()), undefined, "the close settles it");
+  });
+});
+
 test("an unclosed reported launch unsettles the unit and blocks its reuse", async () => {
   const { pi } = owner();
   const session = new Session();
@@ -1420,6 +1462,7 @@ test("a sibling call with the same id never attributes a stop", async () => {
   session.spawn({ status: "spawned", agent: { agentId: two, nodeId: "local" },
     session: { name: two } });
   const root = session.branch.at(-1).id;
+  session.report(one);
   session.callTool("same", "session_stop", { name: one });
   session.append({ type: "message", message: { role: "assistant",
     content: [{ type: "toolCall", id: "same", name: "session_stop",
@@ -1427,7 +1470,6 @@ test("a sibling call with the same id never attributes a stop", async () => {
   session.append({ type: "message", message: { role: "toolResult",
     toolName: "session_stop", toolCallId: "same", isError: false,
     details: { ok: true, name: one, ended: true } } });
-  session.report(one);
   const reuse = await assess(pi, session.ctx(), SPLIT);
   assert(!reuse.isError, "the stop on the same branch closes the launch");
   assertEq(boundary(pi, session), undefined,
