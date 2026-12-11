@@ -16,7 +16,7 @@ import {
 	type SettingsListTheme,
 } from "@earendil-works/pi-tui";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
-import type { Notify, SettingRow, SettingsChange, ViewTheme } from "./presenter.ts";
+import type { Notify, SettingRow, SettingsChange, ViewTheme } from "./types.ts";
 
 export class DaemonSettingsView extends Container {
 	private readonly list: SettingsList;
@@ -49,7 +49,8 @@ export class DaemonSettingsView extends Container {
 		try {
 			this.list.handleInput(data);
 		} catch (err) {
-			this.onFailure(err instanceof Error ? err.message : String(err), "error");
+			this.onFailure(
+				err instanceof Error ? err.message : String(err), "error");
 		}
 	}
 

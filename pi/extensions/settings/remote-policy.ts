@@ -1,30 +1,37 @@
 /**
- * pi-daemon - effective remote-work guard policy.
+ * pi-daemon — effective remote-work policy.
  *
- * One responsibility: answer whether the remote-work guard is on,
- * resolving `PI_REMOTE_GUARD` and then `piDaemon.remoteGuard.enabled` on
- * every decision and never caching either. The guard is on by default:
+ * One responsibility: answer whether remote work is refused, resolving
+ * `PI_REMOTE_GUARD`, then `piDaemon.remoteGuard.enabled`, then enabled on
+ * every decision and never caching either. A local file transfer stays
+ * allowed because copying artifacts is not remote work; an interactive
  * ssh leaving this host is transport for artifacts, not for work.
  */
 
+import { FlagPolicy } from "./flag-policy.ts";
 import { SettingsStore } from "./store.ts";
 
 export class RemotePolicy {
+	static readonly DEFAULTS = Object.freeze({ enabled: true } as const);
+	static readonly ENV = Object.freeze({
+		enabled: "PI_REMOTE_GUARD",
+	} as const);
+
+	private readonly flag: FlagPolicy;
+
 	constructor(
-		private readonly store: Pick<SettingsStore, "section"> =
-			new SettingsStore(),
-	) {}
+		store: Pick<SettingsStore, "section"> = new SettingsStore(),
+	) {
+		this.flag = new FlagPolicy(store, {
+			env: RemotePolicy.ENV.enabled,
+			section: "remoteGuard",
+			fallback: RemotePolicy.DEFAULTS.enabled,
+		});
+	}
 
 	/** Whether the guard is enabled: `PI_REMOTE_GUARD` (any non-empty
 	 *  value other than `off`) then the setting, then enabled. */
 	enabled(): boolean {
-		const env = process.env.PI_REMOTE_GUARD;
-		if (env !== undefined && env !== "") return env !== "off";
-		const guard = this.store.section().remoteGuard;
-		if (!guard || typeof guard !== "object" || Array.isArray(guard)) {
-			return true;
-		}
-		const value = (guard as Record<string, unknown>).enabled;
-		return typeof value === "boolean" ? value : true;
+		return this.flag.enabled();
 	}
 }
