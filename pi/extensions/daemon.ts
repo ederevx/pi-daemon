@@ -3,7 +3,7 @@
  * The composition and event order move here as each owner lands.
  */
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, watch } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -15,169 +15,20 @@ import { CommsMessageLog } from "./comms/message-log.ts";
 import { CommsTools } from "./comms/tools.ts";
 import { CommsPolicy } from "./settings/comms-policy.ts";
 import { DaemonSettingsPresenter } from "./settings/presenter.ts";
-import { RunStatePublisher } from "./session-state/publisher.ts";
 import { RcBackground } from "./daemon/background.ts";
-import { RuntimeLayout, stateHome, reloadSignalDir } from "./daemon/paths.ts";
+import { commandArgs } from "./daemon/command-args.ts";
+import { RuntimeLayout, stateHome } from "./daemon/paths.ts";
 import { ProcessRunner } from "./daemon/process-runner.ts";
+import { ReloadCommand } from "./daemon/reload-command.ts";
 
 export { RcBackground } from "./daemon/background.ts";
+export { commandArgs };
 export { HandoverHold } from "./daemon/handover.ts";
 export { windowlessCandidates } from "./daemon/interpreter.ts";
 export { resolvePiRc, stateHome, reloadSignalDir } from "./daemon/paths.ts";
 export { ProcessRunner };
+export { HostedReloadWatcher } from "./daemon/reload-watcher.ts";
 export { DaemonSupervisor } from "./daemon/supervisor.ts";
-
-/** A token-stamped reload request the daemon left for this session. */
-interface ReloadSignal {
-	token?: unknown;
-	run?: unknown;
-	generation?: unknown;
-}
-
-/** Watches the daemon's reload requests for this run and turns one into
- *  pi's own programmatic reload, without the daemon typing "/reload".
- *
- *  The daemon writes <state>/extensions-reload/<session>/<round>.json
- *  carrying that round's token, the run it is for (id and generation),
- *  and then waits briefly for the file to disappear. This class watches
- *  the directory and, for a request that names its own run, queues
- *  `/daemon-reload --signal <round>`; the handler then removes exactly
- *  that file and only then runs pi's own reload. Whichever side removes
- *  the file first owns the action - the daemon's claim is what lets it
- *  fall back to typing /reload - and a round's pathname is unique, so
- *  neither side can delete or answer another round's request. A request
- *  naming another run is left alone: a successor that took the session
- *  name must never answer its predecessor's reload. Consumed rounds
- *  never fire again, and the watcher is session-scoped: it is stopped on
- *  every session_shutdown and re-armed by the next session_start, which
- *  re-scans the directory so a round a reload left on disk is answered. */
-export class HostedReloadWatcher {
-	private watcher: ReturnType<typeof watch> | null = null;
-	/** Token observed but not yet consumed by the reload command. */
-	pendingToken: string | null = null;
-	/** Last token actually consumed; a repeat can never fire twice. */
-	private lastConsumed: string | null = null;
-
-	constructor(
-		private readonly signalDir: string,
-		private readonly queueReload: (token: string) => void,
-		private readonly run: string = process.env.PI_DAEMON_RUN_ID || "",
-		private readonly generation: string =
-			process.env.PI_DAEMON_RUN_GENERATION || "",
-	) {}
-
-	/** Watch the signal directory; a request written before this point
-	 *  (between daemon write and watcher registration) is picked up by
-	 *  the scan. No-op outside hosting (empty signal path). */
-	start(): void {
-		if (!this.signalDir) return;
-		this.stop();
-		try {
-			mkdirSync(this.signalDir, { recursive: true });
-			// Watch first, then scan: a request written between the two
-			// is either already on disk for the scan or arrives as an
-			// event, so neither order can lose it between them.
-			this.watcher = watch(this.signalDir, () => this.peek());
-			this.peek();
-		} catch {
-			this.watcher = null;
-		}
-	}
-
-	/** Stop watching (session_shutdown): never leaves a leaked watcher
-	 *  behind when the runtime is torn down for quit, reload, or a
-	 *  session switch. */
-	stop(): void {
-		if (this.watcher === null) return;
-		try {
-			this.watcher.close();
-		} catch {
-			// Already gone.
-		}
-		this.watcher = null;
-		this.pendingToken = null;
-	}
-
-	get watching(): boolean {
-		return this.watcher !== null;
-	}
-
-	/** Read the requests and, for the first one for this run, record its
-	 *  token and queue the command carrying it. The file stays on disk:
-	 *  the removal is the daemon's consumption ack, so a command that
-	 *  never runs degrades to the daemon's PTY-typing fallback instead of
-	 *  a silently lost reload. */
-	private peek(): void {
-		for (const token of this.pendingTokens()) {
-			this.pendingToken = token;
-			this.queueReload(token);
-			return;
-		}
-	}
-
-	/** Every request for this run the session has not answered yet. */
-	private pendingTokens(): string[] {
-		let entries: string[];
-		try {
-			entries = readdirSync(this.signalDir);
-		} catch {
-			return []; // gone or unreadable: nothing pending
-		}
-		const tokens: string[] = [];
-		for (const entry of entries) {
-			if (!entry.endsWith(".json")) continue;
-			const token = entry.slice(0, -".json".length);
-			if (token === this.lastConsumed || token === this.pendingToken) {
-				continue;
-			}
-			if (this.mine(this.readRequest(token))) tokens.push(token);
-		}
-		return tokens;
-	}
-
-	/** A request belongs to this run only when it names it: an unhosted
-	 *  runtime has no identity and answers nothing. */
-	private mine(request: ReloadSignal | null): boolean {
-		if (request === null || !this.run || !this.generation) return false;
-		return request.run === this.run
-			&& request.generation === this.generation;
-	}
-
-	/** Consume the pending request: true only when this call removed the
-	 *  file for exactly that token. The daemon may have claimed it first
-	 *  (its fallback typed /reload instead), which answers false and
-	 *  leaves the command inert. A removal that fails for any other
-	 *  reason is not an acknowledgement: the file stays and the round is
-	 *  not marked consumed, so a later peek may still answer it. */
-	consume(token: string): boolean {
-		if (token !== this.pendingToken) return false;
-		this.pendingToken = null;
-		try {
-			rmSync(this.requestPath(token));
-		} catch (err) {
-			if ((err as { code?: string }).code === "ENOENT") {
-				// The daemon claimed it first: it owns the action.
-				this.lastConsumed = token;
-			}
-			return false;
-		}
-		this.lastConsumed = token;
-		return true;
-	}
-
-	private requestPath(token: string): string {
-		return join(this.signalDir, `${token}.json`);
-	}
-
-	private readRequest(token: string): ReloadSignal | null {
-		try {
-			return JSON.parse(
-				readFileSync(this.requestPath(token), "utf8")) as ReloadSignal;
-		} catch {
-			return null;
-		}
-	}
-}
 
 /** A GC reap request the daemon left for this session. */
 interface GcReapRequest {
@@ -305,48 +156,13 @@ export function settledAborted(ctx?: any): boolean {
 	return false;
 }
 
-
-/** A command handler's arguments, whichever shape pi hands over. */
-function commandArgs(args: unknown): string {
-	if (Array.isArray(args)) return args.map((part) => String(part)).join(" ");
-	return String(args ?? "").trim();
-}
-
 export default function (pi: ExtensionAPI) {
 	const app = new RcBackground((file, args) => pi.exec(file, args));
 
-	// The daemon signals a hosted session to reload by writing its
-	// per-session signal file; the command below is the reload
-	// entrypoint (ctx.reload() is command-context-only per pi's docs),
-	// and the watcher queues it exactly once per fresh round token.
-	const reloadWatcher = new HostedReloadWatcher(reloadSignalDir(), (token) => {
-		try {
-			// The command carries its round, so a queued copy can never
-			// answer a later one. expandPromptTemplates dispatches
-			// extension commands: a bare slash message would otherwise be
-			// submitted as a plain user prompt instead of running it.
-			pi.sendUserMessage(`/daemon-reload --signal ${token}`, {
-				deliverAs: "followUp",
-				expandPromptTemplates: true,
-			});
-		} catch {
-			// Delivery unavailable: the signal file stays on disk and the
-			// daemon falls back to typing /reload into the PTY.
-		}
-	});
-
-	// Watch for the daemon's reload signal for the lifetime of the
-	// session runtime; session_shutdown tears it down so a reload or
-	// session switch never leaks a watcher.
-	pi.on("session_start", async () => {
-		// A quit stops publishing for the session it guarded, not for the
-		// process: if pi starts another runtime here, it must be visible.
-		RunStatePublisher.shared.resume();
-		reloadWatcher.start();
-	});
-	pi.on("session_shutdown", async () => {
-		reloadWatcher.stop();
-	});
+	// The daemon's reload signal queues the reload entrypoint; the same
+	// command restarts the daemon when invoked manually.
+	const reload = new ReloadCommand(pi, app);
+	reload.watch();
 
 	// The daemon asks a detached model-idle session to reap itself by
 	// writing a per-session request file; the watcher surfaces one turn
@@ -527,58 +343,7 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 
-	// Reload entrypoint queued by the signal watcher. With a fresh
-	// pending signal this is terminal per pi's ctx.reload() contract:
-	// consume the signal (so the daemon counts the round as consumed),
-	// then run the same flow as /reload and stop. Manual invocation
-	// (no pending signal) restarts the daemon instead: an in-place
-	// reload would be inert, while a restart adopts a newly installed
-	// pi-daemon build.
-	pi.registerCommand("daemon-reload", {
-		description:
-			"Reload resources on the daemon's signal; without a pending signal, restart the pi-daemon to adopt a newly installed build (the systemd user unit where it exists, a stop and start on Windows, and by hand elsewhere)",
-		handler: async (args, ctx) => {
-			// " --signal <round>" is the watcher's own invocation, and it is
-			// terminal whatever consumption answers: once the daemon has
-			// taken the request back it typed the command itself, so this
-			// queued copy must never fall through to the restart below.
-			const signal = /^--signal\s+(\S+)$/.exec(commandArgs(args));
-			if (signal) {
-				if (reloadWatcher.consume(signal[1])) await ctx.reload();
-				return;
-			}
-			// Manual invocation: restart the daemon along the path the
-			// host actually manages, so a newly installed build is adopted.
-			// A service manager that owns the daemon (POSIX with the
-			// unit installed) is what restarts it, and Windows restarts it
-			// through the supervisor, which respawns the stopped daemon. A
-			// POSIX host without the unit has no such path: no installed
-			// supervisor re-adopts a detached successor, so the operator
-			// stops and starts the daemon itself. No path respawns a
-			// session: the kept registry is what a later attach resumes
-			// from, so this window's viewers must reattach.
-			const managed = await app.managesDaemon().catch(() => false);
-			if (!managed) {
-				ctx?.ui?.notify?.(
-					"This host keeps no service manager for the daemon, so a " +
-						"reload cannot restart it. Run `pi-rc daemon-stop` and " +
-						"then `pi-rc daemon-start` outside this session.",
-					"warning",
-				);
-				return;
-			}
-			try {
-				await app.restartService();
-			} catch (err) {
-				ctx?.ui?.notify?.(
-					"Daemon restart failed (" +
-						(err instanceof Error ? err.message : String(err)) +
-						"); this session keeps running.",
-					"warning",
-				);
-			}
-		},
-	});
+	reload.register();
 
 	pi.registerCommand("bg", {
 		description:
