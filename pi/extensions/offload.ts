@@ -76,6 +76,8 @@ import { ToolCompletionService } from "./completion/service.ts";
 import { ToolCompletionTool } from "./completion/tool.ts";
 import { OffloadPolicy } from "./settings/offload-policy.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
+import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
+import { TicketClient } from "./offload/ticket-client.ts";
 import type {
 	Ticket,
 	TicketCost,
@@ -95,19 +97,8 @@ const EXIT_AMBIGUOUS = 7;
 /** Longest single ticket-wait round trip, in seconds. */
 const WAIT_CHUNK_SECONDS = 300;
 
+export { TicketClient };
 export type { Ticket, TicketCost, TicketUsage } from "./offload/ticket-record.ts";
-
-
-/** Error thrown when the daemon cannot be reached or misbehaves.
- *  ambiguous=true means the request may have been acted on already. */
-class DaemonUnavailable extends Error {
-	constructor(
-		message: string,
-		public readonly ambiguous = false,
-	) {
-		super(message);
-	}
-}
 
 
 /** Formats one completed ticket + its output as agent-facing text. */
@@ -385,177 +376,6 @@ export function sessionKeyOf(sessionFile?: string | null): string {
 }
 
 /** The pi-rc subprocess surface: one method per client command. */
-export class TicketClient {
-	private readonly runner: ProcessRunner;
-	private readonly piRc: string;
-
-	constructor(runner: ProcessRunner) {
-		this.runner = runner;
-		this.piRc = resolvePiRc();
-	}
-
-	/** Runs pi-rc and returns its stdout; throws DaemonUnavailable on an
-	 *  unreachable daemon (exit 4) or a failed spawn. The daemon caps a
-	 *  ticket-wait round trip itself (TICKET_MAX_WAIT), so no
-	 *  client-side timeout is layered on top. */
-	private async run(args: string[], options?: ExecOptions): Promise<string> {
-		let result: Awaited<ReturnType<ProcessRunner["run"]>>;
-		try {
-			result = await this.runner.run(this.piRc, args, options);
-		} catch (exc) {
-			// The caller's own cancellation is not a daemon failure: the
-			// bound or the abort ended the request, so it surfaces as a
-			// cancellation the wait loop understands.
-			if (options?.signal?.aborted) throw new WaitCancelled();
-			throw new DaemonUnavailable(`pi-rc failed: ${String(exc)}`);
-		}
-		if (options?.signal?.aborted) throw new WaitCancelled();
-		if (result.code === EXIT_NO_DAEMON) {
-			throw new DaemonUnavailable("background service is not running");
-		}
-		if (result.code === EXIT_AMBIGUOUS) {
-			throw new DaemonUnavailable("submit outcome unknown (connection lost mid-request)", true);
-		}
-		if (result.code !== 0) {
-			const detail = (result.stderr || result.stdout || "").trim();
-			// A silent nonzero exit is an abnormal client death (signal,
-			// OOM) whose request may already have landed daemon-side:
-			// treat it as ambiguous so the caller never re-runs the
-			// command locally behind a duplicate ticket.
-			if (!detail) {
-				throw new DaemonUnavailable(
-					`pi-rc exit ${result.code} without output (abnormal death)`,
-					true);
-			}
-			throw new DaemonUnavailable(detail || `pi-rc exit ${result.code}`);
-		}
-		return result.stdout || "";
-	}
-
-	async submit(
-		session: string,
-		cwd: string,
-		command: string,
-		extraEnv: Record<string, string>,
-		timeout?: number,
-	): Promise<string> {
-		const args = ["ticket-submit", "--session", session, "--cwd", cwd];
-		for (const [key, value] of Object.entries(extraEnv)) {
-			args.push("--env", `${key}=${value}`);
-		}
-		if (typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0) {
-			args.push("--timeout", String(timeout));
-		}
-		args.push("--", command);
-		const out = await this.run(args);
-		const match = /^ticket (\S+)$/m.exec(out.trim());
-		if (!match) {
-			throw new DaemonUnavailable(`unexpected ticket-submit reply: ${out.trim()}`);
-		}
-		return match[1];
-	}
-
-	/** Publishes a run-state for a session daemon-side (pi-rc state),
-	 *  best-effort: never throws, cosmetic when the daemon is down. The
-	 *  publisher module owns the seq stamp, the abort flag and the
-	 *  stop-at-a-quit rule shared with the backgrounding extension. */
-	async setState(session: string, state: string,
-		aborted = false): Promise<void> {
-		await RunStatePublisher.shared.publish((args) => this.runner.run(this.piRc, args),
-												session, state as "busy" | "idle" | "waiting",
-												aborted);
-	}
-
-	/** Blocks at most timeoutSeconds; timeout 0 is a status probe. */
-	async wait(
-		id: string,
-		timeoutSeconds: number,
-		signal?: AbortSignal,
-	): Promise<Ticket> {
-		const args = ["ticket-wait", id];
-		if (timeoutSeconds > 0) args.push(String(timeoutSeconds));
-		const out = await this.run(args, signal ? { signal } : undefined);
-		const line = out.trim().split("\n")[0] || "";
-		const ticket = JSON.parse(line) as Ticket;
-		if (!ticket || typeof ticket.id !== "string") {
-			throw new DaemonUnavailable("malformed ticket record");
-		}
-		return ticket;
-	}
-
-	/** Fetches the final output text and usage from the daemon. */
-	async getOutput(id: string): Promise<{
-		ok: boolean;
-		id: string;
-		status: string;
-		exit: number | null;
-		output: string;
-		usage?: TicketUsage;
-	}> {
-		const out = await this.run(["ticket-output", id, "--json"]);
-		try {
-			return JSON.parse(out.trim());
-		} catch {
-			return { ok: true, id, status: "unknown", exit: null, output: out };
-		}
-	}
-
-	/** Reads one bounded chunk of the output log from `offset`; returns
-	 *  the raw bytes and the offset to resume from. The offset reply is
-	 *  base64 on the wire (pi-rc prints it verbatim), so binary output
-	 *  survives the UTF-8 exec channel byte-faithfully and client
-	 *  offsets stay true byte offsets. An empty chunk means the log
-	 *  grew by nothing, so an incremental reader can poll for new bytes
-	 *  without ever re-reading what it already has. */
-	async outputFrom(
-		id: string,
-		offset: number,
-		signal?: AbortSignal,
-	): Promise<{ data: Buffer; next: number }> {
-		const out = await this.run(
-			["ticket-output", id, String(offset)],
-			signal ? { signal } : undefined);
-		const data = Buffer.from(out.trim(), "base64");
-		return { data, next: offset + data.length };
-	}
-
-	/** Reads the whole output log in bounded chunks. */
-	async outputAll(id: string, signal?: AbortSignal): Promise<string> {
-		const parts: Buffer[] = [];
-		let offset = 0;
-		for (let i = 0; i < 256; i++) {
-			const { data, next } = await this.outputFrom(id, offset, signal);
-			if (data.length === 0) break;
-			parts.push(data);
-			offset = next;
-		}
-		return Buffer.concat(parts).toString("utf8");
-	}
-
-	/** Drops a finished ticket (and its artifacts) from the store. */
-	async remove(id: string): Promise<string> {
-		await this.run(["ticket-remove", id]);
-		return id;
-	}
-
-	async list(session?: string, signal?: AbortSignal): Promise<Ticket[]> {
-		const args = ["ticket-list"];
-		if (session) args.push(session);
-		const out = await this.run(args, signal ? { signal } : undefined);
-		return out
-			.trim()
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line) as Ticket);
-	}
-
-	async cancel(id: string): Promise<Ticket> {
-		const out = await this.run(["ticket-cancel", id]);
-		return this.wait(id, 0);
-	}
-
-}
-
 /**
  * Session-side task tracking: the watcher registry. Watchers poll a
  * ticket to completion and deliver its full output as one follow-up
