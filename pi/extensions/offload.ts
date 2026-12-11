@@ -76,6 +76,7 @@ import { OffloadPolicy } from "./settings/offload-policy.ts";
 import { RunStatePublisher } from "./session-state/publisher.ts";
 import { DaemonUnavailable } from "./offload/daemon-unavailable.ts";
 import { SessionKey } from "./offload/session-key.ts";
+import { TicketNotification } from "./offload/ticket-notification.ts";
 import type { Ticket } from "./offload/ticket-record.ts";
 import { TicketResult } from "./offload/ticket-result.ts";
 import { TicketClient } from "./offload/ticket-client.ts";
@@ -86,7 +87,7 @@ import type {
 } from "./offload/ticket-record.ts";
 import { TicketFeed } from "./tickets/ticket-feed.ts";
 import { TicketGroupWait, type GroupOutcome, WaitCancelled } from "./tickets/group-wait.ts";
-import { outcomeColor, TicketStreamView } from "./tickets/stream-view.ts";
+import { TicketStreamView } from "./tickets/stream-view.ts";
 
 /** pi-rc exit codes: 4 = unreachable before any request landed (safe to
  *  run the task locally); 7 = the request was sent but the outcome is
@@ -289,61 +290,6 @@ async function watchRelease(
 			? { ticket: outcome.records.get(ids[0]) }
 			: { tickets: ids.map((id) => outcome.records.get(id)) },
 	};
-}
-
-/** One daemon-ticket completion as pi renders it: pi's custom-message
- *  background, collapsed by default to a single line colored by the
- *  ticket's outcome, and showing the delivered result once the user
- *  expands it (ctrl+o). The replayed key hint comes from pi, so a
- *  remapped expand key still reads correctly. */
-class TicketNotification {
-	constructor(
-		private readonly ticket: Ticket,
-		private readonly content: string,
-		private readonly theme: {
-			fg: (role: string, text: string) => string;
-			bg: (role: string, text: string) => string;
-			bold: (text: string) => string;
-		},
-	) {}
-
-	/** The outcome color, shared with the live stream view. */
-	private outcomeColor(): string {
-		return outcomeColor(this.ticket.status, this.ticket.exit);
-	}
-
-	/** The one-line summary: label, ticket, outcome-colored status and
-	 *  exit code, finish time, and the expand/collapse hint. */
-	private headline(expanded: boolean): string {
-		const t = this.ticket;
-		const when = new Date((t.finished ?? t.created) * 1000)
-			.toLocaleTimeString("en-GB");
-		const outcome = t.exit !== null
-			? `${t.status} (exit ${t.exit})`
-			: t.status;
-		const hint = keyHint("app.tools.expand",
-			expanded ? "to collapse" : "to expand");
-		return [
-			this.theme.fg("customMessageLabel", this.theme.bold("[daemon-task]")),
-			this.theme.fg("accent", t.id),
-			this.theme.fg("muted", "-"),
-			this.theme.fg(this.outcomeColor(), outcome),
-			this.theme.fg("dim", when),
-			`${this.theme.fg("muted", "(")}${hint}${this.theme.fg("muted", ")")}`,
-		].join(" ");
-	}
-
-	/** The card body: the headline, then the full result the agent
-	 *  received once expanded. The host owns transcript spacing. */
-	component(expanded: boolean, outputPad: number): Component {
-		const box = new Box(outputPad, 1, (text) =>
-			this.theme.bg("customMessageBg", text));
-		box.addChild(new Text(this.headline(expanded), 0, 0));
-		if (expanded) {
-			box.addChild(new Text(this.theme.fg("dim", `\n${this.content}`), 0, 0));
-		}
-		return box;
-	}
 }
 
 /** The owning session's stable key: the hosted session's short name
