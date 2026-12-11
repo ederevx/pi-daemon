@@ -112,13 +112,15 @@ class SessionService:
         """
         first = self._store.inspect_snapshot(name)
         if first is None:
-            return {"name": name, "run": "inactive", "conversation": "unknown"}
+            return {"name": name, "run": "unknown", "conversation": "unknown"}
         canonical = first["name"]
         run = "live" if first["live"] else "inactive"
         if not first["live"] and not first["sealed"]:
             return {"name": canonical, "run": "unknown", "conversation": "unknown"}
         path = first["path"]
         if not path:
+            return {"name": canonical, "run": run, "conversation": "unknown"}
+        if first["pendingSelection"]:
             return {"name": canonical, "run": run, "conversation": "unknown"}
         seen = self._path_state(path, first["holders"])
         if seen == "unknown":
@@ -147,7 +149,8 @@ class SessionService:
         if second is None:
             return False
         return all(first[field] == second[field] for field in
-                   ("runId", "live", "phase", "sealed", "path", "holders"))
+                   ("runId", "live", "phase", "sealed", "path", "holders",
+                    "pendingSelection"))
 
     def attach_plan(self, name, cols, rows):
         """Resolve an attach without taking the socket yet."""

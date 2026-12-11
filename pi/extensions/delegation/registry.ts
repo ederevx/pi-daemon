@@ -180,7 +180,7 @@ export class DelegationRegistry {
 			name?: string;
 			node?: string;
 		} | undefined;
-		if (!reach?.name) return;
+		if (!reach) return;
 		const answer = details?.answer as {
 			kind?: string;
 			name?: string;
@@ -191,16 +191,20 @@ export class DelegationRegistry {
 		const found = reach.action === "inspect"
 			&& answer?.kind === "session-inspection";
 		const canonical = answer?.name;
+		// An open by file or session id names no target in the request, so
+		// the answer's own name is the only thing to withdraw by.
+		const aim = reach.name ?? canonical;
+		if (aim === undefined) return;
 		const node = found ? answer.nodeId ?? reach.node : reach.node;
 		if (!found) {
 			const spellings = canonical ? [canonical]
-				: [reach.name, DelegationRegistry.alias(reach.name)];
+				: [aim, DelegationRegistry.alias(aim)];
 			for (const name of spellings) {
 				this.forget(name, node, at, entry);
 			}
 			return;
 		}
-		const name = canonical ?? reach.name;
+		const name = canonical ?? aim;
 		const seen: Inspection = {
 			at,
 			name,

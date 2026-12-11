@@ -238,7 +238,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(answer["kind"], "session-inspection")
         self.assertTrue(answer["nodeId"], "the answer names its node")
         self.assertEqual(answer["name"], "ghost")
-        self.assertEqual(answer["run"], "inactive")
+        self.assertEqual(answer["run"], "unknown")
         self.assertEqual(answer["conversation"], "unknown",
                          "an unknown name proves no absence")
 

@@ -115,6 +115,12 @@ class Session {
     this.result("comms_spawn", { answer, argv });
   }
 
+  /** A reach with only a selector, as an open by file records it. */
+  reachBySelector(answer: Record<string, unknown>, action = "open"): void {
+    this.result("comms_reach", { answer, command: "comms_reach",
+      argv: ["session", action], exitCode: 0, reach: { action } });
+  }
+
   /** One session inspection, as comms_reach records it. */
   reach(answer: Record<string, unknown>, action = "inspect",
     name = "one-session", node?: string, isError = false): void {
@@ -666,6 +672,12 @@ test("a reach by the other spelling withdraws the absence", async () => {
   reopened.reach({ name: "one-session", status: "ok" }, "open");
   assertEq((await assess(pi, reopened.ctx(), gone)).isError, true,
     "an open names the session it revived, and that absence stops counting");
+
+  const byFile = await launched();
+  byFile.reach(inspection("inactive", "absent"));
+  byFile.reachBySelector({ name: "one-session", status: "ok" });
+  assertEq((await assess(pi, byFile.ctx(), gone)).isError, true,
+    "an open by file names the session in its answer alone");
 });
 
 test("an inspection before the launch proves nothing", async () => {

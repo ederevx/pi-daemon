@@ -627,6 +627,15 @@ class ListingTests(unittest.TestCase):
                          "the run changed while its path was classified")
         self.assertEqual(answer["conversation"], "unknown")
 
+    def test_a_launch_that_has_not_named_its_conversation_is_no_absence(self):
+        gone = os.path.join(self.base[0], "gone.jsonl")
+        self.stop("pi-a", gone)
+        self.store.reserve("pi-host", "/tmp", ["pi", "--resume"],
+                           80, 24, None, None, ["pi"], owner())
+        answer = self.service().inspect("pi-a")
+        self.assertEqual(answer["conversation"], "unknown",
+                         "the resume may select the conversation inspected")
+
     def test_a_holder_reached_by_another_spelling_is_no_absence(self):
         conv = os.path.join(self.base[0], "conv-hold.jsonl")
         self.stop("pi-a", conv)

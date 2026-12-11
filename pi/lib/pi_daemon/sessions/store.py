@@ -158,6 +158,7 @@ class SessionStore:
                 "sealed": sealed,
                 "path": record.file or self._files.get(canonical),
                 "holders": set(self._live_files_locked()),
+                "pendingSelection": self._pending_selection_locked(),
             }
 
     def collect_unheld(self, files, remove):
