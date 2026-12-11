@@ -164,9 +164,10 @@ export class SettingsCatalog {
 		const decodeEnv = spec.envMode === "off-word"
 			? (raw: string) => FlagPolicy.decodeEnv(raw)
 			: decode;
-		const readLegacy = legacyRaw === undefined
-			? undefined
-			: () => decode(legacyRaw) as unknown | null;
+		const readLegacy = (): unknown => {
+			const raw = SettingsCatalog.envValue(spec.legacyEnv);
+			return raw === undefined ? null : decode(raw);
+		};
 		const resolved = SettingSource.resolveCandidates(
 			envRaw, readStored, spec.defaultValue, decodeEnv, decode,
 			readLegacy);
