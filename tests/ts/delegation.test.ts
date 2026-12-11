@@ -71,7 +71,9 @@ class MockPi {
 class Session {
   readonly entries: any[] = [];
   readonly branch: any[] = [];
-  usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
+  /** A reading the model window reports; a test that needs none clears it. */
+  usage: { tokens: number | null; contextWindow: number; percent: number | null }
+    | undefined = { tokens: 1000, contextWindow: 100000, percent: null };
   throwing = false;
 
   ctx(): unknown {
@@ -689,7 +691,7 @@ test("a first assessment at the threshold may split", async () => {
   assertEq(ids.length, 2, "two agents start");
 });
 
-test("an unavailable reading refuses neither decision", async () => {
+test("an unmeasurable task is not split, and may be kept", async () => {
   const { pi } = owner({ large: 25 });
   for (const unreadable of [
     (session: Session) => { session.usage = undefined; },
@@ -699,7 +701,10 @@ test("an unavailable reading refuses neither decision", async () => {
     const session = new Session();
     unreadable(session);
     const split = await assess(pi, session.ctx(), SPLIT);
-    assertEq(split.isError, undefined, "an unknown size never refuses a split");
+    assertEq(split.isError, true, "a split needs a measured size");
+    assertMatches(split.content[0].text, /a split needs the task's measured size/);
+    assertMatches(split.content[0].text, /context usage is unavailable/);
+    assertEq(session.branch.length, 0, "a refused assessment records nothing");
     const kept = await assess(pi, session.ctx(), { ...SPLIT, decision: "keep" });
     assertEq(kept.isError, undefined, "and never refuses keep");
   }

@@ -30,7 +30,7 @@ export interface DelegationRequest {
 
 export class DelegationContract {
 	/** Bump when the terms change; receipts of an older version stop counting. */
-	static readonly VERSION = 3;
+	static readonly VERSION = 4;
 	/** The one tool that records an assessment. */
 	static readonly TOOL = "pre_delegation";
 	/** The fewest agents a split runs at the same time. */
@@ -61,8 +61,9 @@ export class DelegationContract {
 			"- Split only when the task is large and two or more units can run at ",
 			"  the same time. Large means the context in use has reached the ",
 			"  configured share of the model's window, or the conversation was ",
-			"  compacted. Start one session per unit with comms_spawn, all at ",
-			"  once, and give each its directory, its task and where to report.",
+			"  compacted. A size that cannot be read is not large. Start one ",
+			"  session per unit with comms_spawn, all at once, and give each its ",
+			"  directory, its task and where to report.",
 			"- Keep every other task here. Spawn no agent outside an accepted ",
 			"  split unless the user asks for that agent.",
 			"- Keep planning, integration, conflict resolution and final ",
@@ -140,10 +141,14 @@ export class DelegationContract {
 					"session. Leave out a unit that waits on another until its " +
 					"input exists, or declare keep.";
 			}
-			return size.large === false
-				? "pre_delegation: this task is too small to split: " +
+			if (size.large === false) {
+				return "pre_delegation: this task is too small to split: " +
 					`${this.figure(size)}; a split starts at ` +
-					`${size.largePercent}% of the window. Declare keep.`
+					`${size.largePercent}% of the window. Declare keep.`;
+			}
+			return size.large === undefined
+				? "pre_delegation: a split needs the task's measured size, and " +
+					`this session has none: ${this.figure(size)}. Declare keep.`
 				: undefined;
 		}
 		const covered = request.exemption === "indivisible"

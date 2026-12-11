@@ -219,7 +219,7 @@ with the built-in default as the fallback.
 | `offload.enabled` | `true` | Enable bash offloading; every command is still handed to the daemon immediately when on. |
 | `delegation.enabled` | `true` | Require a delegation assessment before `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`, and again once the work grows past `delegation.bandPercent` of the model's window or the conversation is compacted. A session started by `comms_spawn` is exempt until it is reopened. |
 | `delegation.bandPercent` | `10` | The share of the model's context window one assessment covers before the gate asks again; `0` asks once per conversation. |
-| `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; an unavailable reading refuses nothing. |
+| `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; a size that cannot be read is never large and refuses the split. |
 
 Environment overrides: the canonical `PI_DAEMON_<FIELD>` name of any
 field above, and the alias each row documents beside it
