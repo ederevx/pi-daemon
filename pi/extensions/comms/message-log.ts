@@ -18,8 +18,10 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import { CommsAnswer } from "./answer.ts";
 import { COMMS_LOG, CommsBranchLog } from "./branch-log.ts";
+import { CommsAnswer } from "./answer.ts";
+import { CommsLogRenderer } from "./log-renderer.ts";
+import { CommsMailText } from "./mail-text.ts";
 import type { CommsAddress, CommsEnvelope } from "./protocol.ts";
 
 export { COMMS_LOG };
@@ -62,48 +64,7 @@ export class CommsMessageLog {
 
 	/** Register the renderer that draws both directions in the TUI. */
 	registerRenderer(pi: ExtensionAPI): void {
-		// Non-TUI embedding hosts may not register entry renderers; the
-		// branch keeps serving the log without them.
-		if (typeof pi.registerEntryRenderer !== "function") return;
-		pi.registerEntryRenderer(COMMS_LOG, (entry, options, theme) => {
-			const data = entry.data as {
-				direction?: "sent" | "received";
-				from?: CommsAddress;
-				to?: CommsAddress;
-				kind?: string;
-				preview?: string;
-				payload?: unknown;
-				requestId?: string;
-				messageId?: string;
-				sequence?: number;
-				status?: string;
-			} | undefined;
-			const sent = data?.direction === "sent";
-			const arrow = sent ? "->" : "<-";
-			const peer = sent ? data?.to : data?.from;
-			const head = `[agent-comms] ${arrow} ` +
-				`${CommsMessageLog.address(peer)} (${data?.kind ?? "text"})`;
-			if (options.expanded) {
-				const lines = [
-					theme.fg("dim", head +
-						(data?.status ? ` (${data.status})` : "")),
-					theme.fg("dim", CommsMessageLog.identifiers(data)),
-				];
-				for (const line of CommsMessageLog.payloadText(data?.payload)
-					.split("\n")) {
-					lines.push(theme.fg("dim", `  ${line}`));
-				}
-				return { render: () => lines, invalidate() {} };
-			}
-			const preview = data?.preview ??
-				CommsMessageLog.preview(
-					CommsMessageLog.payloadText(data?.payload),
-					this.previewChars);
-			return {
-				render: () => [theme.fg("dim", `${head}: ${preview}`)],
-				invalidate() {},
-			};
-		});
+		new CommsLogRenderer(this.previewChars).register(pi);
 	}
 
 	/** Record every envelope in one received answer: a page, several
@@ -131,9 +92,7 @@ export class CommsMessageLog {
 			this.pi.appendEntry(COMMS_LOG, {
 				...envelope,
 				direction: "received" as const,
-				preview: CommsMessageLog.preview(
-					CommsMessageLog.payloadText(envelope.payload),
-					this.previewChars),
+				preview: CommsMailText.preview(envelope.payload, this.previewChars),
 			});
 			return true;
 		} catch {
@@ -159,9 +118,7 @@ export class CommsMessageLog {
 			requestId: message.requestId,
 			status: message.status,
 			payload: message.payload,
-			preview: CommsMessageLog.preview(
-				CommsMessageLog.payloadText(message.payload),
-				this.previewChars),
+			preview: CommsMailText.preview(message.payload, this.previewChars),
 		};
 		try {
 			this.pi.appendEntry(COMMS_LOG, entry);
@@ -171,44 +128,5 @@ export class CommsMessageLog {
 			// retry of the same request id rewrites it.
 			return false;
 		}
-	}
-
-	/** The payload as display text: a string as-is, any other value as
-	 *  JSON, nothing when there is none. */
-	private static payloadText(payload: unknown): string {
-		if (payload === undefined || payload === null) return "";
-		return typeof payload === "string"
-			? payload
-			: JSON.stringify(payload);
-	}
-
-	/** One collapsed line, truncated to `chars` when longer. */
-	static preview(text: string, chars: number): string {
-		const collapsed = text.replace(/\s+/g, " ").trim();
-		return collapsed.length > chars
-			? `${collapsed.slice(0, Math.max(chars - 3, 0))}...`
-			: collapsed;
-	}
-
-	/** A peer as `agent@node`, the node left off when absent. */
-	static address(address?: CommsAddress): string {
-		if (!address?.agentId) return "?";
-		return address.nodeId
-			? `${address.agentId}@${address.nodeId}`
-			: address.agentId;
-	}
-
-	/** The identifiers the expanded view names, as one line. */
-	private static identifiers(
-		data?: { messageId?: string; from?: CommsAddress; to?: CommsAddress;
-			requestId?: string; sequence?: number },
-	): string {
-		const parts: string[] = [];
-		if (data?.messageId) parts.push(`message ${data.messageId}`);
-		if (data?.requestId) parts.push(`request ${data.requestId}`);
-		if (data?.sequence !== undefined) parts.push(`# ${data.sequence}`);
-		if (data?.from) parts.push(`from ${CommsMessageLog.address(data.from)}`);
-		if (data?.to) parts.push(`to ${CommsMessageLog.address(data.to)}`);
-		return parts.join(", ");
 	}
 }

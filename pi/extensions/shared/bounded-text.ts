@@ -10,4 +10,12 @@ export class BoundedText {
 		return text.length <= maxChars ? text
 			: `${text.slice(0, maxChars)}${suffix}`;
 	}
+
+	/** `text` whole when it fits, else cut so that it and `suffix` together
+	 *  stay inside `maxChars`. */
+	static within(text: string, maxChars: number, suffix: string): string {
+		return text.length > maxChars
+			? `${text.slice(0, Math.max(maxChars - suffix.length, 0))}${suffix}`
+			: text;
+	}
 }

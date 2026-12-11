@@ -22,6 +22,15 @@ test("BoundedText: a longer text is cut to the budget then the suffix", () => {
 	assertEq(BoundedText.truncate("abcdef", 0, "…"), "…", "a zero budget");
 });
 
+test("BoundedText: a suffix that counts inside the budget", () => {
+	assertEq(BoundedText.within("abcdef", 6, "..."), "abcdef",
+		"exactly at the budget is not truncated");
+	assertEq(BoundedText.within("abcdefg", 6, "..."), "abc...",
+		"the suffix is part of the six characters");
+	assertEq(BoundedText.within("abcd", 2, "..."), "...",
+		"a budget under the suffix keeps the suffix alone");
+});
+
 test("Utf8Tail: a supplementary character is kept whole", () => {
 	const text = "a\u{1F600}";
 	assertEq(Utf8Tail.take(text, 4), "\u{1F600}", "the pair fits in four bytes");

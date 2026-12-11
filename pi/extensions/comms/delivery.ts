@@ -22,7 +22,8 @@ import { CommsBranchLog } from "./branch-log.ts";
 import { CommsBranch } from "./branch.ts";
 import { CommsExit } from "./exit.ts";
 import type { CommsEnvelope } from "./protocol.ts";
-import { CommsMessageLog } from "./message-log.ts";
+import { CommsMailText } from "./mail-text.ts";
+import type { CommsMessageLog } from "./message-log.ts";
 import type { CommsAcknowledgements } from "./acknowledgements.ts";
 
 /** The custom entry type persisted receive cursors are stored under. */
@@ -336,7 +337,7 @@ export class CommsDelivery {
 		this.pi.sendMessage({
 			customType: COMMS_DELIVERY,
 			content: [
-				`agent-comms message from ${CommsMessageLog.address(envelope.from)} ` +
+				`agent-comms message from ${CommsMailText.address(envelope.from)} ` +
 					`(kind ${envelope.kind}, message ${envelope.messageId}):`,
 				typeof envelope.payload === "string"
 					? envelope.payload
