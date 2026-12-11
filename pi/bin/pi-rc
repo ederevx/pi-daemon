@@ -173,6 +173,7 @@
 import hashlib
 import json
 import os
+import re
 import select
 import shlex
 import signal
@@ -256,25 +257,25 @@ USAGE_LINE = ("usage: pi-rc [--endpoint PATH] <command> [args]; "
 
 DETACH_KEY = b"\x1c"  # Ctrl-\: pop out of an attached session without exiting pi
 
-# What the bridge leaves behind before the shell prompt appears. A hosted
-# TUI enables the alternate screen, hides the cursor, captures the mouse and
-# wraps pastes; restoring termios does not undo any of that, so a shell that
-# inherits those modes shows the TUI's escape output as literal characters and
-# wraps typed input in it. Clear the TUI frame first, then hand back a normal
-# shell baseline: end a partial control string, end synchronized output, leave
-# the alternate screen, release every mouse/focus/paste mode, reset the
-# keyboard enhancement flags, and restore the cursor, margins, SGR and
-# autowrap.
+# What the bridge hands back before the shell prompt appears. A hosted TUI
+# hides the cursor, captures the mouse and wraps pastes; restoring termios
+# does not undo any of that, so a shell that inherits those modes shows the
+# TUI's escape output as literal characters and wraps typed input in it. End
+# a partial control string, end synchronized output, release every
+# mouse/focus/paste mode, reset the keyboard enhancement flags, and restore
+# the cursor, margins, SGR and autowrap. None of it erases anything: a frame
+# drawn on the main screen is the user's viewport and stays.
+BRIDGE_END_OUTPUT = b"\x1b\\\x1b[?2026l"
+BRIDGE_LEAVE_ALTERNATE = b"\x1b[?1049l"
 BRIDGE_TERMINAL_RESET = (
-	b"\x1b[H\x1b[2J"
-	b"\x1b\\\x1b[?2026l"
-	b"\x1b[?1049l"
 	b"\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l"
 	b"\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1007l"
 	b"\x1b[?1015l\x1b[?1016l\x1b[?2004l"
 	b"\x1b[>4;0m\x1b[=0u"
 	b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?25h"
 )
+# A frame drawn on the main screen stays; the prompt starts below it.
+BRIDGE_PARK_CURSOR = b"\x1b[9999;1H\r\n"
 
 # Commands served by main(); ls has a list alias.
 _COMMANDS = ("which", "whichall", "owned", "state", "run-state",
@@ -580,6 +581,34 @@ class BridgeResize:
 				pass
 
 
+class ScreenTracker:
+	"""Which screen the bytes written to this terminal left it on: None
+	when they never entered the alternate one, else whether it is on it."""
+
+	SWITCH = re.compile(rb"\x1b\[\?([0-9;]*)([hl])")
+	PARTIAL = re.compile(rb"\x1b(?:\[(?:\?[0-9;]*)?)?\Z")
+	MODES = frozenset((b"47", b"1047", b"1049"))
+	# A partial sequence is held only within the bridge's own buffer bound.
+	TAIL = MAX_BUF
+
+	def __init__(self):
+		self.alternate = None
+		self._tail = b""
+
+	def feed(self, data):
+		data = self._tail + data
+		for found in self.SWITCH.finditer(data):
+			if self.MODES.isdisjoint(found.group(1).split(b";")):
+				continue
+			if found.group(2) == b"h":
+				self.alternate = True
+			elif self.alternate:
+				self.alternate = False
+		partial = self.PARTIAL.search(data)
+		self._tail = partial.group(0) if partial \
+			and len(partial.group(0)) <= self.TAIL else b""
+
+
 class Bridge:
 	"""Raw byte relay between the terminal seam and the daemon bridge; the
 	only unbounded phase, and the terminal is restored on every exit path.
@@ -595,6 +624,7 @@ class Bridge:
 		self.terminal = (pi_platform.select_terminal_mode()
 						 if terminal is None else terminal)
 		self.resizer = BridgeResize(client, session)
+		self.screen = ScreenTracker()
 		self.status = "lost"
 
 	def run(self):
@@ -618,13 +648,19 @@ class Bridge:
 					# to the local tty, never into the session's socket. A
 					# bridge that never took the terminal owes it nothing.
 					self.terminal.restore(
-						BRIDGE_TERMINAL_RESET if entered else b"")
+						self._presentation() if entered else b"")
 				finally:
 					try:
 						self._restore_exit_handlers(prev)
 					finally:
 						self.sock.close()
 		return self.status
+
+	def _presentation(self):
+		# Leaving a screen this terminal never entered moves its cursor.
+		leave = BRIDGE_LEAVE_ALTERNATE if self.screen.alternate else b""
+		park = BRIDGE_PARK_CURSOR if self.screen.alternate is None else b""
+		return BRIDGE_END_OUTPUT + leave + BRIDGE_TERMINAL_RESET + park
 
 	def _install_exit_handlers(self, prev):
 		# turn lethal signals into a normal unwind so the terminal is
@@ -757,13 +793,21 @@ class Bridge:
 			return True
 		return self._write_direct(to_tty)
 
-	def _write_direct(self, to_tty):
+	def _emit(self, to_tty):
+		# the one write to the terminal: the screen follows what it took
 		sent = self.terminal.write_output(bytes(to_tty[:65536]))
+		if sent is None:
+			return None
+		if sent:
+			self.screen.feed(bytes(to_tty[:sent]))
+			del to_tty[:sent]
+		return sent
+
+	def _write_direct(self, to_tty):
+		sent = self._emit(to_tty)
 		if sent is None:
 			self.status = "lost"
 			return False
-		if sent:
-			del to_tty[:sent]
 		return True
 
 	def _final_flush(self, to_tty):
@@ -771,12 +815,10 @@ class Bridge:
 		# final frame is not dropped
 		deadline = time.monotonic() + 2.0
 		while to_tty and time.monotonic() < deadline:
-			sent = self.terminal.write_output(bytes(to_tty[:65536]))
+			sent = self._emit(to_tty)
 			if sent is None:
 				break
-			if sent:
-				del to_tty[:sent]
-			else:
+			if not sent:
 				time.sleep(0.05)
 
 
@@ -960,9 +1002,9 @@ class AttachFlow:
 		attempts = 0
 		while True:
 			status = Bridge(self.client, sock, self.session, rest).run()
-			# The bridge's own exit reset already cleared the frozen frame
-			# and left the alternate screen, so the shell below starts from
-			# its normal baseline instead of the TUI's last modes.
+			# The bridge's own exit reset already left the alternate
+			# screen and the TUI's modes, so the shell below starts from its
+			# normal baseline; a main screen keeps what it shows.
 			attempts += 1
 			handoff = (self._query_handoff()
 					   if status == "closed" and attempts < 4 else None)
