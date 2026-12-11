@@ -10,7 +10,7 @@
 
 import { createConnection } from "node:net";
 
-import { endpointPath } from "../daemon.ts";
+import { EndpointResolver } from "../services/discovery.ts";
 import { ControlEndpoint, type EndpointCoordinates } from "./endpoint.ts";
 
 /** A control reply, or a locally synthesized failure. */
@@ -27,7 +27,7 @@ export class ControlClient implements ControlRequester {
 	private readonly path: string;
 	private readonly timeoutMs: number;
 
-	constructor(path: string = endpointPath(), timeoutMs = 4000) {
+	constructor(path: string = new EndpointResolver().resolve(), timeoutMs = 4000) {
 		this.path = path;
 		this.timeoutMs = timeoutMs;
 	}
