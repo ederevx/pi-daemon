@@ -34,25 +34,26 @@ export interface CommsSettings {
  * processes, and a retry ceiling below its initial step would never
  * bound anything.
  */
-export const COMMS_FLOORS = {
+export const COMMS_FLOORS = Object.freeze({
 	previewChars: 12,
 	waitUpdateMs: 50,
 	retryInitialMs: 100,
 	retryMaxMs: 1000,
-} as const;
-
-const DEFAULTS: CommsSettings = {
-	enabled: true,
-	previewChars: 96,
-	waitUpdateMs: 250,
-	holdMs: 60000,
-	retryInitialMs: 1000,
-	retryMaxMs: 30000,
-};
+} as const);
 
 export class CommsPolicy {
+	static readonly DEFAULTS = Object.freeze({
+		enabled: true,
+		previewChars: 96,
+		waitUpdateMs: 250,
+		holdMs: 60000,
+		retryInitialMs: 1000,
+		retryMaxMs: 30000,
+	} as const);
+
 	constructor(
-		private readonly store: Pick<SettingsStore, "section"> = new SettingsStore(),
+		private readonly store: Pick<SettingsStore, "section"> =
+			new SettingsStore(),
 	) {}
 
 	/** The effective settings: `piDaemon.comms.*`, defaulting missing or
@@ -70,19 +71,20 @@ export class CommsPolicy {
 		return {
 			enabled: typeof values.enabled === "boolean"
 				? values.enabled
-				: DEFAULTS.enabled,
+				: CommsPolicy.DEFAULTS.enabled,
 			previewChars: Math.max(
-				number(values.previewChars, DEFAULTS.previewChars),
+				number(values.previewChars, CommsPolicy.DEFAULTS.previewChars),
 				COMMS_FLOORS.previewChars),
 			waitUpdateMs: Math.max(
-				number(values.waitUpdateMs, DEFAULTS.waitUpdateMs),
+				number(values.waitUpdateMs, CommsPolicy.DEFAULTS.waitUpdateMs),
 				COMMS_FLOORS.waitUpdateMs),
-			holdMs: number(values.holdMs, DEFAULTS.holdMs),
+			holdMs: number(values.holdMs, CommsPolicy.DEFAULTS.holdMs),
 			retryInitialMs: Math.max(
-				number(values.retryInitialMs, DEFAULTS.retryInitialMs),
+				number(values.retryInitialMs,
+				CommsPolicy.DEFAULTS.retryInitialMs),
 				COMMS_FLOORS.retryInitialMs),
 			retryMaxMs: Math.max(
-				number(values.retryMaxMs, DEFAULTS.retryMaxMs),
+				number(values.retryMaxMs, CommsPolicy.DEFAULTS.retryMaxMs),
 				COMMS_FLOORS.retryMaxMs),
 		};
 	}
