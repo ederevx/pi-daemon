@@ -395,7 +395,9 @@ test("daemon: factory wires the command and events", () => {
   // Only a settled run publishes idle: agent_end fires before retries,
   // compaction recovery and queued follow-ups have finished.
   assertEq(pi.onCalls.get("agent_end") ?? 0, 0);
-  assertEq(pi.onCalls.get("agent_settled") ?? 0, 1);
+  // One settles the run for publishing, one ends the turn a reap offer
+  // stood for.
+  assertEq(pi.onCalls.get("agent_settled") ?? 0, 2);
   assertEq(pi.onCalls.get("session_before_switch") ?? 0, 1);
 });
 
@@ -1037,6 +1039,53 @@ test("daemon: a refused reap offer keeps the session running", async () => {
         "the tool reports the refusal");
       assert(pi.execCalls.some((call) => call.args.includes("--release")),
         "the claim is handed back when the answer failed");
+    });
+  });
+});
+
+test("daemon: a reap offer is spent once, by the turn it was raised for", async () => {
+  const state = join(scratchDir(), "gc-reap-turn");
+  await hosted("pi-gcturn", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      // The daemon refuses: a refusal is never permission to end the run,
+      // and it leaves nothing to retry.
+      pi.exec = async (file: string, args: string[]) => {
+        pi.execCalls.push({ file, args });
+        return { code: 1, stdout: "", stderr: "refused", killed: false };
+      };
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcturn.json");
+      writeReapRequest(sig, "turn-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      const tool = pi.tools.get("daemon_gc_reap");
+      assert(tool !== undefined, "gc reap tool registered");
+      const c = ctx();
+      const refused = await tool.execute(
+        "call-1", {}, undefined, undefined, c as never);
+      assert(String(refused.content[0].text).includes("did not accept"),
+        "the first call answers the offer");
+      const again = await tool.execute(
+        "call-2", {}, undefined, undefined, c as never);
+      assert(String(again.content[0].text).includes("no reap request"),
+        "one offer is one attempt");
+      assertEq(c.shutdownCalled, undefined, "a refusal keeps the session");
+      // A second offer is raised, and the turn carrying it settles: the
+      // offer is gone rather than answered by whatever turn comes next.
+      writeReapRequest(sig, "turn-2");
+      await waitFor(() => pi.messages.length === 2, "a new offer is raised");
+      for (const handler of pi.handlers.get("agent_start") ?? []) {
+        await handler({}, undefined);
+      }
+      for (const handler of pi.handlers.get("agent_settled") ?? []) {
+        await handler({}, undefined);
+      }
+      const settled = await tool.execute(
+        "call-3", {}, undefined, undefined, c as never);
+      assert(String(settled.content[0].text).includes("no reap request"),
+        "the turn that carried the offer has settled");
+      assertEq(c.shutdownCalled, undefined, "no turn ends this session");
     });
   });
 });
