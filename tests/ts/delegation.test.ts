@@ -147,7 +147,7 @@ class Session {
 
   /** One worker report, as comms records a received envelope. */
   report(agentId: string, kind = "report", messageId = "m-1",
-    nodeId?: string, toAgentId = "parent"): void {
+    nodeId?: string, toAgentId = "parent", toNodeId?: string): void {
     const entry = {
       type: "custom",
       customType: "pi-agent-comms-log",
@@ -156,7 +156,8 @@ class Session {
         kind,
         messageId,
         from: { agentId, ...(nodeId ? { nodeId } : {}) },
-        to: { agentId: toAgentId },
+        to: { agentId: toAgentId, ...(toNodeId !== undefined
+          ? { nodeId: toNodeId } : {}) },
         payload: "done",
       },
     };
@@ -1295,13 +1296,16 @@ test("a reported launch earns one close notice and the close silences it", async
   const answer = await assessed(pi, session, SPLIT);
   const [one, two] = agentIds(answer);
   session.spawn({ status: "spawned", agent: { agentId: one, nodeId: "local" },
-    session: { name: one } });
+    parent: { agentId: "parent", nodeId: "local" }, session: { name: one } });
   session.spawn({ status: "spawned", agent: { agentId: two, nodeId: "local" },
     session: { name: two } });
   session.report(one, "report", "m-0", undefined, "stranger");
   assertEq(boundary(pi, session), undefined,
     "a report addressed elsewhere earns no notice");
-  session.report(one);
+  session.report(one, "report", "m-wrong-node", "local", "parent", "elsewhere");
+  assertEq(boundary(pi, session), undefined,
+    "a report addressed to another node earns no notice");
+  session.report(one, "report", "m-1", "local", "parent", "");
 
   const first = boundary(pi, session);
   assertEq(first?.entries?.length, 1, "one notice for the reported launch");

@@ -513,8 +513,7 @@ export class DelegationRegistry {
 		if (session.parent?.agentId !== undefined
 			&& report.to?.agentId !== undefined
 			&& session.parent.agentId !== report.to.agentId) return;
-		if (session.parent?.nodeId !== undefined
-			&& report.to?.nodeId !== undefined
+		if (session.parent?.nodeId && report.to?.nodeId
 			&& session.parent.nodeId !== report.to.nodeId) return;
 		const lower = this.spawnAt.get(report.agentId)
 			?? this.launchTimes.get(report.agentId) ?? 0;
