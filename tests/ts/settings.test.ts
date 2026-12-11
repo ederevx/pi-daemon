@@ -28,7 +28,9 @@ import {
 	withEnv,
 } from "./harness.ts";
 import { SettingsStore } from "../../pi/extensions/settings/store.ts";
-import { DaemonSettingsPresenter } from "../../pi/extensions/settings/presenter.ts";
+import {
+	DaemonSettingsPresenter,
+} from "../../pi/extensions/settings/presenter.ts";
 import type { DaemonSettingsView } from "../../pi/extensions/settings/view.ts";
 import { default as factory } from "../../pi/extensions/daemon.ts";
 
@@ -46,6 +48,34 @@ const ROW_IDS = [
 	"delegation.largePercent",
 	"restoreDefaults",
 ];
+
+const DEFAULT_LISTING = [
+	"pi-daemon-settings:",
+	"  Session reap idle (h): Ask detached model-idle hosted sessions " +
+		"to exit after this many hours; 0 disables — current: 1",
+	"  Store retention (h): Age limit for stopped records and unheld " +
+		"conversations; 0 disables — current: 168",
+	"  Reload signal grace: Wait for an in-session reload signal before " +
+		"typing /reload — current: 2",
+	"  Conversation index: Keep a .jsonl.idx sidecar so a reader avoids " +
+		"a full parse — current: on",
+	"  Conversation index interval: Index poll cadence — current: 3",
+	"  Conversation index cap (MB): Skip/rebuild an index larger than " +
+		"this — current: 4",
+	"  Conversation index max line (MB): Longest conversation line to " +
+		"cover — current: 16",
+	"  Offload enabled: Enable bash offloading — current: on",
+	"  Delegation gate: Require a delegation assessment before " +
+		"implementation tools — current: on",
+	"  Delegation band (%): Ask again after the work grows by this share " +
+		"of the model's window; 0 asks once — current: 10",
+	"  Delegation size (%): Split a task only once the context in use " +
+		"reaches this share of the model's window; 0 counts every task as " +
+		"large — current: 25",
+	"  Restore default configuration: Delete the stored piDaemon " +
+		"overrides and return every option to its built-in default. Options " +
+		"pinned by an environment variable still win. — current: ",
+].join("\n");
 
 /** The daemon-owned and extension-owned env vars, cleared for hermetic
  *  default-value assertions. */
@@ -77,6 +107,22 @@ function theme(): { fg: (color: string, text: string) => string } {
 /** A directory's entries in a stable order, for a no-stray-files check. */
 function sortedEntries(dir: string): string[] {
 	return readdirSync(dir).sort();
+}
+
+/** Capture what Node writes to stderr, including console's final LF. */
+async function captureStderr(run: () => Promise<void>): Promise<string> {
+	const chunks: string[] = [];
+	const write = process.stderr.write;
+	process.stderr.write = ((chunk: unknown) => {
+		chunks.push(String(chunk));
+		return true;
+	}) as typeof process.stderr.write;
+	try {
+		await run();
+	} finally {
+		process.stderr.write = write;
+	}
+	return chunks.join("");
 }
 
 /** Minimal pi surface for the command-registration and e2e tests. */
@@ -111,9 +157,119 @@ test("settings: rows cover every piDaemon setting in order", async () => {
 		assertEq(store.value, "168", "store retention default is one week");
 		const restore = rows.find((row) => row.id === "restoreDefaults");
 		assert(restore !== undefined, "restore action row appended");
-		assertEq(restore.label, "Restore default configuration", "restore label");
+		assertEq(restore.label, "Restore default configuration",
+			"restore label");
 		assertEq(restore.value, "", "restore row shows no value");
-		assert(restore.submenu !== undefined, "restore row opens a confirmation");
+		assert(restore.submenu !== undefined,
+			"restore row opens a confirmation");
+	});
+});
+
+test("settings: every row and the full listing are pinned", async () => {
+	const dir = join(scratchDir(), "all-rows-agent");
+	const expectedRows = [
+		["sessionReapIdleHours", "Session reap idle (h)",
+			"Ask detached model-idle hosted sessions to exit after this " +
+				"many hours; 0 disables", "1", null],
+		["gcIdleHours", "Store retention (h)",
+			"Age limit for stopped records and unheld conversations; " +
+				"0 disables", "168", null],
+		["reloadSignalGraceSeconds", "Reload signal grace",
+			"Wait for an in-session reload signal before typing /reload",
+			"2", null],
+		["transcriptIndex", "Conversation index",
+			"Keep a .jsonl.idx sidecar so a reader avoids a full parse",
+			"on", ["off", "on"]],
+		["transcriptIndexIntervalSeconds", "Conversation index interval",
+			"Index poll cadence", "3", null],
+		["transcriptIndexMaxMb", "Conversation index cap (MB)",
+			"Skip/rebuild an index larger than this", "4", null],
+		["transcriptIndexMaxLineMb",
+			"Conversation index max line (MB)",
+			"Longest conversation line to cover", "16", null],
+		["offload.enabled", "Offload enabled", "Enable bash offloading",
+			"on", ["off", "on"]],
+		["delegation.enabled", "Delegation gate",
+			"Require a delegation assessment before implementation tools",
+			"on", ["off", "on"]],
+		["delegation.bandPercent", "Delegation band (%)",
+			"Ask again after the work grows by this share of the model's " +
+				"window; 0 asks once", "10", null],
+		["delegation.largePercent", "Delegation size (%)",
+			"Split a task only once the context in use reaches this share " +
+				"of the model's window; 0 counts every task as large",
+			"25", null],
+		["restoreDefaults", "Restore default configuration",
+			"Delete the stored piDaemon overrides and return every option " +
+				"to its built-in default. Options pinned by an environment " +
+				"variable still win.", "", null],
+	];
+
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
+		const presenter = new DaemonSettingsPresenter();
+		const rows = presenter.rows();
+		assertEq(JSON.stringify(rows.map((row) =>
+			[row.id, row.label, row.description, row.value,
+				row.values ?? null])),
+			JSON.stringify(expectedRows));
+		const pi = new FakePi();
+		factory(pi as never);
+		const command = pi.commands.get("daemon-settings") as {
+			handler: (args: unknown, ctx: unknown) => Promise<void>;
+		};
+		const stderr = await captureStderr(async () => {
+			await command.handler([], { mode: "cli" });
+		});
+		assertEq(stderr, DEFAULT_LISTING + "\n");
+	});
+});
+
+test("settings: the command pins and falls through in the full listing",
+	async () => {
+	const dir = join(scratchDir(), "overrides-listing-agent");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({
+		piDaemon: {
+			gcIdleHours: 72,
+			delegation: { enabled: "off" },
+		},
+	}) + "\n");
+	const pi = new FakePi();
+	factory(pi as never);
+	const command = pi.commands.get("daemon-settings") as {
+		handler: (args: unknown, ctx: unknown) => Promise<void>;
+	};
+	const expected = DEFAULT_LISTING
+		.replace("current: 168", "current: 72")
+		.replace("Offload enabled: Enable bash offloading — current: on",
+			"Offload enabled (env-pinned): Enable bash offloading " +
+				"— current: off")
+		.replace("Delegation gate: Require a delegation assessment " +
+			"before implementation tools — current: on",
+			"Delegation gate: Require a delegation assessment " +
+				"before implementation tools — current: off");
+	await withEnv({
+		...ALL_ENV,
+		PI_CODING_AGENT_DIR: dir,
+		PI_DAEMON_GC_IDLE_HOURS: "169",
+		PI_OFFLOAD: "off",
+	}, async () => {
+		const stderr = await captureStderr(async () => {
+			await command.handler([], { mode: "cli" });
+		});
+		assertEq(stderr, expected + "\n");
+		assert(!expected.includes("Store retention (h) (env-pinned)"),
+			"the rejected over-ceiling environment is not pinned");
+		assert(expected.includes("Store retention (h):") &&
+			expected.includes("current: 72"),
+			"the stored retention wins");
+		assert(expected.includes("Offload enabled (env-pinned):") &&
+			expected.includes("current: off"),
+			"the offload environment pins off");
+		assert(expected.includes("Delegation gate:") &&
+			expected.includes("current: off") &&
+			!expected.includes("Delegation gate (env-pinned):"),
+			"the stored delegation flag is not pinned");
 	});
 });
 
@@ -144,7 +300,8 @@ test("settings: non-TUI present lists the rows on stderr", async () => {
 	};
 	try {
 		await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
-			await new DaemonSettingsPresenter().present(undefined, "cli", () => {});
+			await new DaemonSettingsPresenter()
+				.present(undefined, "cli", () => {});
 		});
 	} finally {
 		console.error = real;
@@ -171,7 +328,8 @@ test("settings: TUI present renders the rows through ui.custom", async () => {
 			},
 			notify: () => {},
 		};
-		await new DaemonSettingsPresenter().present(ui as never, "tui", () => {});
+		await new DaemonSettingsPresenter()
+			.present(ui as never, "tui", () => {});
 		assertEq(customCalls, 1, "ui.custom used once");
 		const text = rendered.join("\n");
 		assertMatches(text, /Session reap idle/);
@@ -181,7 +339,8 @@ test("settings: TUI present renders the rows through ui.custom", async () => {
 	});
 });
 
-test("settings: a failing custom UI reports why above the listing", async () => {
+test("settings: a failing custom UI reports why above the listing",
+	async () => {
 	const dir = join(scratchDir(), "view-fail-agent");
 	const notices: Array<{ message: string; kind: string }> = [];
 	try {
@@ -190,17 +349,20 @@ test("settings: a failing custom UI reports why above the listing", async () => 
 				custom: async () => {
 					throw new Error("boom");
 				},
-				notify: (message: string, kind: string) => notices.push({ message, kind }),
+				notify: (message: string, kind: string) =>
+					notices.push({ message, kind }),
 			};
-			await new DaemonSettingsPresenter().present(ui as never, "tui", () => {});
+			await new DaemonSettingsPresenter()
+				.present(ui as never, "tui", () => {});
 		});
 	} finally {
 		/* nothing to restore */
 	}
 	assertEq(notices.length, 1, "one notice, not a silent fallback");
 	assertEq(notices[0].kind, "error");
-	assertMatches(notices[0].message, /boom/);
-	assertMatches(notices[0].message, /pi-daemon-settings:/);
+	assertEq(notices[0].message,
+		"pi-daemon: settings presentation failed: boom\n\n" +
+			DEFAULT_LISTING);
 });
 
 test("settings: store writes atomically and preserves keys", async () => {
@@ -242,7 +404,8 @@ test("settings: store preserves the POSIX file mode", async () => {
 	assertEq(statSync(file).mode & 0o777, 0o600, "file mode preserved");
 });
 
-test("settings: an unreplaceable original is reported, never deleted", async () => {
+test("settings: an unreplaceable original is reported, never deleted",
+	async () => {
 	if (process.platform !== "win32") {
 		skip("a POSIX directory owner replaces a read-only file");
 	}
@@ -317,7 +480,8 @@ test("settings: invalid input is rejected without persisting", async () => {
 	});
 });
 
-test("settings: a value past the ceiling never wins the effective one", async () => {
+test("settings: a value past the ceiling never wins the effective one",
+	async () => {
 	const dir = join(scratchDir(), "ceiling-agent");
 	await withEnv({
 		...ALL_ENV,
@@ -334,7 +498,8 @@ test("settings: a value past the ceiling never wins the effective one", async ()
 	});
 });
 
-test("settings: retired watch rows are gone and cannot be written", async () => {
+test("settings: retired watch rows are gone and cannot be written",
+	async () => {
 	const dir = join(scratchDir(), "retired-agent");
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({
@@ -354,7 +519,8 @@ test("settings: retired watch rows are gone and cannot be written", async () => 
 			assert("error" in outcome, `${retired} is refused`);
 		}
 	});
-	const written = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	const written = JSON.parse(
+		readFileSync(join(dir, "settings.json"), "utf8"));
 	assertEq(written.piDaemon.extWatch, false,
 		"a legacy key stays untouched and ignored");
 });
@@ -420,11 +586,13 @@ test("settings: restoreDefaults clears the stored overrides", async () => {
 		assertEq(notices.length, 1, "one outcome notice");
 		assertEq(notices[0].kind, "info", "success reported as info");
 	});
-	const written = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	const written = JSON.parse(
+		readFileSync(join(dir, "settings.json"), "utf8"));
 	assertEq(written.piDaemon, undefined, "overrides cleared");
 });
 
-test("settings: the command restore argument clears the overrides", async () => {
+test("settings: the command restore argument clears the overrides",
+	async () => {
 	const pi = new FakePi();
 	factory(pi as never);
 	const command = pi.commands.get("daemon-settings") as {
@@ -455,7 +623,8 @@ test("settings: the command restore argument clears the overrides", async () => 
 	}
 });
 
-test("settings: the command persists a change and reports the save", async () => {
+test("settings: the command persists a change and reports the save",
+	async () => {
 	const pi = new FakePi();
 	factory(pi as never);
 	const command = pi.commands.get("daemon-settings") as {
@@ -472,7 +641,8 @@ test("settings: the command persists a change and reports the save", async () =>
 			mode: "tui",
 			ui: {
 				custom: async (render: any) => {
-					view = render({ requestRender() {} }, theme(), {}, () => {});
+					view = render(
+						{ requestRender() {} }, theme(), {}, () => {});
 					return undefined;
 				},
 				notify: (message: string, kind?: string) => {
@@ -488,10 +658,12 @@ test("settings: the command persists a change and reports the save", async () =>
 	assertEq(notices[0].kind, "info");
 	assertEq(notices[0].message, "Saved Offload enabled.",
 		"the notice promises no automatic reload");
-	const written = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+	const written = JSON.parse(
+		readFileSync(join(dir, "settings.json"), "utf8"));
 	assertEq(written.piDaemon.offload.enabled, false, "change persisted");
 });
-test("settings: a row that throws on input is reported, not thrown", async () => {
+test("settings: a row that throws on input is reported, not thrown",
+	async () => {
 	const dir = join(scratchDir(), "row-throw-agent");
 	const notices: Array<{ message: string; kind?: string }> = [];
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
@@ -501,7 +673,8 @@ test("settings: a row that throws on input is reported, not thrown", async () =>
 				view = render({ requestRender() {} }, theme(), {}, () => {});
 				return undefined;
 			},
-			notify: (message: string, kind?: string) => notices.push({ message, kind }),
+			notify: (message: string, kind?: string) =>
+				notices.push({ message, kind }),
 		};
 		const presenter = new DaemonSettingsPresenter();
 		const rows = presenter.rows();
