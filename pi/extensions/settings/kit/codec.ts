@@ -65,7 +65,9 @@ export class SettingCodec {
 		spec: SettingSpec,
 		raw: unknown,
 	): { value: unknown } | { error: string } {
-		const parsed = SettingCodec.parse(spec.kind, raw);
+		const parsed = spec.format !== undefined
+			? spec.format.parse(String(raw))
+			: SettingCodec.parse(spec.kind, raw);
 		if (parsed === null) {
 			return { error: `${spec.label}: ${SettingCodec.hint(spec.kind)}` };
 		}
@@ -88,6 +90,13 @@ export class SettingCodec {
 			return { error: `${spec.label}: enter a whole number >= 0` };
 		}
 		return { value: parsed };
+	}
+
+	/** One spec's value as its row shows it. */
+	static displaySpec(spec: SettingSpec, value: unknown): string {
+		return spec.format !== undefined
+			? spec.format.display(value)
+			: SettingCodec.display(spec.kind, value);
 	}
 
 	/** A parsed value rendered for display (and for the list editor). */

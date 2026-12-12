@@ -14,6 +14,8 @@ export const PI_DAEMON_NAMESPACE = FILE.namespace;
 
 export const DAEMON_SETTINGS = FILE.settings;
 
+export const DAEMON_GROUPS = FILE.groups;
+
 export { secondsFromLegacy };
 
 /** A declaration by id, for the policies that derive their maps from it. */

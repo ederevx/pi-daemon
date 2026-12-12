@@ -1,6 +1,6 @@
 /** pi-daemon's composition of the shared settings kit. */
 
-import { DAEMON_SETTINGS, PI_DAEMON_NAMESPACE } from "./declarations.ts";
+import { DAEMON_GROUPS, DAEMON_SETTINGS, PI_DAEMON_NAMESPACE } from "./declarations.ts";
 import { SettingsPresenter } from "./kit/presenter.ts";
 import { SettingsStore } from "./store.ts";
 import type { SettingSpec } from "./kit/types.ts";
@@ -22,6 +22,6 @@ export class DaemonSettingsPresenter extends SettingsPresenter {
 		store: SettingsStore = new SettingsStore(),
 		declarations: readonly SettingSpec[] = DAEMON_SETTINGS,
 	) {
-		super(PI_DAEMON_NAMESPACE, declarations, store);
+		super(PI_DAEMON_NAMESPACE, declarations, DAEMON_GROUPS, store);
 	}
 }

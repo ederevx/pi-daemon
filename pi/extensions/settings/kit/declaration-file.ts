@@ -3,7 +3,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import type { SettingEnv, SettingKind, SettingSpec, SettingsNamespace } from "./types.ts";
+import type {
+	SettingEnv, SettingKind, SettingRegistry, SettingSpec,
+	SettingsNamespace,
+} from "./types.ts";
 
 const KINDS: readonly SettingKind[] = ["flag", "number", "text", "list"];
 
@@ -16,9 +19,11 @@ export function secondsFromLegacy(raw: unknown): number | null {
 	return Number.isSafeInteger(seconds) ? seconds : null;
 }
 
-const CONVERTERS: Record<string, (raw: unknown) => unknown> = {
-	secondsFromMs: secondsFromLegacy,
-};
+/** The kit's own registry; a repository adds its converters and formats. */
+export const KIT_REGISTRY: SettingRegistry = Object.freeze({
+	converters: Object.freeze({ secondsFromMs: secondsFromLegacy }),
+	formats: Object.freeze({}),
+});
 
 interface RawEnv {
 	name: string;
@@ -40,40 +45,55 @@ interface RawSetting {
 	envMode?: "off-word";
 	legacyKeys?: { key: string; convert?: string }[];
 	service?: { field: string; scale?: number };
+	format?: string;
+	group?: string;
+	rationale?: string;
+}
+
+interface RawGroup {
+	id: string;
+	label: string;
+	description: string;
 }
 
 interface RawFile {
 	namespace: SettingsNamespace;
 	settings: RawSetting[];
+	groups?: RawGroup[];
 }
 
 const VARIABLE = /^[A-Z][A-Z0-9_]*$/;
 
 export class DeclarationFile {
 	/** Read and validate a declaration file; any defect throws. */
-	static load(url: URL): {
+	static load(url: URL, registry: SettingRegistry = KIT_REGISTRY): {
 		namespace: SettingsNamespace;
 		settings: readonly SettingSpec[];
+		groups: readonly RawGroup[];
 	} {
 		return DeclarationFile.parse(JSON.parse(
-			readFileSync(fileURLToPath(url), "utf8")));
+			readFileSync(fileURLToPath(url), "utf8")), registry);
 	}
 
 	/** Validate one parsed file; the single rule set both runtimes trust. */
-	static parse(raw: unknown): {
+	static parse(raw: unknown, registry: SettingRegistry = KIT_REGISTRY): {
 		namespace: SettingsNamespace;
 		settings: readonly SettingSpec[];
+		groups: readonly RawGroup[];
 	} {
 		const file = raw as RawFile;
-		DeclarationFile.check(file);
+		DeclarationFile.check(file, registry);
 		return {
 			namespace: Object.freeze({ ...file.namespace }),
-			settings: Object.freeze(file.settings.map(DeclarationFile.spec)),
+			settings: Object.freeze(file.settings.map(
+				(row) => DeclarationFile.spec(row, registry))),
+			groups: Object.freeze((file.groups ?? []).map(
+				(group) => Object.freeze({ ...group }))),
 		};
 	}
 
 	/** Every rule the file must satisfy before either runtime trusts it. */
-	private static check(raw: RawFile): void {
+	private static check(raw: RawFile, registry: SettingRegistry): void {
 		if (!raw.namespace?.key || !raw.namespace?.product) {
 			throw new Error("declarations: a namespace key and product are required");
 		}
@@ -102,10 +122,24 @@ export class DeclarationFile {
 					throw new Error(`declarations: ${row.id}: bad divisor`);
 				}
 			}
+			for (const entry of row.env ?? []) {
+				if (entry.convert !== undefined
+					&& registry.converters[entry.convert] === undefined) {
+					throw new Error(`declarations: ${row.id}: unknown converter ${entry.convert}`);
+				}
+			}
 			for (const entry of row.legacyKeys ?? []) {
 				if (entry.convert !== undefined
-					&& CONVERTERS[entry.convert] === undefined) {
+					&& registry.converters[entry.convert] === undefined) {
 					throw new Error(`declarations: ${row.id}: unknown converter ${entry.convert}`);
+				}
+			}
+			if (row.format !== undefined) {
+				if (row.kind !== "text") {
+					throw new Error(`declarations: ${row.id}: a format is for text rows`);
+				}
+				if (registry.formats[row.format] === undefined) {
+					throw new Error(`declarations: ${row.id}: unknown format ${row.format}`);
 				}
 			}
 			if (row.service !== undefined) {
@@ -120,9 +154,13 @@ export class DeclarationFile {
 			}
 			DeclarationFile.within(row);
 		}
+		const groups = new Set((raw.groups ?? []).map((group) => group.id));
 		for (const row of raw.settings) {
 			if (row.floorOf !== undefined && !ids.has(row.floorOf)) {
 				throw new Error(`declarations: ${row.id}: unknown floorOf ${row.floorOf}`);
+			}
+			if (row.group !== undefined && !groups.has(row.group)) {
+				throw new Error(`declarations: ${row.id}: unknown group ${row.group}`);
 			}
 		}
 	}
@@ -142,15 +180,17 @@ export class DeclarationFile {
 	}
 
 	/** A validated row in the shape the dock and the policies use. */
-	private static spec(row: RawSetting): SettingSpec {
+	private static spec(row: RawSetting, registry: SettingRegistry): SettingSpec {
 		const env = (row.env ?? []).map((entry): SettingEnv => ({
 			name: entry.name,
 			...(entry.divisor === undefined ? {} : { divisor: entry.divisor }),
+			...(entry.convert === undefined
+				? {} : { convert: registry.converters[entry.convert] }),
 		}));
 		const legacyKeys = row.legacyKeys?.map((entry) => ({
 			key: entry.key,
 			...(entry.convert === undefined
-				? {} : { convert: CONVERTERS[entry.convert] }),
+				? {} : { convert: registry.converters[entry.convert] }),
 		}));
 		return Object.freeze({
 			id: row.id,
@@ -166,6 +206,10 @@ export class DeclarationFile {
 			...(row.floorOf === undefined ? {} : { floorOf: row.floorOf }),
 			...(row.envMode === undefined ? {} : { envMode: row.envMode }),
 			...(legacyKeys === undefined ? {} : { legacyKeys }),
+			...(row.format === undefined
+				? {} : { format: registry.formats[row.format] }),
+			...(row.group === undefined ? {} : { group: row.group }),
+			...(row.rationale === undefined ? {} : { rationale: row.rationale }),
 			...(row.service === undefined ? {} : {
 				service: Object.freeze({
 					field: row.service.field,

@@ -27,6 +27,15 @@ export class SettingResolver {
 		for (const entry of spec.env ?? []) {
 			const raw = process.env[entry.name];
 			if (raw === undefined || raw === "") continue;
+			if (entry.convert !== undefined) {
+				const converted = entry.convert(raw);
+				if (converted === null || converted === undefined) continue;
+				const bounded = SettingResolver.bounded(spec, converted);
+				if (bounded !== null) {
+					return { value: bounded, pinned: true, pinnedBy: entry.name };
+				}
+				continue;
+			}
 			const value = SettingResolver.decode(spec, raw, true,
 				entry.divisor);
 			if (value !== null) {
@@ -68,7 +77,9 @@ export class SettingResolver {
 		if (spec.envMode === "off-word" && fromEnv && spec.kind === "flag") {
 			return String(raw) !== "off";
 		}
-		const parsed = SettingCodec.parse(spec.kind, raw);
+		const parsed = spec.format !== undefined
+			? spec.format.parse(String(raw))
+			: SettingCodec.parse(spec.kind, raw);
 		if (parsed === null) return null;
 		if (divisor !== undefined) {
 			// A byte-named variable arrives in a larger unit than the row

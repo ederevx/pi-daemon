@@ -29,6 +29,8 @@ export class SettingsDockView extends Container {
 
 	private readonly list: SettingsList;
 	private readonly ids: ReadonlySet<string>;
+	private readonly parents: ReadonlyMap<string, string>;
+	private readonly groupChildren = new Map<string, SettingsDockView>();
 	private pane: Component | undefined;
 	private readonly onFailure: Notify;
 
@@ -38,9 +40,11 @@ export class SettingsDockView extends Container {
 		onChange: SettingsChange,
 		onCancel: () => void,
 		onFailure: Notify = () => {},
+		parents: ReadonlyMap<string, string> = new Map(),
 	) {
 		super();
 		this.onFailure = onFailure;
+		this.parents = parents;
 		this.ids = new Set(rows.map((row) => row.id));
 		const items = rows.map((row) => this.toItem(row));
 		this.list = new SettingsList(
@@ -74,8 +78,26 @@ export class SettingsDockView extends Container {
 		this.list.selectItem(id);
 	}
 
-	/** Select a row and activate it the way a keyboard would. */
+	/** Remember the child view a group's parent row just opened. */
+	recordChild(parent: string, child: SettingsDockView): void {
+		this.groupChildren.set(parent, child);
+	}
+
+	/** Select a row and activate it the way a keyboard would. A grouped
+	 *  row first opens its parent's submenu; a parent that fails to open
+	 *  is a defect, never a silent no-op. */
 	activate(id: string): void {
+		if (!this.ids.has(id)) {
+			const parent = this.parents.get(id);
+			if (parent === undefined) throw new Error(`no settings row: ${id}`);
+			this.activate(parent);
+			const child = this.groupChildren.get(parent);
+			if (child === undefined) {
+				throw new Error(`group ${parent} did not open`);
+			}
+			child.activate(id);
+			return;
+		}
 		this.selectItem(id);
 		this.handleInput(SettingsDockView.ACTIVATE_KEY);
 	}

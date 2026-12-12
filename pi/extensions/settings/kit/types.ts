@@ -6,6 +6,24 @@ import type { Component } from "@earendil-works/pi-tui";
 export type SettingKind = "flag" | "number" | "text" | "list";
 
 /** The top-level settings namespace and the product name users see. */
+/** A text row's repository-supplied syntax and rendering. */
+export interface SettingFormat {
+	parse(raw: string): unknown | null;
+	display(value: unknown): string;
+}
+
+/** The converters and formats a declaration may name. */
+export interface SettingRegistry {
+	converters: Record<string, (raw: unknown) => unknown | null>;
+	formats: Record<string, SettingFormat>;
+}
+
+export interface SettingGroup {
+	id: string;
+	label: string;
+	description: string;
+}
+
 export interface SettingsNamespace {
 	key: string;
 	product: string;
@@ -16,6 +34,8 @@ export interface SettingEnv {
 	name: string;
 	/** The value is divided by this before it reaches the row's unit. */
 	divisor?: number;
+	/** A repository converter applied before the row's unit is compared. */
+	convert?: (raw: unknown) => unknown | null;
 }
 
 /** The Python service field one row feeds, in the field's own unit. */
@@ -50,6 +70,12 @@ export interface SettingSpec {
 	}[];
 	/** The service field this row feeds; only service rows reach Python. */
 	service?: SettingService;
+	/** A repository-supplied text syntax; text rows only. */
+	format?: SettingFormat;
+	/** The group this row belongs to; grouped rows live in its submenu. */
+	group?: string;
+	/** Research notes kept beside the value and never displayed. */
+	rationale?: string;
 	/** "off-word": any non-empty env value wins and only "off" disables
 	 *  (the offload extension's PI_OFFLOAD contract). */
 	envMode?: "off-word";

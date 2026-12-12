@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { SettingCodec } from "../../../pi/extensions/settings/kit/codec.ts";
 import { DeclarationFile } from "../../../pi/extensions/settings/kit/declaration-file.ts";
 import { SettingResolver } from "../../../pi/extensions/settings/kit/resolver.ts";
+import { SettingsDock } from "../../../pi/extensions/settings/kit/dock.ts";
 import { SettingsDockView } from "../../../pi/extensions/settings/kit/view.ts";
 import type { SettingSpec } from "../../../pi/extensions/settings/kit/types.ts";
 
@@ -135,6 +136,91 @@ export function kitCases(): Array<[string, () => void | Promise<void>]> {
 					kind: "number", default: 5, min: 10,
 				}],
 			}));
+		}],
+		["a repository converter and format are injected", () => {
+			const registry = {
+				converters: {
+					secondsFromMs: (raw: unknown) => Number(raw) / 1000,
+					doubled: (raw: unknown) => Number(raw) * 2,
+				},
+				formats: {
+					upper: {
+						parse: (raw: string) => raw === "" ? null : raw.toUpperCase(),
+						display: (value: unknown) => String(value),
+					},
+				},
+			};
+			const loaded = DeclarationFile.parse({
+				namespace: { key: "kit", product: "kit" },
+				settings: [
+					{ id: "n", label: "N", description: "", kind: "number",
+						integer: true, default: 1,
+						env: [{ name: "KIT_TEST_DOUBLE", convert: "doubled" }] },
+					{ id: "t", label: "T", description: "", kind: "text",
+						default: "A", format: "upper",
+						env: [{ name: "KIT_TEST_FORMAT" }] },
+				],
+			}, registry);
+			withVariables({
+				KIT_TEST_DOUBLE: "3",
+				KIT_TEST_FORMAT: "abc",
+			}, () => {
+				const resolver = new SettingResolver(loaded.settings);
+				assert.equal(resolver.resolve("n", () => ({})).value, 6);
+				assert.equal(resolver.resolve("t", () => ({})).value, "ABC");
+			});
+		}],
+		["an unknown converter or format is refused", () => {
+			assert.throws(() => DeclarationFile.parse({
+				namespace: { key: "kit", product: "kit" },
+				settings: [{ id: "n", label: "N", description: "",
+					kind: "number", default: 1,
+					env: [{ name: "KIT_TEST_X", convert: "missing" }] }],
+			}));
+			assert.throws(() => DeclarationFile.parse({
+				namespace: { key: "kit", product: "kit" },
+				settings: [{ id: "t", label: "T", description: "",
+					kind: "text", default: "a", format: "missing" }],
+			}));
+		}],
+		["rationale is accepted and not surfaced", () => {
+			const loaded = DeclarationFile.parse({
+				namespace: { key: "kit", product: "kit" },
+				settings: [{ id: "n", label: "N", description: "",
+					kind: "number", default: 1, rationale: "because" }],
+			});
+			assert.equal(loaded.settings[0].description, "");
+			assert.equal(loaded.settings[0].rationale, "because");
+		}],
+		["a group row summarizes its members and opens them", () => {
+			const specs = [
+				{ id: "a", label: "A", description: "", kind: "number" as const,
+					defaultValue: 1, group: "g" },
+				{ id: "b", label: "B", description: "", kind: "number" as const,
+					defaultValue: 1, group: "g" },
+			];
+			const entries = specs.map((row) => ({
+				spec: row,
+				resolve: () => ({ value: row.id === "a" ? 2 : 1, pinned: false }),
+			}));
+			const editor = {
+				input: () => ({ render: () => [], handleInput: () => {} }),
+				restoreDefaults: () => {},
+				confirmRestore: () => {},
+				apply: () => ({ label: "" }),
+			};
+			const dock = new SettingsDock(
+				editor as never,
+				{ key: "kit", product: "kit" },
+				specs,
+				[{ id: "g", label: "Group", description: "Members" }],
+			);
+			const rows = dock.rows(() => entries);
+			assert.equal(rows[0].id, "g");
+			assert.equal(rows[0].value, "1 changed");
+			const child = rows[0].submenu!("", () => {}) as unknown as
+				{ render(width: number): string[] };
+			assert.match(child.render(80).join("\n"), /A/);
 		}],
 		["the view keeps pi's visible-row cap", () => {
 			assert.equal(SettingsDockView.VISIBLE_ROWS, 10);

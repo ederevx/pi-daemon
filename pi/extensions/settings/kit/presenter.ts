@@ -19,6 +19,7 @@ import type {
 	SettingEntry,
 	SettingKind,
 	SettingRow,
+	SettingGroup,
 	SettingSpec,
 	SettingsChange,
 	SettingsNamespace,
@@ -26,6 +27,7 @@ import type {
 
 export type {
 	ApplyResult,
+	SettingGroup,
 	Notify,
 	SettingKind,
 	SettingRow,
@@ -44,6 +46,7 @@ export class SettingsPresenter {
 	constructor(
 		namespace: SettingsNamespace,
 		declarations: readonly SettingSpec[],
+		groups: readonly SettingGroup[] = [],
 		store: SettingsStore = new SettingsStore(namespace.key, declarations),
 	) {
 		this.store = store;
@@ -57,7 +60,7 @@ export class SettingsPresenter {
 				() => this.store.section()).value;
 			return typeof floor === "number" ? floor : undefined;
 		}, namespace.product);
-		this.dock = new SettingsDock(this.editor, namespace);
+		this.dock = new SettingsDock(this.editor, namespace, this.declarations, groups);
 	}
 
 	private readonly declarations: SettingSpec[];
