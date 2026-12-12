@@ -1127,18 +1127,15 @@ test("settings: the command edits a numeric row and reports the save",
 		};
 		await command.handler([], ctx);
 		view!.activate("gcIdleHours");
-		const submenu = (view as unknown as {
-			list: {
-				submenuComponent: {
-					input: { getValue(): string; setValue(v: string): void };
-				};
-			};
-		}).list.submenuComponent;
-		assert(submenu !== undefined, "the numeric row opened an editor");
-		assertEq(submenu.input.getValue(), "168",
+		const pane = view!.openPane() as unknown as {
+			input: { getValue(): string; setValue(value: string): void };
+		};
+		assert(pane !== undefined, "the numeric row opened an editor");
+		assertEq(pane.input.getValue(), "168",
 			"the editor is seeded with the current value");
-		submenu.input.setValue("2");
-		view!.handleInput("\n");
+		pane.input.setValue("2");
+		view!.handleInput("\r");
+		assertEq(view!.openPane(), undefined, "the pane closed after the save");
 	});
 	assertEq(notices.length, 1, "exactly one notice");
 	assertEq(notices[0].kind, "info", "success reported as info");
@@ -1147,6 +1144,84 @@ test("settings: the command edits a numeric row and reports the save",
 	const written = JSON.parse(
 		readFileSync(join(dir, "settings.json"), "utf8"));
 	assertEq(written.piDaemon.gcIdleHours, 2, "the numeric change persisted");
+});
+
+test("settings: a value under the floor is refused, not clamped",
+	async () => {
+	const dir = join(scratchDir(), "floor-agent");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+		const notices: Array<{ message: string; kind: string }> = [];
+		const notify = (message: string, kind: string) =>
+			notices.push({ message, kind });
+		const presenter = new DaemonSettingsPresenter();
+		const row = presenter.rows(notify)
+			.find((candidate) => candidate.id === "comms.previewChars")!;
+		const component = row.submenu!("96", () => {}) as unknown as {
+			input: { setValue(value: string): void };
+			handleInput(data: string): void;
+		};
+		component.input.setValue("5");
+		component.handleInput("\n");
+		assertEq(notices.at(-1)?.message,
+			"Preview length (characters): enter a value of at least 12",
+			"the floor message names the unit-bearing label");
+		assert(!existsSync(join(dir, "settings.json")), "nothing persisted");
+	});
+});
+
+test("settings: the dock shows the value the runtime uses", async () => {
+	const dir = join(scratchDir(), "parity-agent");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "settings.json");
+	const cases: Array<[Record<string, unknown>, string, unknown]> = [
+		[{ offload: { enabled: "false" } }, "offload.enabled", false],
+		[{ offload: { enabled: "0" } }, "offload.enabled", false],
+		[{ offload: { enabled: "no" } }, "offload.enabled", false],
+		[{ comms: { holdMs: 1500 } }, "comms.holdSeconds", 2],
+		[{ comms: { previewChars: 5 } }, "comms.previewChars", 12],
+		[{ comms: { retryInitialSeconds: 10, retryMaxSeconds: 5 } },
+			"comms.retryMaxSeconds", 10],
+		[{ comms: { holdSeconds: 1.5 } }, "comms.holdSeconds", 60],
+		[{ gcIdleHours: 200 }, "gcIdleHours", 168],
+	];
+	for (const [section, id, expected] of cases) {
+		writeFileSync(file, JSON.stringify({ piDaemon: section }) + "\n");
+		await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+			const row = new DaemonSettingsPresenter().rows()
+				.find((candidate) => candidate.id === id)!;
+			const runtime = id === "offload.enabled"
+				? new OffloadPolicy(new SettingsStore()).enabled()
+				: id === "gcIdleHours"
+					? DaemonPolicy.resolve(id,
+						() => (section as Record<string, unknown>)).value
+					: (new CommsPolicy(new SettingsStore())
+						.settings() as unknown as Record<string, unknown>)
+						[id.slice("comms.".length)];
+			assertEq(row.value, String(runtime),
+				`${id} shows the runtime value`);
+			assertEq(row.value, String(expected), `${id} effective value`);
+		});
+	}
+});
+
+test("settings: a selected row draws pi's cursor", async () => {
+	const dir = join(scratchDir(), "cursor-agent");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
+		let rendered: string[] = [];
+		const ui = {
+			custom: async (render: any) => {
+				const component = await render(
+					{ requestRender() {} }, theme(), {}, () => {});
+				rendered = component.render(80);
+				return undefined;
+			},
+			notify: () => {},
+		};
+		await new DaemonSettingsPresenter().present(ui as never, "tui", () => {});
+		const line = rendered.find((text) =>
+			text.includes("Session reap idle")) ?? "";
+		assertMatches(line, /→ /, "the selected row carries the cursor");
+	});
 });
 
 test("settings: the command cancel keeps bytes and restore clears it",
