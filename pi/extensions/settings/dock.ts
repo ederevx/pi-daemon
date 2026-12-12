@@ -8,12 +8,12 @@
 
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 
-import type { SettingsCatalog, SettingEntry } from "./catalog.ts";
 import { SettingCodec } from "./codec.ts";
 import type { SettingsEditor } from "./editor.ts";
 import { SettingsStore } from "./store.ts";
 import type {
 	Notify,
+	SettingEntry,
 	SettingRow,
 	SettingsChange,
 } from "./types.ts";
@@ -25,16 +25,13 @@ export class SettingsDock {
 	};
 
 	constructor(
-		private readonly store: SettingsStore,
-		private readonly catalog: SettingsCatalog,
 		private readonly editor: SettingsEditor,
 	) {}
 
-	/** Every leaf row in dock order, then the trailing restore action.
-	 *  Grouping for the TUI happens in the view, from the same rows. */
+	/** Every row in dock order, then the trailing restore action. */
 	rows(
+		buildEntries: () => SettingEntry[],
 		notify: Notify = SettingsDock.stderrNotify,
-		buildEntries: () => SettingEntry[] = () => this.catalog.entries(),
 		restore: (notify: Notify) => void =
 			(target) => this.editor.restoreDefaults(target),
 	): SettingRow[] {
@@ -51,7 +48,7 @@ export class SettingsDock {
 		ui: ExtensionUIContext | undefined,
 		mode: string | undefined,
 		onChange: SettingsChange,
-		build: (notify: Notify) => SettingRow[] = (notify) => this.rows(notify),
+		build: (notify: Notify) => SettingRow[],
 	): Promise<void> {
 		const notify: Notify = ui?.notify
 			? (message, kind) => ui.notify(message, kind)
@@ -76,9 +73,8 @@ export class SettingsDock {
 	/** One row: flags expose cycle values, everything else an editor. */
 	private row(entry: SettingEntry, notify: Notify): SettingRow {
 		const { spec } = entry;
-		const resolved = entry.resolve(
-			() => SettingsStore.lookup(this.store.section(), spec.key));
-		const pinnedBy = resolved.pinnedBy ?? spec.env;
+		const resolved = entry.resolve();
+		const pinnedBy = resolved.pinnedBy;
 		const description = resolved.pinned && pinnedBy !== undefined
 			? `${spec.description}. Read-only, set by ${pinnedBy}.`
 			: spec.description;

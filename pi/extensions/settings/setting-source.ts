@@ -1,48 +1,107 @@
-/** pi-daemon — one setting's source precedence. */
+/** pi-daemon — one declaration's source precedence. */
 
-/** The effective value and whether the environment pinned it. */
+import { SettingCodec } from "./codec.ts";
+import { SettingsStore } from "./store.ts";
+import type { SettingSpec } from "./types.ts";
+
+/** The effective value and the variable that pinned it, if any. */
 export interface ResolvedSetting<T> {
 	value: T;
 	pinned: boolean;
+	pinnedBy?: string;
 }
 
-/** Environment first, then the stored value, then the owner's default. */
-export class SettingSource {
-	static resolve<T>(
-		env: string,
-		readStored: () => unknown,
-		fallback: T,
-		decodeEnv: (raw: string) => T | null,
-		decodeStored: (raw: unknown) => T | null,
-	): ResolvedSetting<T> {
-		return SettingSource.resolveCandidates(
-			process.env[env],
-			readStored,
-			fallback,
-			decodeEnv,
-			decodeStored,
-		);
+/** Environment, then a legacy environment, then the stored value, then
+ *  each legacy stored key, then the default; the floors clamp the result.
+ *  Every reader in the extension resolves through this one class. */
+export class SettingResolver {
+	constructor(private readonly specs: readonly SettingSpec[]) {}
+
+	/** Resolve one row. The section is read at most once, and never when an
+	 *  environment variable pins the row. */
+	resolve(
+		id: string,
+		readSection: () => Record<string, unknown> = () => ({}),
+	): ResolvedSetting<unknown> {
+		const spec = this.spec(id);
+		for (const name of [spec.env, spec.legacyEnv]) {
+			if (name === undefined) continue;
+			const raw = process.env[name];
+			if (raw === undefined || raw === "") continue;
+			const value = SettingResolver.decode(spec, raw, true);
+			if (value !== null) {
+				return { value, pinned: true, pinnedBy: name };
+			}
+		}
+		const section = readSection();
+		const stored = SettingsStore.lookup(section, spec.key);
+		const value = stored === undefined || stored === ""
+			? null : SettingResolver.decode(spec, stored, false);
+		const found = value !== null ? value : SettingResolver.legacy(spec, section);
+		const base = found !== null ? found : spec.defaultValue;
+		return {
+			value: this.clamp(spec, base, readSection),
+			pinned: false,
+		};
 	}
 
-	/** One already-captured environment value, then the stored value,
-	 *  then an optional legacy source, then the owner's default. */
-	static resolveCandidates<T>(
-		raw: string | undefined,
-		readStored: () => unknown,
-		fallback: T,
-		decodeEnv: (raw: string) => T | null,
-		decodeStored: (raw: unknown) => T | null,
-		readLegacy?: () => T | null,
-	): ResolvedSetting<T> {
-		if (raw !== undefined && raw !== "") {
-			const value = decodeEnv(raw);
-			if (value !== null) return { value, pinned: true };
+	/** A declaration by id: a policy asks the resolver, never its own copy. */
+	spec(id: string): SettingSpec {
+		const spec = this.specs.find((candidate) => candidate.id === id);
+		if (spec === undefined) {
+			throw new Error(`unknown setting: ${id}`);
 		}
-		const stored = readStored();
-		const value = stored === undefined || stored === ""
-			? null : decodeStored(stored);
-		if (value !== null) return { value, pinned: false };
-		const legacy = readLegacy?.();
-		return { value: legacy ?? fallback, pinned: false };
+		return spec;
+	}
+
+	/** One stored value decoded to the row's own type, or null. */
+	private static decode(
+		spec: SettingSpec,
+		raw: unknown,
+		fromEnv: boolean,
+	): unknown {
+		if (spec.envMode === "off-word" && fromEnv && spec.kind === "flag") {
+			return String(raw) !== "off";
+		}
+		const parsed = SettingCodec.parse(spec.kind, raw);
+		if (parsed === null) return null;
+		if (spec.integer && typeof parsed === "number"
+			&& !Number.isSafeInteger(parsed)) {
+			return null;
+		}
+		return SettingCodec.withinUpperBound(parsed, spec.max) ? parsed : null;
+	}
+
+	/** The first legacy stored key that carries a valid value. */
+	private static legacy(
+		spec: SettingSpec,
+		section: Record<string, unknown>,
+	): unknown {
+		for (const entry of spec.legacyKeys ?? []) {
+			const raw = SettingsStore.lookup(section, entry.key);
+			if (raw === undefined || raw === "") continue;
+			const value = entry.convert !== undefined
+				? entry.convert(raw)
+				: SettingResolver.decode(spec, raw, false);
+			if (value !== null && value !== undefined) return value;
+		}
+		return null;
+	}
+
+	/** Apply the declared floor, and the floor another row sets. */
+	private clamp(
+		spec: SettingSpec,
+		value: unknown,
+		readSection: () => Record<string, unknown>,
+	): unknown {
+		if (typeof value !== "number") return value;
+		let floor = spec.floor;
+		if (spec.floorOf !== undefined) {
+			const other = this.resolve(spec.floorOf, readSection).value;
+			if (typeof other === "number") {
+				floor = Math.max(floor ?? other, other);
+			}
+		}
+		return floor === undefined ? value : Math.max(value, floor);
 	}
 }

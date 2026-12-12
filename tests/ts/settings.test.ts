@@ -31,13 +31,12 @@ import { SettingsStore } from "../../pi/extensions/settings/store.ts";
 import {
 	DaemonSettingsPresenter,
 } from "../../pi/extensions/settings/presenter.ts";
-import { SettingSource } from "../../pi/extensions/settings/setting-source.ts";
 import { DaemonPolicy } from "../../pi/extensions/settings/daemon-policy.ts";
 import {
 	DelegationPolicy,
 } from "../../pi/extensions/settings/delegation-policy.ts";
-import { FlagPolicy } from "../../pi/extensions/settings/flag-policy.ts";
-import { SettingsCatalog } from "../../pi/extensions/settings/catalog.ts";
+import { SettingResolver } from "../../pi/extensions/settings/setting-source.ts";
+import { DAEMON_SETTINGS } from "../../pi/extensions/settings/declarations.ts";
 import { SettingsEditor } from "../../pi/extensions/settings/editor.ts";
 import { OffloadPolicy } from "../../pi/extensions/settings/offload-policy.ts";
 import { RemotePolicy } from "../../pi/extensions/settings/remote-policy.ts";
@@ -708,36 +707,36 @@ test("settings: a row that throws on input is reported, not thrown",
 	assertMatches(notices[0].message, /Theme not initialized/);
 });
 
-test("settings: source precedence is environment, stored, default",
+test("settings: the resolver reads environment, stored, default in order",
 	async () => {
-	const env = "PI_SETTINGS_SOURCE_TEST";
-	const decode = (raw: unknown): boolean | null =>
-		typeof raw === "boolean" ? raw : null;
-	await withEnv({ [env]: undefined }, () => {
-		assertEq(SettingSource.resolve(env, () => false, true, decode, decode)
+	const spec = {
+		...DAEMON_SETTINGS.find((c) => c.id === "transcriptIndex")!,
+		env: "PI_SETTINGS_SOURCE_TEST",
+	};
+	const resolver = new SettingResolver([spec]);
+	await withEnv({ PI_SETTINGS_SOURCE_TEST: undefined }, () => {
+		assertEq(resolver.resolve(spec.id, () => ({ transcriptIndex: false }))
 			.value, false, "stored value");
-		assertEq(SettingSource.resolve(env, () => undefined, true,
-			decode, decode).value, true, "default value");
-		assertEq(SettingSource.resolve(env, () => "bad", true,
-			(raw) => raw === "on" ? true : raw === "off" ? false : null, decode)
+		assertEq(resolver.resolve(spec.id, () => ({})).value, true,
+			"default value");
+		assertEq(resolver.resolve(spec.id, () => ({ transcriptIndex: "bad" }))
 			.pinned, false, "invalid stored falls back");
 	});
-	await withEnv({ [env]: "" }, () => {
-		const resolved = SettingSource.resolve(env, () => false, true,
-			decode, decode);
+	await withEnv({ PI_SETTINGS_SOURCE_TEST: "" }, () => {
+		const resolved = resolver.resolve(spec.id,
+			() => ({ transcriptIndex: false }));
 		assertEq(resolved.value, false, "an empty environment falls through");
 		assertEq(resolved.pinned, false, "an empty environment is not pinned");
 	});
-	await withEnv({ [env]: "off" }, () => {
-		const resolved = SettingSource.resolve(env, () => true, true,
-			(raw) => raw === "on" ? true : raw === "off" ? false : null,
-			decode);
+	await withEnv({ PI_SETTINGS_SOURCE_TEST: "false" }, () => {
+		const resolved = resolver.resolve(spec.id, () => ({}));
 		assertEq(resolved.value, false, "environment wins");
 		assertEq(resolved.pinned, true, "environment is pinned");
 	});
-	await withEnv({ [env]: "not-a-boolean" }, () => {
-		assertEq(SettingSource.resolve(env, () => false, true, decode, decode)
-			.value, false, "invalid environment falls through to stored");
+	await withEnv({ PI_SETTINGS_SOURCE_TEST: "not-a-boolean" }, () => {
+		assertEq(resolver.resolve(spec.id,
+			() => ({ transcriptIndex: false })).value, false,
+			"invalid environment falls through to stored");
 	});
 });
 
@@ -762,27 +761,28 @@ test("settings: daemon defaults are frozen and bounds resolve", async () => {
 	});
 });
 
-test("settings: delegation and flag policies share one precedence",
+test("settings: the resolver owns the one precedence every reader uses",
 	async () => {
-	const store = {
-		section: () => ({ offload: { enabled: false } }),
-	};
-	const flag = new FlagPolicy(store, {
+	const section = { offload: { enabled: false } };
+	const store = { section: () => section };
+	const spec = {
+		...DAEMON_SETTINGS.find((c) => c.id === "offload.enabled")!,
 		env: "PI_SETTINGS_FLAG_TEST",
-		section: "offload",
-		fallback: true,
-	});
+	};
+	const resolver = new SettingResolver([spec]);
 	await withEnv({ PI_SETTINGS_FLAG_TEST: undefined }, () => {
-		assertEq(flag.resolve((raw) => SettingCodec.flag(raw)).value, false,
+		assertEq(resolver.resolve(spec.id, () => section).value, false,
 			"stored flag");
 	});
 	await withEnv({ PI_SETTINGS_FLAG_TEST: "off" }, () => {
-		const resolved = flag.resolve((raw) => SettingCodec.flag(raw));
+		const resolved = resolver.resolve(spec.id, () => section);
 		assertEq(resolved.value, false, "off word");
 		assertEq(resolved.pinned, true, "off word pins");
+		assertEq(resolved.pinnedBy, "PI_SETTINGS_FLAG_TEST",
+			"the pinning variable is reported");
 	});
 	await withEnv({ PI_SETTINGS_FLAG_TEST: "0" }, () => {
-		assertEq(flag.resolve((raw) => SettingCodec.flag(raw)).value, true,
+		assertEq(resolver.resolve(spec.id, () => section).value, true,
 			"any non-empty value other than off is on");
 	});
 	await withEnv({
@@ -791,7 +791,8 @@ test("settings: delegation and flag policies share one precedence",
 		const policy = new DelegationPolicy(store);
 		assertEq(policy.bandPercent(), DelegationPolicy.BAND_PERCENT,
 			"over-limit percent falls back");
-		const resolved = policy.resolveBand(() => 15);
+		const resolved = policy.resolveBand(
+			() => ({ delegation: { bandPercent: 15 } }));
 		assertEq(resolved.value, 15, "the invalid environment falls to stored");
 		assertEq(resolved.pinned, false,
 			"the invalid environment is not pinned");
@@ -1039,12 +1040,12 @@ test("settings: runtime percentages read the section eagerly", async () => {
 	}, () => {
 		reads = 0;
 		assertEq(policy.bandPercent(), 40, "the environment wins");
-		assertEq(reads, 1, "the runtime reads the section once");
+		assertEq(reads, 0, "a pinned row skips the stored read");
 		reads = 0;
 		let storedReads = 0;
 		const resolved = policy.resolveBand(() => {
 			storedReads++;
-			return 30;
+			return { delegation: { bandPercent: 30 } };
 		});
 		assertEq(resolved.value, 40, "the dock environment also wins");
 		assertEq(resolved.pinned, true, "the dock environment is pinned");

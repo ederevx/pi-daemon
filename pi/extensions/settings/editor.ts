@@ -14,7 +14,7 @@ import type { Component } from "@earendil-works/pi-tui";
 
 import { SettingCodec } from "./codec.ts";
 import { SettingsStore } from "./store.ts";
-import type { SettingEntry } from "./catalog.ts";
+import type { SettingEntry } from "./types.ts";
 import type {
 	ApplyResult,
 	Notify,
@@ -40,8 +40,7 @@ export class SettingsEditor {
 			candidate.spec.id === id);
 		if (!entry) return { error: `unknown pi-daemon setting: ${id}` };
 		const { spec } = entry;
-		if (entry.resolve(() =>
-			SettingsStore.lookup(this.store.section(), spec.key)).pinned) {
+		if (entry.resolve().pinned) {
 			return { error: `${spec.label} is set by the environment and is ` +
 				`read-only` };
 		}

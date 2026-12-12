@@ -2,76 +2,65 @@
  * pi-daemon — effective agent-comms policy.
  *
  * One responsibility: answer the presentation and reception tuning the
- * comms surface runs with, resolving the `piDaemon.comms` settings
- * section on every read and never caching it — the tools, the receiver
- * and the acknowledgement ledger are separate modules and must not
- * disagree about a setting that changed after one of them read it.
+ * comms surface runs with, resolving the `piDaemon.comms` section through
+ * the shared resolver on every read and never caching it. The floors and the
+ * legacy millisecond spellings live in the declaration, not here.
  */
 
-import { SettingCodec } from "./codec.ts";
-import { SettingSource, type ResolvedSetting } from "./setting-source.ts";
+import {
+	DAEMON_SETTINGS,
+	declaration,
+	secondsFromLegacy,
+} from "./declarations.ts";
+import { SettingResolver } from "./setting-source.ts";
 import { SettingsStore } from "./store.ts";
 
 /** The comms surface's effective settings, in whole seconds. */
 export interface CommsSettings {
-	/** Off disables the whole surface: receiver, delivery and gate. */
 	enabled: boolean;
-	/** The collapsed one-line preview length. */
 	previewChars: number;
-	/** The foreground wait's tool-window update cadence. */
 	waitUpdateSeconds: number;
-	/** The background hold the receiver asks for; the service caps it. */
 	holdSeconds: number;
-	/** The receiver's first retry delay after a failing hold. */
 	retryInitialSeconds: number;
-	/** The receiver's retry-delay ceiling. */
 	retryMaxSeconds: number;
 }
 
 /** The keys the comms section itself owns. */
-export type CommsKey = keyof typeof CommsPolicy.DEFAULTS;
+export type CommsKey =
+	"enabled" | "previewChars" | "waitUpdateSeconds" | "holdSeconds"
+	| "retryInitialSeconds" | "retryMaxSeconds";
 
-/**
- * The floor each tunable stands on: a preview narrower than its own
- * ellipsis and header line cannot carry a collapsed payload, a wait
- * update faster than the clock can schedule only churns the window, a
- * receiver retry faster than the CLI's own failure cadence spins child
- * processes, and a retry ceiling below its initial step would never
- * bound anything.
- */
-export const COMMS_FLOORS = Object.freeze({
-	previewChars: 12,
-	waitUpdateSeconds: 1,
-	retryInitialSeconds: 1,
-	retryMaxSeconds: 1,
-} as const);
+const COMMS_IDS = DAEMON_SETTINGS
+	.filter((spec) => spec.id.startsWith("comms."))
+	.map((spec) => spec.id);
+
+const RESOLVER = new SettingResolver(DAEMON_SETTINGS);
+
+/** The floor each tunable stands on, read from its declaration. */
+export const COMMS_FLOORS = Object.freeze(
+	Object.fromEntries(COMMS_IDS
+		.filter((id) => declaration(id).floor !== undefined)
+		.map((id) => [id.slice("comms.".length), declaration(id).floor])),
+) as Record<Exclude<CommsKey, "enabled" | "holdSeconds">, number>;
+
+/** The stored millisecond spellings each duration replaced. */
+export const COMMS_LEGACY = Object.freeze(
+	Object.fromEntries(COMMS_IDS
+		.filter((id) => declaration(id).legacyKeys !== undefined)
+		.map((id) => [id.slice("comms.".length),
+			declaration(id).legacyKeys![0].key])),
+) as Record<string, string>;
 
 export class CommsPolicy {
-	static readonly DEFAULTS = Object.freeze({
-		enabled: true,
-		previewChars: 96,
-		waitUpdateSeconds: 1,
-		holdSeconds: 60,
-		retryInitialSeconds: 1,
-		retryMaxSeconds: 30,
-	} as const);
+	static readonly DEFAULTS = Object.freeze(
+		Object.fromEntries(COMMS_IDS.map((id) =>
+			[id.slice("comms.".length), declaration(id).defaultValue])),
+	) as Record<CommsKey, boolean | number>;
 
-	/** The stored spellings each duration replaced, in milliseconds. */
-	static readonly LEGACY = Object.freeze({
-		waitUpdateSeconds: "waitUpdateMs",
-		holdSeconds: "holdMs",
-		retryInitialSeconds: "retryInitialMs",
-		retryMaxSeconds: "retryMaxMs",
-	} as const);
+	static readonly LEGACY = COMMS_LEGACY;
 
-	/** Convert one legacy millisecond value to whole seconds, never
-	 *  shortening a delay and never rounding a positive one to zero. */
 	static secondsFromLegacy(raw: unknown): number | undefined {
-		const value = SettingCodec.number(raw);
-		if (value === null || value < 0) return undefined;
-		if (value === 0) return 0;
-		const seconds = Math.ceil(value / 1000);
-		return Number.isSafeInteger(seconds) ? seconds : undefined;
+		return secondsFromLegacy(raw) ?? undefined;
 	}
 
 	constructor(
@@ -79,65 +68,25 @@ export class CommsPolicy {
 			new SettingsStore(),
 	) {}
 
-	/** Resolve one comms setting: stored seconds, then its legacy
-	 *  millisecond spelling, then the declared default. */
-	resolve(key: CommsKey): ResolvedSetting<unknown> {
-		const section = this.store.section();
-		const canonical = () =>
-			SettingsStore.lookup(section, `comms.${key}`);
-		const legacyKey =
-			(CommsPolicy.LEGACY as Record<string, string>)[key];
-		const legacy = (): unknown => {
-			const raw = legacyKey === undefined
-				? undefined
-				: SettingsStore.lookup(section, `comms.${legacyKey}`);
-			return key === "enabled" || key === "previewChars"
-				? null
-				: CommsPolicy.secondsFromLegacy(raw) ?? null;
-		};
-		return SettingSource.resolveCandidates(
-			undefined,
-			canonical,
-			CommsPolicy.DEFAULTS[key],
-			(raw) => CommsPolicy.decode(key, raw),
-			(raw) => CommsPolicy.decode(key, raw),
-			legacy,
-		);
+	/** One comms setting through the shared resolver. */
+	resolve(key: CommsKey): {
+		value: unknown;
+		pinned: boolean;
+		pinnedBy?: string;
+	} {
+		return RESOLVER.resolve(`comms.${key}`, () => this.store.section());
 	}
 
-	/** The effective settings, in whole seconds, with floors applied and
-	 *  a retry ceiling never below its initial delay. */
+	/** The effective settings; the resolver already applied the floors. */
 	settings(): CommsSettings {
-		const enabled = this.resolve("enabled").value as boolean;
-		const previewChars = Math.max(
-			this.resolve("previewChars").value as number,
-			COMMS_FLOORS.previewChars);
-		const waitUpdateSeconds = Math.max(
-			this.resolve("waitUpdateSeconds").value as number,
-			COMMS_FLOORS.waitUpdateSeconds);
-		const retryInitialSeconds = Math.max(
-			this.resolve("retryInitialSeconds").value as number,
-			COMMS_FLOORS.retryInitialSeconds);
-		const retryMaxSeconds = Math.max(
-			this.resolve("retryMaxSeconds").value as number,
-			COMMS_FLOORS.retryMaxSeconds,
-			retryInitialSeconds);
-		const holdSeconds = this.resolve("holdSeconds").value as number;
+		const value = (key: CommsKey): unknown => this.resolve(key).value;
 		return {
-			enabled,
-			previewChars,
-			waitUpdateSeconds,
-			holdSeconds,
-			retryInitialSeconds,
-			retryMaxSeconds,
+			enabled: value("enabled") as boolean,
+			previewChars: value("previewChars") as number,
+			waitUpdateSeconds: value("waitUpdateSeconds") as number,
+			holdSeconds: value("holdSeconds") as number,
+			retryInitialSeconds: value("retryInitialSeconds") as number,
+			retryMaxSeconds: value("retryMaxSeconds") as number,
 		};
-	}
-
-	/** One stored value, decoded to the row's own type. */
-	private static decode(key: CommsKey, raw: unknown): unknown {
-		if (key === "enabled") return SettingCodec.flag(raw);
-		const value = SettingCodec.number(raw);
-		if (value === null) return null;
-		return Number.isSafeInteger(value) ? value : null;
 	}
 }

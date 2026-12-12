@@ -1,67 +1,48 @@
 /**
- * pi-daemon — the daemon settings rows' own defaults and bounds.
+ * pi-daemon — the daemon settings rows' policy view.
  *
- * One responsibility: own the seven service knobs the settings dock
- * exposes, and resolve each one from its environment, stored value, or
- * frozen default.
+ * One responsibility: expose the defaults, environment names and bounds the
+ * declaration owns, and resolve a row through the shared resolver. It keeps
+ * no copy of a value or a bound of its own.
  */
 
-import { SettingCodec } from "./codec.ts";
-import { SettingSource, type ResolvedSetting } from "./setting-source.ts";
+import { DAEMON_SETTINGS, declaration } from "./declarations.ts";
+import { SettingResolver } from "./setting-source.ts";
+
+const RESOLVER = new SettingResolver(DAEMON_SETTINGS);
 
 export class DaemonPolicy {
 	/** No artifact this daemon owns may outlive a week. */
-	static readonly STORE_RETENTION_MAX_HOURS = 168;
+	static readonly STORE_RETENTION_MAX_HOURS =
+		declaration("gcIdleHours").max!;
 
-	static readonly DEFAULTS = Object.freeze({
-		sessionReapIdleHours: 1,
-		gcIdleHours: DaemonPolicy.STORE_RETENTION_MAX_HOURS,
-		reloadSignalGraceSeconds: 2,
-		transcriptIndex: true,
-		transcriptIndexIntervalSeconds: 3,
-		transcriptIndexMaxMb: 4,
-		transcriptIndexMaxLineMb: 16,
-		transcriptGcAutomatic: false,
-		transcriptGcExclusive: false,
-	} as const);
+	static readonly DEFAULTS = Object.freeze(
+		Object.fromEntries(DAEMON_SETTINGS.map((spec) =>
+			[spec.id, spec.defaultValue])) as Record<string, never>,
+	);
 
-	static readonly ENV = Object.freeze({
-		sessionReapIdleHours: "PI_DAEMON_SESSION_REAP_IDLE_HOURS",
-		gcIdleHours: "PI_DAEMON_GC_IDLE_HOURS",
-		reloadSignalGraceSeconds: "PI_PTYD_RELOAD_SIGNAL_GRACE",
-		transcriptIndex: "PI_PTYD_TRANSCRIPT_INDEX",
-		transcriptIndexIntervalSeconds: "PI_PTYD_TRANSCRIPT_INDEX_INTERVAL",
-		transcriptIndexMaxMb: "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB",
-		transcriptIndexMaxLineMb: "PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB",
-		transcriptGcAutomatic: "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC",
-		transcriptGcExclusive: "PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE",
-	} as const);
+	static readonly ENV = Object.freeze(
+		Object.fromEntries(DAEMON_SETTINGS
+			.filter((spec) => spec.env !== undefined)
+			.map((spec) => [spec.id, spec.env])) as Record<string, string>,
+	);
 
-	static readonly BOUNDS = Object.freeze({
-		gcIdleHours: DaemonPolicy.STORE_RETENTION_MAX_HOURS,
-	} as const);
+	static readonly BOUNDS = Object.freeze(
+		Object.fromEntries(DAEMON_SETTINGS
+			.filter((spec) => spec.max !== undefined)
+			.map((spec) => [spec.id, spec.max])) as Record<string, number>,
+	);
 
 	/** Resolve one row through the environment, stored value, or default. */
 	static resolve(
 		key: DaemonKey,
-		readStored: () => unknown,
-	): ResolvedSetting<unknown> {
-		const fallback = DaemonPolicy.DEFAULTS[key];
-		const kind = typeof fallback === "boolean" ? "flag" : "number";
-		const max = (DaemonPolicy.BOUNDS as Record<string, number>)[key];
-		const decode = (raw: unknown): unknown => {
-			const parsed = SettingCodec.parse(kind, raw);
-			if (parsed === null) return null;
-			return SettingCodec.withinUpperBound(parsed, max) ? parsed : null;
-		};
-		return SettingSource.resolve(
-			DaemonPolicy.ENV[key],
-			readStored,
-			fallback,
-			decode,
-			decode,
-		);
+		readStored: () => unknown = () => undefined,
+	): { value: unknown; pinned: boolean; pinnedBy?: string } {
+		const spec = declaration(key);
+		return RESOLVER.resolve(key, () => ({
+			[spec.key]: readStored(),
+		}));
 	}
 }
 
-export type DaemonKey = keyof typeof DaemonPolicy.DEFAULTS;
+export type DaemonKey = string;

@@ -19,6 +19,15 @@ export interface SettingSpec {
 	legacyEnv?: string;
 	/** A numeric row's hard upper bound: a longer window is a mistake. */
 	max?: number;
+	/** A numeric row's lower bound: the runtime clamps up to it. */
+	floor?: number;
+	/** Never below another row's effective value. */
+	floorOf?: string;
+	/** Stored keys that predate the canonical one, read in order. */
+	legacyKeys?: readonly {
+		key: string;
+		convert?: (raw: unknown) => unknown;
+	}[];
 	/** "off-word": any non-empty env value wins and only "off" disables
 	 *  (the offload extension's PI_OFFLOAD contract). */
 	envMode?: "off-word";
@@ -32,6 +41,12 @@ export interface SettingRow {
 	value: string;
 	values?: string[];
 	submenu?: (currentValue: string, done: SubmenuDone) => Component;
+}
+
+/** One declaration bound to the resolver that reads its sources. */
+export interface SettingEntry {
+	spec: SettingSpec;
+	resolve(): { value: unknown; pinned: boolean; pinnedBy?: string };
 }
 
 /** The SettingsList submenu completion callback. */

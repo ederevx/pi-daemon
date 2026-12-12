@@ -8,16 +8,15 @@
 
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 
-import {
-	SettingsCatalog,
-	type SettingEntry,
-} from "./catalog.ts";
 import { SettingCodec } from "./codec.ts";
+import { DAEMON_SETTINGS } from "./declarations.ts";
 import { SettingsDock } from "./dock.ts";
 import { SettingsEditor } from "./editor.ts";
+import { SettingResolver } from "./setting-source.ts";
 import { SettingsStore } from "./store.ts";
 import type {
 	ApplyResult,
+	SettingEntry,
 	Notify,
 	SettingKind,
 	SettingRow,
@@ -39,19 +38,18 @@ export type {
 /** Settings owned by the daemon: they take effect on its next restart. */
 export class DaemonSettingsPresenter {
 	private readonly store: SettingsStore;
-	private readonly catalog: SettingsCatalog;
+	private readonly resolver: SettingResolver;
 	private readonly editor: SettingsEditor;
 	private readonly dock: SettingsDock;
 
 	constructor(
 		store: SettingsStore = new SettingsStore(),
-		private readonly declarations: SettingSpec[] =
-			new SettingsCatalog(store).specs(),
+		private readonly declarations: SettingSpec[] = [...DAEMON_SETTINGS],
 	) {
 		this.store = store;
-		this.catalog = new SettingsCatalog(store);
+		this.resolver = new SettingResolver(this.declarations);
 		this.editor = new SettingsEditor(store, SettingsDock.stderrNotify);
-		this.dock = new SettingsDock(store, this.catalog, this.editor);
+		this.dock = new SettingsDock(this.editor);
 	}
 
 	/** Every piDaemon setting, in dock order. */
@@ -62,8 +60,8 @@ export class DaemonSettingsPresenter {
 	/** The rows: every setting, then the trailing restore action. */
 	rows(notify?: Notify): SettingRow[] {
 		return this.dock.rows(
-			notify,
 			() => this.entries(),
+			notify,
 			(target) => this.restoreDefaults(target),
 		);
 	}
@@ -113,12 +111,13 @@ export class DaemonSettingsPresenter {
 		return SettingsStore.lookup(section, key);
 	}
 
-	/** Bind each declared spec to the resolver that reads its sources. */
+	/** Bind each declared spec to the shared resolver. */
 	private entries(): SettingEntry[] {
-		return this.specs().map((spec) => ({
+		const specs = this.specs();
+		const resolver = new SettingResolver(specs);
+		return specs.map((spec) => ({
 			spec,
-			resolve: (readStored) =>
-				SettingsCatalog.resolveSpec(spec, readStored),
+			resolve: () => resolver.resolve(spec.id, () => this.store.section()),
 		}));
 	}
 }

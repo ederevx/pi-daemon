@@ -3,142 +3,95 @@
  *
  * One responsibility: answer whether the delegation gate is on, how much
  * growth one assessment covers, how much of the window counts as large, and
- * whether this session was itself launched by `comms_spawn`, resolving the
- * environment, then the `piDaemon.delegation` setting, then the frozen
- * default on every decision and never caching any of it.
+ * whether this session was itself launched by `comms_spawn`. Every value is
+ * resolved through the shared resolver over the declarations.
  */
 
-import { FlagPolicy } from "./flag-policy.ts";
-import { SettingCodec } from "./codec.ts";
-import { SettingSource, type ResolvedSetting } from "./setting-source.ts";
+import { declaration } from "./declarations.ts";
+import { SettingResolver } from "./setting-source.ts";
 import { SettingsStore } from "./store.ts";
+
+const RESOLVER = new SettingResolver([
+	declaration("delegation.enabled"),
+	declaration("delegation.bandPercent"),
+	declaration("delegation.largePercent"),
+]);
 
 export class DelegationPolicy {
 	static readonly DEFAULTS = Object.freeze({
-		enabled: true,
-		bandPercent: 10,
-		largePercent: 25,
+		enabled: declaration("delegation.enabled").defaultValue as boolean,
+		bandPercent:
+			declaration("delegation.bandPercent").defaultValue as number,
+		largePercent:
+			declaration("delegation.largePercent").defaultValue as number,
 	} as const);
 
 	static readonly ENV = Object.freeze({
-		enabled: "PI_DELEGATION_GATE",
-		bandPercent: "PI_DELEGATION_BAND_PERCENT",
-		largePercent: "PI_DELEGATION_LARGE_PERCENT",
+		enabled: declaration("delegation.enabled").env!,
+		bandPercent: declaration("delegation.bandPercent").env!,
+		largePercent: declaration("delegation.largePercent").env!,
 	} as const);
 
-	static readonly BOUNDS = Object.freeze({ maxPercent: 100 } as const);
+	static readonly BOUNDS = Object.freeze({
+		maxPercent: declaration("delegation.bandPercent").max!,
+	} as const);
 
-	/** A policy choice, not a measurement: the share of the window one
-	 *  assessment covers. The settings row reads the same default. */
 	static readonly BAND_PERCENT = DelegationPolicy.DEFAULTS.bandPercent;
-	/** A policy choice: the share of the window in use from which a task
-	 *  counts as large enough to split. */
 	static readonly LARGE_PERCENT = DelegationPolicy.DEFAULTS.largePercent;
 	static readonly MAX_PERCENT = DelegationPolicy.BOUNDS.maxPercent;
-
-	private readonly flag: FlagPolicy;
 
 	constructor(
 		private readonly store: Pick<SettingsStore, "section"> =
 			new SettingsStore(),
-	) {
-		this.flag = new FlagPolicy(store, {
-			env: DelegationPolicy.ENV.enabled,
-			section: "delegation",
-			fallback: DelegationPolicy.DEFAULTS.enabled,
-		});
-	}
+	) {}
 
-	/** Whether the gate runs: `PI_DELEGATION_GATE` (any non-empty value
-	 *  other than `off`) then the setting, then enabled. */
+	/** Whether the gate runs. */
 	enabled(): boolean {
-		return this.flag.enabled();
+		return this.resolveEnabled().value;
 	}
 
-	/** The dock's permissive flag spellings. */
+	/** The effective enabled value, pinned when the environment set it. */
 	resolveEnabled(
-		readStored?: () => unknown,
-		decodeStored?: (raw: unknown) => boolean | null,
-	): ResolvedSetting<boolean> {
-		return this.flag.resolve(decodeStored, readStored);
+		readSection: () => Record<string, unknown> =
+			() => this.store.section(),
+	): { value: boolean; pinned: boolean; pinnedBy?: string } {
+		const resolved = RESOLVER.resolve("delegation.enabled", readSection);
+		return { ...resolved, value: resolved.value as boolean };
 	}
 
-	/** The share of the model's window one assessment covers; 0 stops
-	 *  re-assessment by size. */
+	/** The share of the model's window one assessment covers. */
 	bandPercent(): number {
-		return this.percent("bandPercent",
-			DelegationPolicy.BAND_PERCENT);
+		return this.resolveBand().value;
 	}
 
-	/** The share of the model's window in use at which a task counts as
-	 *  large; 0 counts every measured task as large. */
+	/** The share of the model's window in use at which a task is large. */
 	largePercent(): number {
-		return this.percent("largePercent",
-			DelegationPolicy.LARGE_PERCENT);
+		return this.resolveLarge().value;
 	}
 
-	/** The dock's band resolution for one read of the stored section. */
-	resolveBand(readStored: () => unknown): ResolvedSetting<number> {
-		return this.resolvePercent("bandPercent", readStored,
-			DelegationPolicy.BAND_PERCENT);
+	/** The band row, pinned when the environment set it. */
+	resolveBand(
+		readSection: () => Record<string, unknown> =
+			() => this.store.section(),
+	): { value: number; pinned: boolean; pinnedBy?: string } {
+		const resolved = RESOLVER.resolve(
+			"delegation.bandPercent", readSection);
+		return { ...resolved, value: resolved.value as number };
 	}
 
-	/** The dock's large-task resolution for one read of the section. */
-	resolveLarge(readStored: () => unknown): ResolvedSetting<number> {
-		return this.resolvePercent("largePercent", readStored,
-			DelegationPolicy.LARGE_PERCENT);
+	/** The large-task row, pinned when the environment set it. */
+	resolveLarge(
+		readSection: () => Record<string, unknown> =
+			() => this.store.section(),
+	): { value: number; pinned: boolean; pinnedBy?: string } {
+		const resolved = RESOLVER.resolve(
+			"delegation.largePercent", readSection);
+		return { ...resolved, value: resolved.value as number };
 	}
 
 	/** Whether `comms_spawn` launched this session: comms/spawn_ledger.py
 	 *  owns the variable name and a client cannot set it. */
 	spawned(): boolean {
 		return Boolean(process.env.PI_COMMS_SPAWN_ID);
-	}
-
-	/** One percentage: the environment, then the setting, then `fallback`. */
-	private percent(
-		key: "bandPercent" | "largePercent",
-		fallback: number,
-	): number {
-		const env = process.env[DelegationPolicy.ENV[key]];
-		const stored = this.settings()[key];
-		const decode = (raw: unknown): number | null =>
-			this.percentValue(raw);
-		return SettingSource.resolveCandidates(env, () => stored, fallback,
-			decode, decode).value;
-	}
-
-	/** One dock percentage through SettingSource's precedence. */
-	private resolvePercent(
-		key: "bandPercent" | "largePercent",
-		readStored: () => unknown,
-		fallback: number,
-	): ResolvedSetting<number> {
-		const decode = (raw: unknown): number | null =>
-			this.percentValue(raw);
-		return SettingSource.resolve(
-			DelegationPolicy.ENV[key],
-			readStored,
-			fallback,
-			decode,
-			decode,
-		);
-	}
-
-	/** A bounded percentage, or null for a Boolean, blank or over-limit. */
-	private percentValue(raw: unknown): number | null {
-		if (raw === undefined || raw === null || raw === ""
-			|| typeof raw === "boolean") return null;
-		const value = SettingCodec.number(raw);
-		return value !== null
-			&& SettingCodec.withinUpperBound(value,
-				DelegationPolicy.MAX_PERCENT) ? value : null;
-	}
-
-	/** The `delegation` setting object, {} when absent or malformed. */
-	private settings(): Record<string, unknown> {
-		const value = this.store.section().delegation;
-		return value && typeof value === "object" && !Array.isArray(value)
-			? value as Record<string, unknown> : {};
 	}
 }

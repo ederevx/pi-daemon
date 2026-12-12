@@ -119,7 +119,7 @@ export class DaemonSettingsView extends Container {
 			value: (text, selected) =>
 				selected ? theme.fg("accent", text) : theme.fg("muted", text),
 			description: (text) => theme.fg("dim", text),
-			cursor: theme.fg("accent", "▶ "),
+			cursor: theme.fg("accent", "→ "),
 			hint: (text) => theme.fg("dim", text),
 		};
 	}
