@@ -6,7 +6,7 @@ import threading
 from ..wire import NO_DIR, error_reply
 from ..transport.control_action import ControlAction
 from .error import SessionError
-from .service import STATES
+from .service import ORIGINS, STATES
 
 NAME_LIMIT = 200
 # The legacy daemon's handover wire limit, measured in characters.
@@ -197,8 +197,13 @@ class SessionOperations:
         aborted = request.get("aborted")
         if aborted is not None and not isinstance(aborted, bool):
             raise ValueError("aborted must be a boolean")
+        origin = request.get("origin")
+        if origin is not None and (value != "idle" or
+                                  origin not in ORIGINS):
+            raise ValueError("origin must be startup, reload or settled, "
+                             "and only an idle state has one")
         return self._project(self._service.state, _name(request), value,
-                             seq, pid, aborted, turn)
+                             seq, pid, aborted, turn, origin)
 
     # -- conversations -----------------------------------------------------
 

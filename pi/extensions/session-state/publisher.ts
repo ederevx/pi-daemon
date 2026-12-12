@@ -40,6 +40,10 @@ export type StateExec = (args: string[]) => Promise<unknown>;
 
 export type RunState = "busy" | "idle" | "waiting";
 
+/** Why a session reports idle: a fresh runtime, a reload inside the process,
+ *  or a run that really settled. Only the last one completes a run. */
+export type IdleOrigin = "startup" | "reload" | "settled";
+
 /** What a run-state writer depends on. */
 export interface RunStateSink {
 	publish(
@@ -47,6 +51,7 @@ export interface RunStateSink {
 		session: string,
 		state: RunState,
 		aborted?: boolean,
+		origin?: IdleOrigin,
 	): Promise<void>;
 	stop(reason?: string): void;
 	resume(): void;
@@ -116,6 +121,7 @@ export class RunStatePublisher implements RunStateSink {
 		session: string,
 		state: RunState,
 		aborted = false,
+		origin?: IdleOrigin,
 	): Promise<void> {
 		if (this.state.stopped) return Promise.resolve();
 		const args = [
@@ -124,6 +130,7 @@ export class RunStatePublisher implements RunStateSink {
 			"--pid", String(process.pid),
 		];
 		if (aborted) args.push("--aborted");
+		if (state === "idle" && origin) args.push("--origin", origin);
 		// A host that throws before it launches the client must not abort the
 		// publish's caller, either: the caller is a turn that is about to work.
 		try {

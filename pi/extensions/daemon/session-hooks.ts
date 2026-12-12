@@ -19,7 +19,7 @@ export class SessionHooks {
 		// etc., which fire their own session_start). The announced-file guard
 		// keeps repeats free. The first prompt is also where a turn begins:
 		// report busy.
-		this.pi.on("session_start", async (_event, ctx) => {
+		this.pi.on("session_start", async (event, ctx) => {
 			// Auto-start: wherever the background service is not present at
 			// session start — a dead user unit on systemd hosts, a missing
 			// endpoint elsewhere — the supervisor brings it up through the
@@ -32,7 +32,10 @@ export class SessionHooks {
 				);
 			}
 			await this.app.announce(ctx);
-			await this.app.setState("idle", false, ctx);
+			// A fresh runtime and an in-process reload both open on idle; only
+			// the origin tells them apart from a run that really settled.
+			await this.app.setState("idle", false, ctx,
+				event.reason === "reload" ? "reload" : "startup");
 		});
 		// After an in-place /reload (daemon-triggered extension updates) do
 		// the reload silently: consume the daemon's diff stamp so a later
@@ -70,7 +73,7 @@ export class SessionHooks {
 		// The event itself carries no payload, so the abort has to be read
 		// off the run it just finished.
 		this.pi.on("agent_settled", async (_event, ctx) => {
-			await this.app.setState("idle", settledAborted(ctx), ctx);
+			await this.app.setState("idle", settledAborted(ctx), ctx, "settled");
 		});
 		this.pi.on("session_shutdown", async (event) => {
 			this.app.stopPublishing(event?.reason);

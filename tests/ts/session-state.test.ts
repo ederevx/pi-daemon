@@ -73,6 +73,20 @@ test("session-state: an aborted idle publish says so", async () => {
 	assertMatches(calls[0].join(" "), / --aborted$/, "abort flag rides along");
 });
 
+test("session-state: only an idle publish names why it is idle", async () => {
+	const { calls, exec } = recorder();
+	const writer = publisher();
+	await writer.publish(exec, "pi-f", "busy", false, "settled");
+	await writer.publish(exec, "pi-f", "idle", false, "settled");
+	await writer.publish(exec, "pi-f", "idle");
+	assertEq(calls[0].includes("--origin"), false,
+		"a busy publish carries no origin");
+	assertMatches(calls[1].join(" "), / --origin settled$/,
+		"a settled idle says so");
+	assertEq(calls[2].includes("--origin"), false,
+		"an idle publish that names no origin leaves it off");
+});
+
 test("session-state: a failing publish never throws", async () => {
 	await publisher().publish(async () => {
 		throw new Error("daemon down");

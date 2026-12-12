@@ -1344,6 +1344,7 @@ def cmd_state(args, client):
 	aborted = None
 	pid = None
 	turn = None
+	origin = None
 	rest = []
 	i = 0
 	while i < len(args):
@@ -1372,6 +1373,12 @@ def cmd_state(args, client):
 				usage_error("--turn takes an integer")
 			i += 2
 			continue
+		if args[i] == "--origin" and i + 1 < len(args):
+			if args[i + 1] not in ("startup", "reload", "settled"):
+				usage_error("--origin takes startup, reload or settled")
+			origin = args[i + 1]
+			i += 2
+			continue
 		rest.append(args[i])
 		i += 1
 	if len(rest) != 2:
@@ -1388,6 +1395,8 @@ def cmd_state(args, client):
 		req["aborted"] = aborted
 	if turn is not None:
 		req["turn"] = turn
+	if origin is not None:
+		req["origin"] = origin
 	resp = client.control(req)
 	if not resp.get("ok"):
 		die("state failed: %s" % resp.get("error"))

@@ -449,6 +449,36 @@ class StoreTests(unittest.TestCase):
         self.store.publish("pi-a", "busy")
         self.assertEqual(self.store.run_state("pi-a")["run"], 1)
 
+    def test_only_a_settled_idle_completes_the_run(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy")
+        self.store.publish("pi-a", "idle", 1, None, None, None, None,
+                          "reload")
+        state = self.store.run_state("pi-a")
+        self.assertEqual(state["completedRun"], 0)
+        self.assertIsNone(state["completion"])
+        self.store.publish("pi-a", "idle", 2, None, None, None, None,
+                          "settled")
+        state = self.store.run_state("pi-a")
+        self.assertEqual(state["completedRun"], 1)
+        self.assertEqual(state["completion"]["run"], 1)
+        self.assertFalse(state["completion"]["aborted"])
+        # A later run leaves the completed one's evidence in place: a wait
+        # that asked about run 1 still finds its answer while run 2 works.
+        self.store.publish("pi-a", "busy", 3)
+        state = self.store.run_state("pi-a")
+        self.assertEqual(state["run"], 2)
+        self.assertEqual(state["completedRun"], 1)
+
+    def test_an_aborted_settle_completes_the_run_as_aborted(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy")
+        self.store.publish("pi-a", "idle", 1, None, True, None, None,
+                          "settled")
+        completion = self.store.run_state("pi-a")["completion"]
+        self.assertEqual(completion["run"], 1)
+        self.assertTrue(completion["aborted"])
+
     def test_a_finish_seals_the_run_and_keeps_the_record(self):
         record, _ = reserve(self.store)
         self.store.publish("pi-a", "busy")

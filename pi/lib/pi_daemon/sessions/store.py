@@ -432,7 +432,7 @@ class SessionStore:
             return record
 
     def publish(self, name, state, seq=None, pid=None, aborted=None,
-                turn=None, now=None):
+                turn=None, now=None, origin=None):
         """A run-state publish, accepted only for the current generation."""
         now = time.time() if now is None else now
         with self._lock:
@@ -455,6 +455,19 @@ class SessionStore:
                 current["aborted"] = True
             if turn is not None:
                 current["turn"] = int(turn)
+            # A run is completed only by an idle publish that says the run
+            # settled; a startup or reload idle says nothing about the run it
+            # interrupted, so it leaves the evidence alone.
+            current["origin"] = origin if state == "idle" else None
+            if state == "idle" and origin == "settled":
+                completed = int(current.get("run") or 0)
+                if completed > 0:
+                    current["completedRun"] = completed
+                    current["completion"] = {
+                        "run": completed,
+                        "seq": int(seq) if seq is not None else None,
+                        "aborted": bool(aborted),
+                    }
             current["state"] = state
             current["announced"] = True
             if seq is not None:
@@ -842,6 +855,9 @@ class SessionStore:
             "announced": False,
             "run": 0,
             "seq": 0,
+            "origin": None,
+            "completedRun": 0,
+            "completion": None,
             "seen": now,
             "changed": now,
             "opened": now,

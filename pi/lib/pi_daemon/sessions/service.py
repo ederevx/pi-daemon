@@ -12,6 +12,9 @@ from .identity import ProcessIdentity
 PROJECTED = ("state", "run", "seq", "opened", "changed", "ended", "history",
              "file", "child_pid", "open")
 STATES = ("busy", "idle", "waiting")
+# Only an idle publish names why it is idle: a fresh runtime, a reload inside
+# the process, or a run that really settled. The last one completes a run.
+ORIGINS = ("startup", "reload", "settled")
 # The command a pi older than the reload watcher still understands.
 FALLBACK = "/reload\r"
 
@@ -264,13 +267,15 @@ class SessionService:
     # -- run state ---------------------------------------------------------
 
     def state(self, name, state, seq=None, pid=None, aborted=None,
-              turn=None):
+              turn=None, origin=None):
         if state not in STATES:
             raise ValueError("an unknown run state")
+        if origin is not None and (state != "idle" or origin not in ORIGINS):
+            raise ValueError("an unknown idle origin")
         record = self._record(name, live=True)
         accepted = self._store.publish(record.name, state, seq=seq, pid=pid,
                                        aborted=aborted, turn=turn,
-                                       now=time.time())
+                                       origin=origin, now=time.time())
         return {"name": record.name, "accepted": accepted}
 
     def run_state(self, name):

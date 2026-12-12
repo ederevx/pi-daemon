@@ -81,7 +81,7 @@ import { existsSync } from "node:fs";
 import type { ExecOptions } from "@earendil-works/pi-coding-agent";
 
 import { EndpointResolver } from "../services/discovery.ts";
-import { RunStatePublisher } from "../session-state/publisher.ts";
+import { RunStatePublisher, type IdleOrigin } from "../session-state/publisher.ts";
 import { HandoverHold } from "./handover.ts";
 import { RuntimeLayout, resolvePiRc } from "./paths.ts";
 import { ProcessRunner } from "./process-runner.ts";
@@ -354,12 +354,12 @@ export class RcBackground {
 	 *  is never mistaken for a finished one. `seq` orders this publisher
 	 *  against the offload one. */
 	async setState(state: "busy" | "idle" | "waiting", aborted = false,
-		ctx?: any): Promise<void> {
+		ctx?: any, origin?: IdleOrigin): Promise<void> {
 		const session = this.hostedSession();
 		if (!session) return;
 		if (ctx && !ctx?.sessionManager?.getSessionFile?.()) return;
 		await RunStatePublisher.shared.publish((args) => this.runPiRc(args),
-												session, state, aborted);
+												session, state, aborted, origin);
 	}
 
 	/** The daemon closes every attached client bridge for this session;
