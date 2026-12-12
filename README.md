@@ -230,14 +230,32 @@ with the built-in default as the fallback.
 | `delegation.bandPercent` | `10` | The share of the model's context window one assessment covers before the gate asks again; `0` turns off that growth-based re-arming, which a compaction still re-arms. |
 | `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split unless it is one independent audit; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; a size that cannot be read is never large, and neither is a compaction, so an unreadable or just-compacted task cannot split, one independent audit aside. |
 
-Environment overrides: the canonical `PI_DAEMON_<FIELD>` name of any
-field above, and the alias each row documents beside it
-(`PI_PTYD_RELOAD_SIGNAL_GRACE`, `PI_PTYD_TRANSCRIPT_INDEX`,
-`PI_PTYD_TRANSCRIPT_INDEX_INTERVAL`, `PI_PTYD_TRANSCRIPT_INDEX_MAX_MB`,
-`PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB`), plus `PI_OFFLOAD`,
-`PI_DELEGATION_GATE`, `PI_DELEGATION_BAND_PERCENT` and
-`PI_DELEGATION_LARGE_PERCENT`. A row's alias
-wins over its agent-settings value, never over the canonical variable.
+Environment overrides, in precedence order per row: the first variable set
+to a valid value wins, pins the row read-only in `/daemon-settings`, and is
+named in its description; an empty or invalid value is ignored and the next
+source applies.
+
+| Key | Variables |
+|---|---|
+| `sessionReapIdleHours` | `PI_DAEMON_SESSION_REAP_IDLE_HOURS` |
+| `gcIdleHours` | `PI_DAEMON_GC_IDLE_HOURS` |
+| `reloadSignalGraceSeconds` | `PI_DAEMON_RELOAD_GRACE`, `PI_PTYD_RELOAD_SIGNAL_GRACE` |
+| `transcriptIndex` | `PI_DAEMON_TRANSCRIPT_INDEX`, `PI_PTYD_TRANSCRIPT_INDEX` |
+| `transcriptIndexIntervalSeconds` | `PI_DAEMON_TRANSCRIPT_INDEX_INTERVAL`, `PI_PTYD_TRANSCRIPT_INDEX_INTERVAL` |
+| `transcriptIndexMaxMb` | `PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES` (bytes), `PI_PTYD_TRANSCRIPT_INDEX_MAX_MB` |
+| `transcriptIndexMaxLineMb` | `PI_DAEMON_TRANSCRIPT_INDEX_MAX_LINE` (bytes), `PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB` |
+| `transcriptGcAutomatic` | `PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC` |
+| `transcriptGcExclusive` | `PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE` |
+| `offload.enabled` | `PI_OFFLOAD` (any value but `off` enables) |
+| `remoteGuard.enabled` | `PI_REMOTE_GUARD` (any value but `off` enables) |
+| `delegation.enabled` | `PI_DELEGATION_GATE` (any value but `off` enables) |
+| `delegation.bandPercent` | `PI_DELEGATION_BAND_PERCENT` |
+| `delegation.largePercent` | `PI_DELEGATION_LARGE_PERCENT` |
+
+Flags take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` in any case, or
+a JSON boolean. Numbers are whole, non-negative decimals. The daemon service
+reads its nine rows from the same declarations the dock uses; the service's
+own `settings.json` `daemon` section no longer sets them.
 
 The remote-work guard keeps `ssh` for file transfer only: a remote
 shell or remote command is refused in `bash`, `powershell`, and

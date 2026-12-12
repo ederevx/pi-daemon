@@ -1,20 +1,35 @@
 """Validated configuration snapshots; one immutable record per owner."""
 
 import json
-import math
 import os
+import sys
 from dataclasses import dataclass
+
+from pi_settings import SettingValue
+
+from .declarations import SettingDeclarations
 
 ENV_PREFIX = "PI_DAEMON_"
 
-# The store's own ceiling: no artifact this daemon owns may outlive a week,
-# whatever a settings source asks for.
-STORE_RETENTION_MAX_HOURS = 7 * 24
+# The nine rows the agent's settings surface also shows are declared once,
+# in the extension, and read here through the same declaration.
+DECLARATIONS = SettingDeclarations.load()
+
+def _declared_float(field):
+    return float(DECLARATIONS.field_default(field))
+
+
+def _declared_int(field):
+    return int(DECLARATIONS.field_default(field))
+
+
+def _declared_bool(field):
+    return bool(DECLARATIONS.field_default(field))
+
 
 # Comms fields whose zero would stop mail rather than disable a feature;
 # every other value keeps its own semantics, including zero.
 RANGES = {
-    "reload_grace": 0.0,
     "reload_poll": 0.0,
     "comms_message_ttl": 0.0,
     "comms_result_ttl": 0.0,
@@ -49,50 +64,15 @@ RANGES = {
     "comms_feed_page_bytes": 0,
     "comms_feed_text_chars": 0,
     "comms_session_page": 0,
-    "transcript_gc_interval": 0.0,
     "session_maintenance_interval": 0.0,
     "transcript_gc_batch": 0,
-    "transcript_index_interval": 0.0,
-    "transcript_index_max_bytes": 0,
-    "transcript_index_max_line": 0,
 }
 
 # Fields that legitimately take zero, with the lowest value each accepts;
 # zero disables a window, and leaves a claim no grace.
 FLOORS = {
-    "gc_idle_hours": 0.0,
-    "session_reap_idle_hours": 0.0,
     "reap_claim_grace": 0.0,
 }
-
-# Fields with a hard upper bound: a longer window is a mistake, not a
-# preference, because it would keep an artifact past the store's ceiling.
-CEILINGS = {
-    "gc_idle_hours": STORE_RETENTION_MAX_HOURS,
-}
-
-MEGABYTE = 1048576
-
-# Every operational knob the agent settings row owns, with the environment
-# alias the daemon documents for it. Each resolves through the agent's own
-# `piDaemon` namespace, so a value written there is honoured.
-AGENT_ALIASES = (
-    ("sessionReapIdleHours", "PI_DAEMON_SESSION_REAP_IDLE_HOURS",
-     "session_reap_idle_hours", None),
-    ("gcIdleHours", "PI_DAEMON_GC_IDLE_HOURS", "gc_idle_hours", None),
-    ("transcriptGcAutomatic", "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC",
-     "transcript_gc_automatic", None),
-    ("transcriptGcExclusive", "PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE",
-     "transcript_gc_exclusive", None),
-    ("reloadSignalGraceSeconds", "PI_PTYD_RELOAD_SIGNAL_GRACE", "reload_grace", None),
-    ("transcriptIndex", "PI_PTYD_TRANSCRIPT_INDEX", "transcript_index", None),
-    ("transcriptIndexIntervalSeconds", "PI_PTYD_TRANSCRIPT_INDEX_INTERVAL",
-     "transcript_index_interval", None),
-    ("transcriptIndexMaxMb", "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB",
-     "transcript_index_max_bytes", MEGABYTE),
-    ("transcriptIndexMaxLineMb", "PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB",
-     "transcript_index_max_line", MEGABYTE),
-)
 
 
 @dataclass(frozen=True)
@@ -134,25 +114,25 @@ class ServiceConfig:
     reload_poll: float = 0.05
     history_limit: int = 4
     session_store_root: str = ""
-    transcript_index: bool = True
-    transcript_index_interval: float = 3.0
-    transcript_index_max_bytes: int = 4194304
-    transcript_index_max_line: int = 16777216
+    transcript_index: bool = _declared_bool("transcript_index")
+    transcript_index_interval: float = _declared_float("transcript_index_interval")
+    transcript_index_max_bytes: int = _declared_int("transcript_index_max_bytes")
+    transcript_index_max_line: int = _declared_int("transcript_index_max_line")
     # A detached, model-idle session is asked to reap itself after this
     # long; a zero window disables the request, never the session.
-    session_reap_idle_hours: float = 1.0
+    session_reap_idle_hours: float = _declared_float("session_reap_idle_hours")
     # A claimed run that is still idle this long after its last state
     # change went on living: the ending the claim named never came.
     reap_claim_grace: float = 60.0
     session_maintenance_interval: float = 60.0
     # A conversation nobody has touched for this long is deleted; a zero
     # window disables deletion rather than expiring everything at once.
-    gc_idle_hours: float = 168.0
-    transcript_gc_automatic: bool = False
+    gc_idle_hours: float = _declared_float("gc_idle_hours")
+    transcript_gc_automatic: bool = _declared_bool("transcript_gc_automatic")
     # The operator's acceptance that the timer, not a review, deletes the
     # aged conversations this daemon hosted. It never widens which ones:
     # a conversation no stopped record backs stays untouched.
-    transcript_gc_exclusive: bool = False
+    transcript_gc_exclusive: bool = _declared_bool("transcript_gc_exclusive")
     transcript_gc_interval: float = 3600.0
     transcript_gc_batch: int = 32
     comms_message_ttl: float = 120.0
@@ -201,6 +181,8 @@ class ServiceConfig:
         settings = _read_settings(settings_path)
         values = {}
         for name, default in cls().items():
+            if name in DECLARATIONS.fields():
+                continue
             for supplied in (environment.get(ENV_PREFIX + name.upper()),
                              settings.get(name)):
                 if supplied is None:
@@ -212,7 +194,14 @@ class ServiceConfig:
                 break
         if settings_path is not None:
             values["settings_path"] = str(settings_path)
-        values.update(_agent_values(environment, values))
+        for field in DECLARATIONS.fields():
+            if field in settings:
+                print(
+                    f"pi-daemon: settings.json daemon.{field} is ignored; "
+                    f"set {DECLARATIONS.namespace_key()}.{DECLARATIONS.id_for(field)} "
+                    "in the agent settings", file=sys.stderr)
+        values.update(
+            DECLARATIONS.values(environment, _agent_section(environment)))
         for name, value in (overrides or {}).items():
             values[name] = _coerce(name, value, getattr(cls(), name))
         config = cls(**values)
@@ -235,44 +224,16 @@ class ServiceConfig:
         })
 
 
-def _agent_values(environment, resolved):
-    """The knobs the agent's own settings row writes.
-
-    A deployment that names one in its environment or service settings
-    decides it; otherwise the agent's `piDaemon` namespace does, through
-    the alias the daemon documents for the same knob.
-    """
+def _agent_section(environment):
+    """The agent's namespace, read under the declared key."""
     import pi_settings
     from pi_platform import RuntimeLayout
 
     home = RuntimeLayout(environment).agent_home()
     settings = pi_settings.PackageSettings.from_file(
-        os.path.join(home, "settings.json"), "piDaemon", environment)
-    values = {}
-    for key, alias, field, scale in AGENT_ALIASES:
-        if field in resolved:
-            continue
-        default = getattr(ServiceConfig(), field)
-        for raw in settings.candidates(alias, key):
-            try:
-                values[field] = _agent_candidate(field, raw, default, scale)
-            except ValueError:
-                # This source's value is not one this field accepts, so the
-                # next one is tried rather than the whole setting skipped.
-                continue
-            break
-    return values
-
-
-def _agent_candidate(name, raw, default, scale):
-    """One settings candidate, scaled and bounded as its field requires."""
-    if isinstance(default, bool):
-        return _coerce(name, raw, default)
-    if isinstance(raw, bool):
-        # `true` is a flag, never a number and never a megabyte count.
-        raise ValueError(f"{name}: a boolean is not a value")
-    number = _finite(raw, name)
-    return _coerce(name, number * scale if scale else number, default)
+        os.path.join(home, "settings.json"), DECLARATIONS.namespace_key(),
+        environment)
+    return settings.section()
 
 
 def _read_settings(path):
@@ -292,26 +253,21 @@ def _read_settings(path):
 def _coerce(name, value, default):
     if isinstance(default, bool):
         # A flag has two values: the JSON booleans, or their spellings in
-        # an environment variable. Anything else is not a second truthy
-        # string, it is a mistake, so it falls through to the next source.
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):
-            spelling = value.strip().lower()
-            if spelling in ("true", "1"):
-                return True
-            if spelling in ("false", "0"):
-                return False
-        raise ValueError(f"{name}: a boolean is required")
-    if isinstance(value, bool):
-        raise ValueError(f"{name}: a boolean is not a value")
+        # an environment variable. Anything else falls to the next source.
+        try:
+            return SettingValue.flag(value)
+        except ValueError:
+            raise ValueError(f"{name}: a boolean is required") from None
     if isinstance(default, int):
-        number = _finite(value, name)
-        if number != int(number):
-            raise ValueError(f"{name}: an integer is required")
-        return _ranged(name, int(number))
+        try:
+            return _ranged(name, SettingValue.integer(value))
+        except ValueError:
+            raise ValueError(f"{name}: an integer is required") from None
     if isinstance(default, float):
-        return _ranged(name, float(_finite(value, name)))
+        try:
+            return _ranged(name, SettingValue.number(value))
+        except ValueError:
+            raise ValueError(f"{name}: a number is required") from None
     return str(value)
 
 
@@ -323,9 +279,6 @@ def _ranged(name, value):
     floor = FLOORS.get(name)
     if floor is not None and value < floor:
         raise ValueError(f"{name}: must not be below {floor}")
-    ceiling = CEILINGS.get(name)
-    if ceiling is not None and value > ceiling:
-        raise ValueError(f"{name}: must not exceed {ceiling}")
     return value
 
 
@@ -356,11 +309,3 @@ def _relationships(config):
         raise ValueError("comms_port: must be a tcp port")
 
 
-def _finite(value, name):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name}: a number is required") from None
-    if not math.isfinite(number):
-        raise ValueError(f"{name}: a finite number is required")
-    return number

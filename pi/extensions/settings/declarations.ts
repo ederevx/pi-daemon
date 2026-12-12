@@ -54,8 +54,6 @@ interface RawFile {
 }
 
 const VARIABLE = /^[A-Z][A-Z0-9_]*$/;
-const SERVICE_ONLY = ["legacyKeys", "floor", "floorOf", "envMode"] as const;
-
 class DeclarationFile {
 	/** Read and validate the declaration file; any defect throws. */
 	static load(url: URL): {
@@ -108,7 +106,7 @@ class DeclarationFile {
 				}
 			}
 			if (row.service !== undefined) {
-				for (const field of SERVICE_ONLY) {
+				for (const field of ["legacyKeys", "floor", "floorOf", "envMode"] as const) {
 					if (row[field] !== undefined) {
 						throw new Error(`declarations: ${row.id}: ${field} is not a service field rule`);
 					}

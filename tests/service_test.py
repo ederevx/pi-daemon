@@ -101,10 +101,13 @@ class ConfigTests(unittest.TestCase):
         directory = tempfile.mkdtemp(dir=SCRATCH)
         settings = os.path.join(directory, "settings.json")
         with open(settings, "w", encoding="utf-8") as handle:
-            json.dump({"daemon": {"transcript_index": False}}, handle)
-        loaded = ServiceConfig.load(settings, environ={})
-        self.assertIs(loaded.transcript_index, False)
+            json.dump({"piDaemon": {"transcriptIndex": False},
+                       "daemon": {"transcript_index": True}}, handle)
+        environ = {"PI_CODING_AGENT_DIR": directory}
+        self.assertIs(ServiceConfig.load(settings, environ=environ)
+                      .transcript_index, False)
         beaten = ServiceConfig.load(settings, environ={
+            "PI_CODING_AGENT_DIR": directory,
             "PI_DAEMON_TRANSCRIPT_INDEX": "true"})
         self.assertIs(beaten.transcript_index, True)
 
@@ -213,7 +216,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(loaded.transcript_index, default.transcript_index)
         self.assertEqual(loaded.reload_grace, default.reload_grace)
 
-    def test_a_fractional_megabyte_row_scales_to_whole_bytes(self) -> None:
+    def test_a_fractional_megabyte_row_is_refused(self) -> None:
         base = tempfile.mkdtemp(dir=SCRATCH)
         agent = os.path.join(base, "agent")
         os.makedirs(agent)
@@ -221,7 +224,12 @@ class ConfigTests(unittest.TestCase):
                   encoding="utf-8") as handle:
             json.dump({"piDaemon": {"transcriptIndexMaxMb": 1.5}}, handle)
         loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
-        self.assertEqual(loaded.transcript_index_max_bytes, 1572864)
+        self.assertEqual(loaded.transcript_index_max_bytes,
+                         ServiceConfig().transcript_index_max_bytes)
+        exact = ServiceConfig.load(environ={
+            "PI_CODING_AGENT_DIR": agent,
+            "PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES": "1572864"})
+        self.assertEqual(exact.transcript_index_max_bytes, 1572864)
 
     def test_a_rejected_alias_falls_through_to_the_settings_value(self) -> None:
         base = tempfile.mkdtemp(dir=SCRATCH)

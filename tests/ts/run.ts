@@ -36,6 +36,9 @@ if (missing.length > 0) {
   await import("./delegation.test.ts");
   await import("./remote-guard.test.ts");
   await import("./settings.test.ts");
+  await import("./settings.test.ts");
+  await import("./settings-parity.test.ts");
+  await import("./settings-parity.test.ts");
   await import("./provisioning.test.ts");
   await import("./discovery.test.ts");
   await import("./comms-tools.test.ts");

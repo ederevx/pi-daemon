@@ -1,17 +1,61 @@
-"""Package settings: one owner for reading a package's namespace out of
-the pi settings file and resolving each configurable value.
+"""Package settings: reading a package's namespace out of the pi settings
+file, and the value grammar every settings reader shares.
 
 pi keeps user configuration in `<agent-dir>/settings.json`; a pi package
 adds its own top-level namespace object there (for pi-daemon: "piDaemon").
-This module reads that section through the guarded JSON reader and
-resolves a value from, in order: an explicit environment variable (kept
-for tests and one-off runs), the settings section, then the caller's
-built-in default. Callers keep their own injected parameters as the
-highest-precedence source, so tests can still override a value directly.
+This module reads that section through the guarded JSON reader. Precedence
+belongs to the declaration that names each variable and stored key, so this
+module only reads the namespace and decodes a value the same way the dock
+does.
 """
 
 import math
 import os
+import re
+
+
+_NUMBER = re.compile(
+    r"^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+class SettingValue:
+    """The value grammar the dock and the service share."""
+
+    @staticmethod
+    def flag(raw):
+        if isinstance(raw, bool):
+            return raw
+        if not isinstance(raw, str):
+            raise ValueError("a flag is a boolean or its spelling")
+        text = raw.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+        raise ValueError("a flag is a boolean or its spelling")
+
+    @staticmethod
+    def number(raw):
+        """A finite, non-negative decimal, never a boolean."""
+        if isinstance(raw, bool) or raw is None:
+            raise ValueError("a number is required")
+        if isinstance(raw, str):
+            if not _NUMBER.match(raw.strip()):
+                raise ValueError("a number is required")
+            raw = raw.strip()
+        elif not isinstance(raw, (int, float)):
+            raise ValueError("a number is required")
+        value = float(raw)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("a finite number >= 0 is required")
+        return value
+
+    @classmethod
+    def integer(cls, raw):
+        value = cls.number(raw)
+        if value != int(value) or value > 2 ** 53 - 1:
+            raise ValueError("a whole number is required")
+        return int(value)
 
 
 class PackageSettings:
@@ -30,72 +74,6 @@ class PackageSettings:
         top = AtomicStateFile(path).read_dict()
         return cls(top.get(namespace), environ)
 
-    def candidates(self, env_name, key, legacy_env=None):
-        """The raw values this setting could take, in precedence order.
-
-        A caller that must validate a candidate against its own field - a
-        bound, a scale, an integral result - needs each source on its own, so
-        one rejected value falls through to the next instead of hiding it.
-        """
-        for name in (env_name, None, legacy_env):
-            if name is None:
-                raw = self._section.get(key)
-            else:
-                raw = self._environ.get(name)
-            if raw is None or raw == "":
-                continue
-            yield raw
-
-    def resolve(self, env_name, key, default, kind="number", legacy_env=None):
-        """The effective value: env var, then settings key, then an
-        optional legacy env var, then default.
-
-        `kind` selects the value shape and parser: "number" (int/float,
-        booleans rejected), "flag" (bool; env words on/yes/1 and
-        off/no/0), "text" (non-empty string), "paths" (list of strings;
-        an env value is split on the platform path separator). A value
-        that fails to parse at one level falls through to the next, so a
-        malformed env var never masks a valid setting or default.
-        """
-        legacy = self._environ.get(legacy_env) if legacy_env else None
-        for raw in (self._environ.get(env_name), self._section.get(key),
-                    legacy):
-            if raw is None or raw == "":
-                continue
-            parsed = self._parse(raw, kind)
-            if parsed is not None:
-                return parsed
-        return default
-
-    @staticmethod
-    def _parse(raw, kind):
-        if kind == "number":
-            if isinstance(raw, bool):
-                return None
-            try:
-                value = float(raw)
-            except (TypeError, ValueError):
-                return None
-            # Non-finite and negative numbers are not valid tunables: a
-            # NaN/Infinity grace would silently disable expiry, and a
-            # negative interval is meaningless. 0 stays a real value.
-            return value if math.isfinite(value) and value >= 0 else None
-        if kind == "flag":
-            if isinstance(raw, bool):
-                return raw
-            text = str(raw).strip().lower()
-            if text in ("1", "true", "yes", "on"):
-                return True
-            if text in ("0", "false", "no", "off"):
-                return False
-            return None
-        if kind == "text":
-            return raw if isinstance(raw, str) and raw else None
-        if kind == "paths":
-            if isinstance(raw, str):
-                return [p for p in raw.split(os.pathsep) if p] or None
-            if isinstance(raw, (list, tuple)):
-                items = [p for p in raw if isinstance(p, str) and p]
-                return items or None
-            return None
-        return None
+    def section(self):
+        """The namespace's own object, as the dock's store sees it."""
+        return dict(self._section)

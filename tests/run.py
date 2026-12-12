@@ -280,6 +280,8 @@ def steps():
     python = sys.executable
     return [
         Step("OOP + removal lint", [python, "tests/oop_lint.py"]),
+        Step("settings parity tests",
+             [python, "tests/settings_parity_test.py", "-v"], suite=True),
         Step("unified service tests", [python, "tests/service_test.py", "-v"],
              suite=True),
         Step("sessions domain tests", [python, "tests/session_test.py", "-v"],
