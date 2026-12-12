@@ -1,6 +1,6 @@
 {
   "name": "pi-daemon",
-  "version": "2.9.223",
+  "version": "2.9.224",
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/postinstall.mjs"
