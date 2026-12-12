@@ -47,7 +47,13 @@ export class DaemonSettingsPresenter {
 	) {
 		this.store = store;
 		this.resolver = new SettingResolver(this.declarations);
-		this.editor = new SettingsEditor(store, SettingsDock.stderrNotify);
+		this.editor = new SettingsEditor(store, SettingsDock.stderrNotify,
+			(spec) => {
+				if (spec.floorOf === undefined) return undefined;
+				const floor = this.resolver.resolve(spec.floorOf,
+					() => this.store.section()).value;
+				return typeof floor === "number" ? floor : undefined;
+			});
 		this.dock = new SettingsDock(this.editor);
 	}
 
@@ -72,17 +78,6 @@ export class DaemonSettingsPresenter {
 
 	/** Persist one accepted row value, or report why it was rejected. */
 	apply(id: string, value: string): ApplyResult {
-		const spec = this.specs().find((candidate) => candidate.id === id);
-		if (spec?.floorOf !== undefined) {
-			const floor = this.resolver.resolve(
-				spec.floorOf, () => this.store.section()).value;
-			const parsed = Number(value);
-			if (typeof floor === "number" && Number.isFinite(parsed)
-				&& parsed < floor) {
-				return { error: `${spec.label}: enter a value of at least ` +
-					`${floor}` };
-			}
-		}
 		return this.editor.apply(id, value, () => this.entries());
 	}
 

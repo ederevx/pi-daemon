@@ -115,7 +115,7 @@ export const DAEMON_SETTINGS: readonly SettingSpec[] = Object.freeze([
 		}),
 	daemon("comms.retryMaxSeconds", "Maximum retry delay (seconds)",
 		"The receiver's retry ceiling; never below the initial delay",
-		"number", 30, "", {
+		"number", 30, undefined, {
 			floor: 1,
 			floorOf: "comms.retryInitialSeconds",
 			legacyKeys: [{ key: "comms.retryMaxMs", convert: secondsFromLegacy }],

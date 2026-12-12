@@ -30,7 +30,8 @@ export class SettingResolver {
 			if (raw === undefined || raw === "") continue;
 			const converted = spec.envConvert !== undefined
 				? spec.envConvert(raw) : raw;
-			const value = SettingResolver.decode(spec, converted, true);
+			const value = SettingResolver.decode(spec, converted, true,
+				spec.envConvert !== undefined);
 			if (value !== null) {
 				return { value, pinned: true, pinnedBy: name };
 			}
@@ -65,13 +66,14 @@ export class SettingResolver {
 		spec: SettingSpec,
 		raw: unknown,
 		fromEnv: boolean,
+		converted = false,
 	): unknown {
 		if (spec.envMode === "off-word" && fromEnv && spec.kind === "flag") {
 			return String(raw) !== "off";
 		}
 		const parsed = SettingCodec.parse(spec.kind, raw);
 		if (parsed === null) return null;
-		if (spec.integer && typeof parsed === "number"
+		if (spec.integer && !converted && typeof parsed === "number"
 			&& !Number.isSafeInteger(parsed)) {
 			return null;
 		}
@@ -91,11 +93,19 @@ export class SettingResolver {
 			const raw = SettingsStore.lookup(section, entry.key);
 			if (raw === undefined || raw === "") continue;
 			const value = entry.convert !== undefined
-				? entry.convert(raw)
+				? SettingResolver.bounded(spec, entry.convert(raw))
 				: SettingResolver.decode(spec, raw, false);
 			if (value !== null && value !== undefined) return value;
 		}
 		return null;
+	}
+
+	/** A converted legacy value must still satisfy the row's bounds. */
+	private static bounded(spec: SettingSpec, value: unknown): unknown {
+		if (typeof value !== "number") return value;
+		if (spec.integer && !Number.isSafeInteger(value)) return null;
+		if (spec.min !== undefined && value < spec.min) return null;
+		return SettingCodec.withinUpperBound(value, spec.max) ? value : null;
 	}
 
 	/** Apply the declared floor, and the floor another row sets. */

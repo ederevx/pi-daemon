@@ -26,6 +26,9 @@ export class SettingsEditor {
 	constructor(
 		private readonly store: SettingsStore,
 		private readonly notify: Notify,
+		/** The effective floor another row sets, when this row has one. */
+		private readonly floorFor: (spec: SettingSpec) => number | undefined =
+			() => undefined,
 	) {}
 
 	/** Persist one accepted row value, or report why it was rejected. An
@@ -44,7 +47,7 @@ export class SettingsEditor {
 			return { error: `${spec.label} is set by the environment and is ` +
 				`read-only` };
 		}
-		const checked = SettingCodec.validate(spec, value);
+		const checked = this.check(spec, value);
 		if ("error" in checked) return checked;
 		try {
 			this.store.set(spec.key, checked.value);
@@ -52,6 +55,22 @@ export class SettingsEditor {
 			return { error: err instanceof Error ? err.message : String(err) };
 		}
 		return { label: spec.label };
+	}
+
+	/** One validation path for a submission and a direct apply. */
+	private check(
+		spec: SettingSpec,
+		raw: unknown,
+	): { value: unknown } | { error: string } {
+		const checked = SettingCodec.validate(spec, raw);
+		if ("error" in checked) return checked;
+		const floor = this.floorFor(spec);
+		if (floor !== undefined && typeof checked.value === "number"
+			&& checked.value < floor) {
+			return { error: `${spec.label}: enter a value of at least ` +
+				`${floor}` };
+		}
+		return checked;
 	}
 
 	/** Delete the stored `piDaemon` overrides, reporting the outcome. */
@@ -73,7 +92,7 @@ export class SettingsEditor {
 		notify: Notify = this.notify,
 	): Component {
 		const submit = (raw: string): void => {
-			const checked = SettingCodec.validate(spec, raw);
+			const checked = this.check(spec, raw);
 			if ("error" in checked) {
 				notify(checked.error, "error");
 				return;

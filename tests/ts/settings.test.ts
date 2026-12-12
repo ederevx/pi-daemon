@@ -1223,6 +1223,51 @@ test("settings: the dock shows the value the runtime uses", async () => {
 	}
 });
 
+test("settings: every declared variable is canonical and unique", () => {
+	const names = DAEMON_SETTINGS
+		.flatMap((spec) => [spec.env, spec.legacyEnv])
+		.filter((name): name is string => name !== undefined);
+	for (const name of names) {
+		assert(/^[A-Z][A-Z0-9_]*$/.test(name), `${name} is canonical`);
+	}
+	assertEq(new Set(names).size, names.length, "no variable is declared twice");
+});
+
+test("settings: the dock refuses a floor that follows another row",
+	async () => {
+	const dir = join(scratchDir(), "floor-of-agent");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "settings.json");
+	writeFileSync(file, JSON.stringify({
+		piDaemon: { comms: { retryInitialSeconds: 10 } },
+	}) + "\n");
+	const before = readFileSync(file, "utf8");
+	const notices: Array<{ message: string; kind?: string }> = [];
+	let view: DaemonSettingsView | undefined;
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
+		await new DaemonSettingsPresenter().present({
+			custom: async (render: any) => {
+				view = render({ requestRender() {} }, theme(), {}, () => {});
+				return undefined;
+			},
+			notify: (message: string, kind?: string) =>
+				notices.push({ message, kind }),
+		} as never, "tui", () => {});
+		view!.activate("comms.retryMaxSeconds");
+		const pane = view!.openPane() as unknown as {
+			input: { setValue(value: string): void };
+		};
+		pane.input.setValue("5");
+		view!.handleInput("\r");
+	});
+	assertEq(notices.length, 1, "the refusal is reported once");
+	assertEq(notices[0].kind, "error");
+	assertEq(notices[0].message,
+		"Maximum retry delay (seconds): enter a value of at least 10");
+	assert(view!.openPane() !== undefined, "the pane stays open");
+	assertEq(readFileSync(file, "utf8"), before, "nothing persisted");
+});
+
 test("settings: a selected row draws pi's cursor", async () => {
 	const dir = join(scratchDir(), "cursor-agent");
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
