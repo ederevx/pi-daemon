@@ -10,23 +10,12 @@
 import { DAEMON_SETTINGS, declaration } from "./declarations.ts";
 import { SettingResolver } from "./setting-source.ts";
 
+const OWNED = DAEMON_SETTINGS.filter((spec) => spec.service !== undefined);
+
 /** The rows the daemon service owns; the rest belong to the extension. */
-export const DAEMON_IDS = [
-	"sessionReapIdleHours",
-	"gcIdleHours",
-	"reloadSignalGraceSeconds",
-	"transcriptIndex",
-	"transcriptIndexIntervalSeconds",
-	"transcriptIndexMaxMb",
-	"transcriptIndexMaxLineMb",
-	"transcriptGcAutomatic",
-	"transcriptGcExclusive",
-] as const;
+export const DAEMON_IDS = OWNED.map((spec) => spec.id);
 
-export type DaemonKey = (typeof DAEMON_IDS)[number];
-
-const OWNED = DAEMON_SETTINGS.filter(
-	(spec) => (DAEMON_IDS as readonly string[]).includes(spec.id));
+export type DaemonKey = string;
 
 const RESOLVER = new SettingResolver(OWNED);
 
@@ -41,8 +30,8 @@ export class DaemonPolicy {
 
 	static readonly ENV = Object.freeze(
 		Object.fromEntries(OWNED
-			.filter((spec) => spec.env !== undefined)
-			.map((spec) => [spec.id, spec.env])),
+			.filter((spec) => (spec.env?.length ?? 0) > 0)
+			.map((spec) => [spec.id, spec.env![0].name])),
 	) as Partial<Record<DaemonKey, string>>;
 
 	static readonly BOUNDS = Object.freeze(

@@ -1,17 +1,17 @@
 /**
  * pi-daemon — the one declaration of every piDaemon setting.
  *
- * Reading, display, editing and reset all start here: a policy derives its
- * defaults, environment names and bounds from this list, and the dock and
- * the editor resolve rows through the same resolver over it. Rows are flat
- * in a fixed order; the standard forbids heading rows.
+ * `declarations.json` is the source both the dock and the Python service
+ * read. This module validates it once and hands out frozen specs; reading,
+ * display, editing and reset all start here.
  */
 
-import type { SettingSpec } from "./types.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const STORE_RETENTION_MAX_HOURS = 168;
+import type { SettingEnv, SettingKind, SettingSpec } from "./types.ts";
 
-export const PI_DAEMON_NAMESPACE = { key: "piDaemon", product: "pi-daemon" };
+const KINDS: readonly SettingKind[] = ["flag", "number", "text", "list"];
 
 /** Stored milliseconds become whole seconds, never shortening a delay. */
 export function secondsFromLegacy(raw: unknown): number | null {
@@ -22,120 +22,165 @@ export function secondsFromLegacy(raw: unknown): number | null {
 	return Number.isSafeInteger(seconds) ? seconds : null;
 }
 
-const daemon = (
-	id: string,
-	label: string,
-	description: string,
-	kind: "flag" | "number",
-	defaultValue: boolean | number,
-	env: string | undefined,
-	extra: Partial<SettingSpec> = {},
-): SettingSpec => ({
-	id,
-	label,
-	description,
-	key: id,
-	kind,
-	defaultValue,
-	...(env === undefined ? {} : { env }),
-	...(kind === "number" ? { integer: true } : {}),
-	...extra,
-});
+const CONVERTERS: Record<string, (raw: unknown) => unknown> = {
+	secondsFromMs: secondsFromLegacy,
+};
 
-export const DAEMON_SETTINGS: readonly SettingSpec[] = Object.freeze([
-	daemon("sessionReapIdleHours", "Session reap idle (hours)",
-		"Ask detached model-idle hosted sessions to exit after this many " +
-		"hours; 0 disables", "number", 1,
-		"PI_DAEMON_SESSION_REAP_IDLE_HOURS"),
-	daemon("gcIdleHours", "Store retention (hours)",
-		"Age limit for stopped records and unheld conversations; 0 disables",
-		"number", STORE_RETENTION_MAX_HOURS, "PI_DAEMON_GC_IDLE_HOURS",
-		{ max: STORE_RETENTION_MAX_HOURS }),
-	daemon("reloadSignalGraceSeconds", "Reload signal grace (seconds)",
-		"Wait for an in-session reload signal before typing /reload",
-		"number", 2, "PI_PTYD_RELOAD_SIGNAL_GRACE", { min: 1 }),
-	{
-		id: "offload.enabled", label: "Offload enabled",
-		description: "Enable bash offloading", key: "offload.enabled",
-		kind: "flag", defaultValue: true, env: "PI_OFFLOAD",
-		envMode: "off-word",
-	},
-	{
-		id: "remoteGuard.enabled", label: "Remote work guard",
-		description: "Refuse remote shells and remote work; file transfers " +
-			"remain allowed", key: "remoteGuard.enabled", kind: "flag",
-		defaultValue: true, env: "PI_REMOTE_GUARD", envMode: "off-word",
-	},
-	daemon("transcriptIndex", "Conversation index",
-		"Keep a .jsonl.idx sidecar so a reader avoids a full parse",
-		"flag", true, "PI_PTYD_TRANSCRIPT_INDEX"),
-	daemon("transcriptIndexIntervalSeconds", "Index interval (seconds)",
-		"Index poll cadence", "number", 3,
-		"PI_PTYD_TRANSCRIPT_INDEX_INTERVAL"),
-	daemon("transcriptIndexMaxMb", "Index cap (MiB)",
-		"Skip or rebuild an index larger than this", "number", 4,
-		"PI_PTYD_TRANSCRIPT_INDEX_MAX_MB"),
-	daemon("transcriptIndexMaxLineMb", "Index line cap (MiB)",
-		"Longest conversation line to cover", "number", 16,
-		"PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB"),
-	daemon("transcriptGcAutomatic", "Automatic conversation cleanup",
-		"Run the transcript cleanup pass on the daemon's schedule",
-		"flag", false, "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC"),
-	daemon("transcriptGcExclusive", "Allow unattended deletion",
-		"Permit cleanup to delete conversations with no owner present; it " +
-		"neither schedules cleanup nor makes a conversation eligible on " +
-		"its own", "flag", false, "PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE"),
-	{
-		id: "comms.enabled", label: "Communications enabled",
-		description: "Off disables the receiver, delivery and the " +
-			"acknowledgement gate", key: "comms.enabled", kind: "flag",
-		defaultValue: true,
-	},
-	daemon("comms.previewChars", "Preview length (characters)",
-		"The collapsed one-line preview's length; at least 12 characters",
-		"number", 96, undefined, { floor: 12 }),
-	daemon("comms.waitUpdateSeconds", "Wait update interval (seconds)",
-		"How often a foreground wait refreshes its tool window",
-		"number", 1, undefined, {
-			floor: 1,
-			legacyKeys: [{ key: "comms.waitUpdateMs", convert: secondsFromLegacy }],
-		}),
-	daemon("comms.holdSeconds", "Receive hold (seconds)",
-		"How long a receive call holds before returning; 0 returns at once",
-		"number", 60, undefined, {
-			legacyKeys: [{ key: "comms.holdMs", convert: secondsFromLegacy }],
-		}),
-	daemon("comms.retryInitialSeconds", "Initial retry delay (seconds)",
-		"The receiver's first delay after a failing hold", "number", 1, undefined,
-		{
-			floor: 1,
-			legacyKeys: [{
-				key: "comms.retryInitialMs", convert: secondsFromLegacy,
-			}],
-		}),
-	daemon("comms.retryMaxSeconds", "Maximum retry delay (seconds)",
-		"The receiver's retry ceiling; never below the initial delay",
-		"number", 30, undefined, {
-			floor: 1,
-			floorOf: "comms.retryInitialSeconds",
-			legacyKeys: [{ key: "comms.retryMaxMs", convert: secondsFromLegacy }],
-		}),
-	{
-		id: "delegation.enabled", label: "Delegation gate",
-		description: "Require a delegation assessment before implementation " +
-			"tools", key: "delegation.enabled", kind: "flag",
-		defaultValue: true, env: "PI_DELEGATION_GATE", envMode: "off-word",
-	},
-	daemon("delegation.bandPercent", "Delegation band (%)",
-		"Ask again after the work grows by this share of the model's " +
-		"window; 0 asks once", "number", 10,
-		"PI_DELEGATION_BAND_PERCENT", { max: 100 }),
-	daemon("delegation.largePercent", "Delegation size (%)",
-		"New ordinary splits require this share of the model's context " +
-		"window. An independent audit can split at any size. 0 counts " +
-		"every measured task as large", "number", 25,
-		"PI_DELEGATION_LARGE_PERCENT", { max: 100 }),
-]);
+interface RawEnv {
+	name: string;
+	divisor?: number;
+}
+
+interface RawSetting {
+	id: string;
+	label: string;
+	description: string;
+	kind: SettingKind;
+	integer?: boolean;
+	default: unknown;
+	min?: number;
+	max?: number;
+	floor?: number;
+	floorOf?: string;
+	env?: RawEnv[];
+	envMode?: "off-word";
+	legacyKeys?: { key: string; convert?: string }[];
+	service?: { field: string; scale?: number };
+}
+
+interface RawFile {
+	namespace: { key: string; product: string };
+	settings: RawSetting[];
+}
+
+const VARIABLE = /^[A-Z][A-Z0-9_]*$/;
+const SERVICE_ONLY = ["legacyKeys", "floor", "floorOf", "envMode"] as const;
+
+class DeclarationFile {
+	/** Read and validate the declaration file; any defect throws. */
+	static load(url: URL): {
+		namespace: { key: string; product: string };
+		settings: readonly SettingSpec[];
+	} {
+		const raw = JSON.parse(readFileSync(fileURLToPath(url), "utf8")) as
+			RawFile;
+		DeclarationFile.check(raw);
+		return {
+			namespace: Object.freeze({ ...raw.namespace }),
+			settings: Object.freeze(raw.settings.map(DeclarationFile.spec)),
+		};
+	}
+
+	/** Every rule the file must satisfy before either runtime trusts it. */
+	private static check(raw: RawFile): void {
+		if (!raw.namespace?.key || !raw.namespace?.product) {
+			throw new Error("declarations: a namespace key and product are required");
+		}
+		if (!Array.isArray(raw.settings)) {
+			throw new Error("declarations: settings must be a list");
+		}
+		const ids = new Set<string>();
+		const variables = new Set<string>();
+		for (const row of raw.settings) {
+			if (ids.has(row.id)) {
+				throw new Error(`declarations: duplicate id ${row.id}`);
+			}
+			ids.add(row.id);
+			if (!KINDS.includes(row.kind)) {
+				throw new Error(`declarations: ${row.id}: unknown kind`);
+			}
+			for (const entry of row.env ?? []) {
+				if (!VARIABLE.test(entry.name)) {
+					throw new Error(`declarations: ${row.id}: bad variable ${entry.name}`);
+				}
+				if (variables.has(entry.name)) {
+					throw new Error(`declarations: duplicate variable ${entry.name}`);
+				}
+				variables.add(entry.name);
+				if (entry.divisor !== undefined && !(entry.divisor > 0)) {
+					throw new Error(`declarations: ${row.id}: bad divisor`);
+				}
+			}
+			for (const entry of row.legacyKeys ?? []) {
+				if (entry.convert !== undefined
+					&& CONVERTERS[entry.convert] === undefined) {
+					throw new Error(`declarations: ${row.id}: unknown converter ${entry.convert}`);
+				}
+			}
+			if (row.service !== undefined) {
+				for (const field of SERVICE_ONLY) {
+					if (row[field] !== undefined) {
+						throw new Error(`declarations: ${row.id}: ${field} is not a service field rule`);
+					}
+				}
+				if (row.service.scale !== undefined && !(row.service.scale > 0)) {
+					throw new Error(`declarations: ${row.id}: bad scale`);
+				}
+			}
+			DeclarationFile.within(row);
+		}
+		for (const row of raw.settings) {
+			if (row.floorOf !== undefined && !ids.has(row.floorOf)) {
+				throw new Error(`declarations: ${row.id}: unknown floorOf ${row.floorOf}`);
+			}
+		}
+	}
+
+	/** A default must satisfy its own row's bounds. */
+	private static within(row: RawSetting): void {
+		if (typeof row.default !== "number") return;
+		if (row.min !== undefined && row.default < row.min) {
+			throw new Error(`declarations: ${row.id}: default below min`);
+		}
+		if (row.max !== undefined && row.default > row.max) {
+			throw new Error(`declarations: ${row.id}: default above max`);
+		}
+		if (row.integer && !Number.isSafeInteger(row.default)) {
+			throw new Error(`declarations: ${row.id}: default is not whole`);
+		}
+	}
+
+	/** A validated row in the shape the dock and the policies use. */
+	private static spec(row: RawSetting): SettingSpec {
+		const env = (row.env ?? []).map((entry): SettingEnv => ({
+			name: entry.name,
+			...(entry.divisor === undefined ? {} : { divisor: entry.divisor }),
+		}));
+		const legacyKeys = row.legacyKeys?.map((entry) => ({
+			key: entry.key,
+			...(entry.convert === undefined
+				? {} : { convert: CONVERTERS[entry.convert] }),
+		}));
+		return Object.freeze({
+			id: row.id,
+			label: row.label,
+			description: row.description,
+			kind: row.kind,
+			defaultValue: row.default,
+			...(row.integer ? { integer: true } : {}),
+			...(env.length > 0 ? { env } : {}),
+			...(row.min === undefined ? {} : { min: row.min }),
+			...(row.max === undefined ? {} : { max: row.max }),
+			...(row.floor === undefined ? {} : { floor: row.floor }),
+			...(row.floorOf === undefined ? {} : { floorOf: row.floorOf }),
+			...(row.envMode === undefined ? {} : { envMode: row.envMode }),
+			...(legacyKeys === undefined ? {} : { legacyKeys }),
+			...(row.service === undefined ? {} : {
+				service: Object.freeze({
+					field: row.service.field,
+					...(row.service.scale === undefined ? {} : { scale: row.service.scale }),
+				}),
+			}),
+		}) as SettingSpec;
+	}
+}
+
+const FILE = DeclarationFile.load(
+	new URL("./declarations.json", import.meta.url));
+
+export const PI_DAEMON_NAMESPACE = FILE.namespace;
+
+export const DAEMON_SETTINGS = FILE.settings;
 
 /** A declaration by id, for the policies that derive their maps from it. */
 export function declaration(id: string): SettingSpec {

@@ -24,16 +24,13 @@ export class SettingResolver {
 		readSection: () => Record<string, unknown> = () => ({}),
 	): ResolvedSetting<unknown> {
 		const spec = this.spec(id);
-		for (const name of [spec.env, spec.legacyEnv]) {
-			if (name === undefined) continue;
-			const raw = process.env[name];
+		for (const entry of spec.env ?? []) {
+			const raw = process.env[entry.name];
 			if (raw === undefined || raw === "") continue;
-			const converted = spec.envConvert !== undefined
-				? spec.envConvert(raw) : raw;
-			const value = SettingResolver.decode(spec, converted, true,
-				spec.envConvert !== undefined);
+			const value = SettingResolver.decode(spec, raw, true,
+				entry.divisor);
 			if (value !== null) {
-				return { value, pinned: true, pinnedBy: name };
+				return { value, pinned: true, pinnedBy: entry.name };
 			}
 		}
 		let section: Record<string, unknown> | undefined;
@@ -41,7 +38,7 @@ export class SettingResolver {
 			section ??= readSection();
 			return section;
 		};
-		const stored = SettingsStore.lookup(read(), spec.key);
+		const stored = SettingsStore.lookup(read(), spec.id);
 		const value = stored === undefined || stored === ""
 			? null : SettingResolver.decode(spec, stored, false);
 		const found = value !== null ? value : SettingResolver.legacy(spec, read());
@@ -66,14 +63,24 @@ export class SettingResolver {
 		spec: SettingSpec,
 		raw: unknown,
 		fromEnv: boolean,
-		converted = false,
+		divisor?: number,
 	): unknown {
 		if (spec.envMode === "off-word" && fromEnv && spec.kind === "flag") {
 			return String(raw) !== "off";
 		}
 		const parsed = SettingCodec.parse(spec.kind, raw);
 		if (parsed === null) return null;
-		if (spec.integer && !converted && typeof parsed === "number"
+		if (divisor !== undefined) {
+			// A byte-named variable arrives in a larger unit than the row
+			// edits, so it is converted before the row's bounds apply.
+			if (typeof parsed !== "number") return null;
+			const converted = parsed / divisor;
+			if (!Number.isFinite(converted) || converted < 0) return null;
+			if (spec.min !== undefined && converted < spec.min) return null;
+			return SettingCodec.withinUpperBound(converted, spec.max)
+				? converted : null;
+		}
+		if (spec.integer && typeof parsed === "number"
 			&& !Number.isSafeInteger(parsed)) {
 			return null;
 		}

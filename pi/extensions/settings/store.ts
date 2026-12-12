@@ -7,10 +7,11 @@
  * can redirect it through PI_CODING_AGENT_DIR.
  */
 
+import { DAEMON_SETTINGS, PI_DAEMON_NAMESPACE } from "./declarations.ts";
 import { SettingsDocument } from "./document.ts";
 
 /** The top-level settings namespace this store owns. */
-export const DAEMON_NAMESPACE = "piDaemon";
+export const DAEMON_NAMESPACE = PI_DAEMON_NAMESPACE.key;
 
 export class SettingsStore {
 	private readonly document = new SettingsDocument();
@@ -41,44 +42,36 @@ export class SettingsStore {
 		const file = this.path();
 		const settings = this.loadForWrite(file);
 		const keys = keyPath.split(".");
-		let cursor = this.ensureObject(settings, this.namespace);
+		let cursor = SettingsStore.ensureObject(settings, this.namespace);
 		for (let index = 0; index < keys.length - 1; index++) {
-			cursor = this.ensureObject(cursor, keys[index]);
+			cursor = SettingsStore.ensureObject(cursor, keys[index]);
 		}
 		cursor[keys[keys.length - 1]] = value;
 		SettingsStore.canonicalize(settings);
 		this.document.save(file, settings);
 	}
 
-	/** Convert recognised legacy duration spellings in the comms section
-	 *  to whole seconds, once, keeping a valid canonical value authoritative
+	/** Convert recognized legacy duration spellings in the daemon section
+	 *  to their declared unit, keeping a valid canonical value authoritative
 	 *  and removing the alias it replaced. Unrelated data is untouched. */
 	static canonicalize(settings: Record<string, unknown>): void {
 		const daemon = settings[DAEMON_NAMESPACE];
 		if (!daemon || typeof daemon !== "object" || Array.isArray(daemon)) {
 			return;
 		}
-		const comms = (daemon as Record<string, unknown>).comms;
-		if (!comms || typeof comms !== "object" || Array.isArray(comms)) {
-			return;
-		}
-		const section = comms as Record<string, unknown>;
-		const aliases: Record<string, string> = {
-			holdMs: "holdSeconds",
-			retryInitialMs: "retryInitialSeconds",
-			retryMaxMs: "retryMaxSeconds",
-			waitUpdateMs: "waitUpdateSeconds",
-		};
-		const number = (raw: unknown): number | undefined =>
-			typeof raw === "number" && Number.isFinite(raw) && raw >= 0
-				? raw : undefined;
-		for (const [alias, canonical] of Object.entries(aliases)) {
-			const legacy = number(section[alias]);
-			if (legacy === undefined) continue;
-			if (number(section[canonical]) === undefined) {
-				section[canonical] = legacy === 0 ? 0 : Math.ceil(legacy / 1000);
+		const section = daemon as Record<string, unknown>;
+		for (const spec of DAEMON_SETTINGS) {
+			for (const entry of spec.legacyKeys ?? []) {
+				const legacy = SettingsStore.lookup(section, entry.key);
+				if (legacy === undefined || legacy === "") continue;
+				const converted = entry.convert !== undefined
+					? entry.convert(legacy) : legacy;
+				if (converted === null || converted === undefined) continue;
+				if (SettingsStore.lookup(section, spec.id) === undefined) {
+					SettingsStore.assign(section, spec.id, converted);
+				}
+				SettingsStore.remove(section, entry.key);
 			}
-			delete section[alias];
 		}
 	}
 
@@ -93,7 +86,7 @@ export class SettingsStore {
 	}
 
 	/** The named child object, replaced when absent or not an object. */
-	private ensureObject(
+	private static ensureObject(
 		parent: Record<string, unknown>,
 		key: string,
 	): Record<string, unknown> {
@@ -129,5 +122,36 @@ export class SettingsStore {
 			cursor = (cursor as Record<string, unknown>)[part];
 		}
 		return cursor;
+	}
+
+	/** Write a dotted key, creating only the objects the path needs. */
+	private static assign(
+		section: Record<string, unknown>,
+		key: string,
+		value: unknown,
+	): void {
+		const parts = key.split(".");
+		let cursor = section;
+		for (const part of parts.slice(0, -1)) {
+			cursor = SettingsStore.ensureObject(cursor, part);
+		}
+		cursor[parts[parts.length - 1]] = value;
+	}
+
+	/** Remove a dotted key's leaf, keeping the objects that held it. */
+	private static remove(
+		section: Record<string, unknown>,
+		key: string,
+	): void {
+		const parts = key.split(".");
+		let cursor = section;
+		for (const part of parts.slice(0, -1)) {
+			const child = cursor[part];
+			if (!child || typeof child !== "object" || Array.isArray(child)) {
+				return;
+			}
+			cursor = child as Record<string, unknown>;
+		}
+		delete cursor[parts[parts.length - 1]];
 	}
 }

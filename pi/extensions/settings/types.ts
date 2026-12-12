@@ -5,26 +5,36 @@ import type { Component } from "@earendil-works/pi-tui";
 /** The value shape a row edits, and how a submitted string is parsed. */
 export type SettingKind = "flag" | "number" | "text" | "list";
 
+/** One variable that can supply a row, and the unit it arrives in. */
+export interface SettingEnv {
+	name: string;
+	/** The value is divided by this before it reaches the row's unit. */
+	divisor?: number;
+}
+
+/** The Python service field one row feeds, in the field's own unit. */
+export interface SettingService {
+	field: string;
+	scale?: number;
+}
+
 /** One editable setting's identity and resolution data. */
 export interface SettingSpec {
 	id: string;
 	label: string;
 	description: string;
-	key: string;
 	kind: SettingKind;
 	defaultValue: unknown;
 	/** A numeric row that accepts only whole values. */
 	integer?: boolean;
-	env?: string;
-	legacyEnv?: string;
+	/** Variables in precedence order; the first valid value wins. */
+	env?: readonly SettingEnv[];
 	/** A numeric row's hard upper bound: a longer window is a mistake. */
 	max?: number;
 	/** A numeric row's lower bound: the runtime clamps up to it. */
 	floor?: number;
 	/** A value below this is invalid, not clamped. */
 	min?: number;
-	/** Convert an environment value into the row's unit. */
-	envConvert?: (raw: string) => number | null;
 	/** Never below another row's effective value. */
 	floorOf?: string;
 	/** Stored keys that predate the canonical one, read in order. */
@@ -32,6 +42,8 @@ export interface SettingSpec {
 		key: string;
 		convert?: (raw: unknown) => unknown;
 	}[];
+	/** The service field this row feeds; only service rows reach Python. */
+	service?: SettingService;
 	/** "off-word": any non-empty env value wins and only "off" disables
 	 *  (the offload extension's PI_OFFLOAD contract). */
 	envMode?: "off-word";

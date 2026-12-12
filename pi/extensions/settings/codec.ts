@@ -34,18 +34,24 @@ export class SettingCodec {
 	/** A flag value from a boolean or its accepted text spellings. */
 	static flag(raw: unknown): boolean | null {
 		if (typeof raw === "boolean") return raw;
-		const text = String(raw).trim().toLowerCase();
+		if (typeof raw !== "string") return null;
+		const text = raw.trim().toLowerCase();
 		if (["1", "true", "yes", "on"].includes(text)) return true;
 		if (["0", "false", "no", "off"].includes(text)) return false;
 		return null;
 	}
 
-	/** A finite, non-negative number, or null. */
+	/** A finite, non-negative decimal, or null. */
 	static number(raw: unknown): number | null {
-		if (raw === null || raw === undefined || typeof raw === "boolean") {
+		if (typeof raw === "number") {
+			return Number.isFinite(raw) && raw >= 0 ? raw : null;
+		}
+		if (typeof raw !== "string") return null;
+		const text = raw.trim();
+		if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) {
 			return null;
 		}
-		const value = Number(raw);
+		const value = Number(text);
 		return Number.isFinite(value) && value >= 0 ? value : null;
 	}
 

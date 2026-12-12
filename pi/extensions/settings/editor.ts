@@ -50,7 +50,7 @@ export class SettingsEditor {
 		const checked = this.check(spec, value);
 		if ("error" in checked) return checked;
 		try {
-			this.store.set(spec.key, checked.value);
+			this.store.set(spec.id, checked.value);
 		} catch (err) {
 			return { error: err instanceof Error ? err.message : String(err) };
 		}

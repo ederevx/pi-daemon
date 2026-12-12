@@ -18,7 +18,7 @@ export class RemotePolicy {
 		enabled: declaration("remoteGuard.enabled").defaultValue as boolean,
 	} as const);
 	static readonly ENV = Object.freeze({
-		enabled: declaration("remoteGuard.enabled").env!,
+		enabled: declaration("remoteGuard.enabled").env![0].name,
 	} as const);
 
 	constructor(

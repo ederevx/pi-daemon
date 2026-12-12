@@ -17,7 +17,7 @@ export class OffloadPolicy {
 		enabled: declaration("offload.enabled").defaultValue as boolean,
 	} as const);
 	static readonly ENV = Object.freeze({
-		enabled: declaration("offload.enabled").env!,
+		enabled: declaration("offload.enabled").env![0].name,
 	} as const);
 
 	constructor(

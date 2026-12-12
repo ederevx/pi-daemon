@@ -27,9 +27,9 @@ export class DelegationPolicy {
 	} as const);
 
 	static readonly ENV = Object.freeze({
-		enabled: declaration("delegation.enabled").env!,
-		bandPercent: declaration("delegation.bandPercent").env!,
-		largePercent: declaration("delegation.largePercent").env!,
+		enabled: declaration("delegation.enabled").env![0].name,
+		bandPercent: declaration("delegation.bandPercent").env![0].name,
+		largePercent: declaration("delegation.largePercent").env![0].name,
 	} as const);
 
 	static readonly BOUNDS = Object.freeze({

@@ -1,0 +1,316 @@
+{
+  "namespace": {
+    "key": "piDaemon",
+    "product": "pi-daemon"
+  },
+  "settings": [
+    {
+      "id": "sessionReapIdleHours",
+      "label": "Session reap idle (hours)",
+      "description": "Ask detached model-idle hosted sessions to exit after this many hours; 0 disables",
+      "kind": "number",
+      "integer": true,
+      "default": 1,
+      "env": [
+        {
+          "name": "PI_DAEMON_SESSION_REAP_IDLE_HOURS"
+        }
+      ],
+      "service": {
+        "field": "session_reap_idle_hours"
+      }
+    },
+    {
+      "id": "gcIdleHours",
+      "label": "Store retention (hours)",
+      "description": "Age limit for stopped records and unheld conversations; 0 disables",
+      "kind": "number",
+      "integer": true,
+      "default": 168,
+      "max": 168,
+      "env": [
+        {
+          "name": "PI_DAEMON_GC_IDLE_HOURS"
+        }
+      ],
+      "service": {
+        "field": "gc_idle_hours"
+      }
+    },
+    {
+      "id": "reloadSignalGraceSeconds",
+      "label": "Reload signal grace (seconds)",
+      "description": "Wait for an in-session reload signal before typing /reload",
+      "kind": "number",
+      "integer": true,
+      "default": 2,
+      "min": 1,
+      "env": [
+        {
+          "name": "PI_DAEMON_RELOAD_GRACE"
+        },
+        {
+          "name": "PI_PTYD_RELOAD_SIGNAL_GRACE"
+        }
+      ],
+      "service": {
+        "field": "reload_grace"
+      }
+    },
+    {
+      "id": "offload.enabled",
+      "label": "Offload enabled",
+      "description": "Enable bash offloading",
+      "kind": "flag",
+      "default": true,
+      "envMode": "off-word",
+      "env": [
+        {
+          "name": "PI_OFFLOAD"
+        }
+      ]
+    },
+    {
+      "id": "remoteGuard.enabled",
+      "label": "Remote work guard",
+      "description": "Refuse remote shells and remote work; file transfers remain allowed",
+      "kind": "flag",
+      "default": true,
+      "envMode": "off-word",
+      "env": [
+        {
+          "name": "PI_REMOTE_GUARD"
+        }
+      ]
+    },
+    {
+      "id": "transcriptIndex",
+      "label": "Conversation index",
+      "description": "Keep a .jsonl.idx sidecar so a reader avoids a full parse",
+      "kind": "flag",
+      "default": true,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_INDEX"
+        },
+        {
+          "name": "PI_PTYD_TRANSCRIPT_INDEX"
+        }
+      ],
+      "service": {
+        "field": "transcript_index"
+      }
+    },
+    {
+      "id": "transcriptIndexIntervalSeconds",
+      "label": "Index interval (seconds)",
+      "description": "Index poll cadence",
+      "kind": "number",
+      "integer": true,
+      "default": 3,
+      "min": 1,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_INDEX_INTERVAL"
+        },
+        {
+          "name": "PI_PTYD_TRANSCRIPT_INDEX_INTERVAL"
+        }
+      ],
+      "service": {
+        "field": "transcript_index_interval"
+      }
+    },
+    {
+      "id": "transcriptIndexMaxMb",
+      "label": "Index cap (MiB)",
+      "description": "Skip or rebuild an index larger than this",
+      "kind": "number",
+      "integer": true,
+      "default": 4,
+      "min": 1,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES",
+          "divisor": 1048576
+        },
+        {
+          "name": "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB"
+        }
+      ],
+      "service": {
+        "field": "transcript_index_max_bytes",
+        "scale": 1048576
+      }
+    },
+    {
+      "id": "transcriptIndexMaxLineMb",
+      "label": "Index line cap (MiB)",
+      "description": "Longest conversation line to cover",
+      "kind": "number",
+      "integer": true,
+      "default": 16,
+      "min": 1,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_INDEX_MAX_LINE",
+          "divisor": 1048576
+        },
+        {
+          "name": "PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB"
+        }
+      ],
+      "service": {
+        "field": "transcript_index_max_line",
+        "scale": 1048576
+      }
+    },
+    {
+      "id": "transcriptGcAutomatic",
+      "label": "Automatic conversation cleanup",
+      "description": "Run the transcript cleanup pass on the daemon's schedule",
+      "kind": "flag",
+      "default": false,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC"
+        }
+      ],
+      "service": {
+        "field": "transcript_gc_automatic"
+      }
+    },
+    {
+      "id": "transcriptGcExclusive",
+      "label": "Allow unattended deletion",
+      "description": "Permit cleanup to delete conversations with no owner present; it neither schedules cleanup nor makes a conversation eligible on its own",
+      "kind": "flag",
+      "default": false,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE"
+        }
+      ],
+      "service": {
+        "field": "transcript_gc_exclusive"
+      }
+    },
+    {
+      "id": "comms.enabled",
+      "label": "Communications enabled",
+      "description": "Off disables the receiver, delivery and the acknowledgement gate",
+      "kind": "flag",
+      "default": true
+    },
+    {
+      "id": "comms.previewChars",
+      "label": "Preview length (characters)",
+      "description": "The collapsed one-line preview's length; at least 12 characters",
+      "kind": "number",
+      "integer": true,
+      "default": 96,
+      "floor": 12
+    },
+    {
+      "id": "comms.waitUpdateSeconds",
+      "label": "Wait update interval (seconds)",
+      "description": "How often a foreground wait refreshes its tool window",
+      "kind": "number",
+      "integer": true,
+      "default": 1,
+      "floor": 1,
+      "legacyKeys": [
+        {
+          "key": "comms.waitUpdateMs",
+          "convert": "secondsFromMs"
+        }
+      ]
+    },
+    {
+      "id": "comms.holdSeconds",
+      "label": "Receive hold (seconds)",
+      "description": "How long a receive call holds before returning; 0 returns at once",
+      "kind": "number",
+      "integer": true,
+      "default": 60,
+      "legacyKeys": [
+        {
+          "key": "comms.holdMs",
+          "convert": "secondsFromMs"
+        }
+      ]
+    },
+    {
+      "id": "comms.retryInitialSeconds",
+      "label": "Initial retry delay (seconds)",
+      "description": "The receiver's first delay after a failing hold",
+      "kind": "number",
+      "integer": true,
+      "default": 1,
+      "floor": 1,
+      "legacyKeys": [
+        {
+          "key": "comms.retryInitialMs",
+          "convert": "secondsFromMs"
+        }
+      ]
+    },
+    {
+      "id": "comms.retryMaxSeconds",
+      "label": "Maximum retry delay (seconds)",
+      "description": "The receiver's retry ceiling; never below the initial delay",
+      "kind": "number",
+      "integer": true,
+      "default": 30,
+      "floor": 1,
+      "floorOf": "comms.retryInitialSeconds",
+      "legacyKeys": [
+        {
+          "key": "comms.retryMaxMs",
+          "convert": "secondsFromMs"
+        }
+      ]
+    },
+    {
+      "id": "delegation.enabled",
+      "label": "Delegation gate",
+      "description": "Require a delegation assessment before implementation tools",
+      "kind": "flag",
+      "default": true,
+      "envMode": "off-word",
+      "env": [
+        {
+          "name": "PI_DELEGATION_GATE"
+        }
+      ]
+    },
+    {
+      "id": "delegation.bandPercent",
+      "label": "Delegation band (%)",
+      "description": "Ask again after the work grows by this share of the model's window; 0 asks once",
+      "kind": "number",
+      "integer": true,
+      "default": 10,
+      "max": 100,
+      "env": [
+        {
+          "name": "PI_DELEGATION_BAND_PERCENT"
+        }
+      ]
+    },
+    {
+      "id": "delegation.largePercent",
+      "label": "Delegation size (%)",
+      "description": "New ordinary splits require this share of the model's context window. An independent audit can split at any size. 0 counts every measured task as large",
+      "kind": "number",
+      "integer": true,
+      "default": 25,
+      "max": 100,
+      "env": [
+        {
+          "name": "PI_DELEGATION_LARGE_PERCENT"
+        }
+      ]
+    }
+  ]
+}

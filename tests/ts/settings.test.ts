@@ -711,7 +711,7 @@ test("settings: the resolver reads environment, stored, default in order",
 	async () => {
 	const spec = {
 		...DAEMON_SETTINGS.find((c) => c.id === "transcriptIndex")!,
-		env: "PI_SETTINGS_SOURCE_TEST",
+		env: [{ name: "PI_SETTINGS_SOURCE_TEST" }],
 	};
 	const resolver = new SettingResolver([spec]);
 	await withEnv({ PI_SETTINGS_SOURCE_TEST: undefined }, () => {
@@ -767,7 +767,7 @@ test("settings: the resolver owns the one precedence every reader uses",
 	const store = { section: () => section };
 	const spec = {
 		...DAEMON_SETTINGS.find((c) => c.id === "offload.enabled")!,
-		env: "PI_SETTINGS_FLAG_TEST",
+		env: [{ name: "PI_SETTINGS_FLAG_TEST" }],
 	};
 	const resolver = new SettingResolver([spec]);
 	await withEnv({ PI_SETTINGS_FLAG_TEST: undefined }, () => {
@@ -1065,8 +1065,10 @@ test("settings: a valid legacy env pins a row and wins the value", async () => {
 			spec.id === "offload.enabled"
 				? {
 					...spec,
-					env: "PI_SETTINGS_LEGACY_MAIN",
-					legacyEnv: "PI_SETTINGS_LEGACY_OLD",
+					env: [
+						{ name: "PI_SETTINGS_LEGACY_MAIN" },
+						{ name: "PI_SETTINGS_LEGACY_OLD" },
+					],
 				}
 				: spec);
 		return presenter;
@@ -1225,8 +1227,8 @@ test("settings: the dock shows the value the runtime uses", async () => {
 
 test("settings: every declared variable is canonical and unique", () => {
 	const names = DAEMON_SETTINGS
-		.flatMap((spec) => [spec.env, spec.legacyEnv])
-		.filter((name): name is string => name !== undefined);
+		.flatMap((spec) => spec.env ?? [])
+		.map((entry) => entry.name);
 	for (const name of names) {
 		assert(/^[A-Z][A-Z0-9_]*$/.test(name), `${name} is canonical`);
 	}
