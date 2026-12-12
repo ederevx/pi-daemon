@@ -1,5 +1,4 @@
-/**
- * pi-daemon — the settings editor.
+/** The settings kit — the settings editor.
  *
  * One responsibility: validate and persist one row change, and own the
  * input and restore submenus. It delegates every parse to the codec and
@@ -29,7 +28,7 @@ export class SettingsEditor {
 		/** The effective floor another row sets, when this row has one. */
 		private readonly floorFor: (spec: SettingSpec) => number | undefined =
 			() => undefined,
-		private readonly product: string = "pi-daemon",
+		private readonly product: string,
 	) {}
 
 	/** Persist one accepted row value, or report why it was rejected. An
@@ -98,7 +97,7 @@ export class SettingsEditor {
 				notify(checked.error, "error");
 				return;
 			}
-			done(SettingCodec.display(spec.kind, checked.value));
+			done(SettingCodec.displaySpec(spec, checked.value));
 		};
 		return new ExtensionInputComponent(spec.label, undefined, submit,
 			() => done(undefined), {

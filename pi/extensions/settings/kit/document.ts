@@ -1,5 +1,4 @@
-/**
- * pi-daemon — the settings document.
+/** The settings kit — the settings document.
  *
  * One responsibility: resolve the settings file, read and parse it, and
  * replace it atomically. A file that is not valid settings JSON is reported

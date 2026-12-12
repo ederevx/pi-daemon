@@ -22,6 +22,7 @@ export class DaemonSettingsPresenter extends SettingsPresenter {
 		store: SettingsStore = new SettingsStore(),
 		declarations: readonly SettingSpec[] = DAEMON_SETTINGS,
 	) {
-		super(PI_DAEMON_NAMESPACE, declarations, DAEMON_GROUPS, store);
+		super({ namespace: PI_DAEMON_NAMESPACE, settings: declarations,
+			groups: DAEMON_GROUPS }, store);
 	}
 }

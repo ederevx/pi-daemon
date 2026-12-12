@@ -199,9 +199,10 @@ export function kitCases(): Array<[string, () => void | Promise<void>]> {
 				{ id: "b", label: "B", description: "", kind: "number" as const,
 					defaultValue: 1, group: "g" },
 			];
+			let a = 2;
 			const entries = specs.map((row) => ({
 				spec: row,
-				resolve: () => ({ value: row.id === "a" ? 2 : 1, pinned: false }),
+				resolve: () => ({ value: row.id === "a" ? a : 1, pinned: false }),
 			}));
 			const editor = {
 				input: () => ({ render: () => [], handleInput: () => {} }),
@@ -218,9 +219,112 @@ export function kitCases(): Array<[string, () => void | Promise<void>]> {
 			const rows = dock.rows(() => entries);
 			assert.equal(rows[0].id, "g");
 			assert.equal(rows[0].value, "1 changed");
-			const child = rows[0].submenu!("", () => {}) as unknown as
-				{ render(width: number): string[] };
-			assert.match(child.render(80).join("\n"), /A/);
+			const members = rows[0].children?.();
+			assert.equal(members?.length, 2);
+			assert.match(members![0].label, /A/);
+			a = 1;
+			assert.equal(rows[0].summary?.(), "defaults");
+		}],
+		["a grouped edit reaches the root change handler", () => {
+			const specs = [
+				{ id: "a", label: "A", description: "", kind: "flag" as const,
+					defaultValue: true, group: "g" },
+			];
+			const entries = specs.map((row) => ({
+				spec: row,
+				resolve: () => ({ value: true, pinned: false }),
+			}));
+			const editor = {
+				input: () => ({ render: () => [], handleInput: () => {} }),
+				restoreDefaults: () => {},
+				confirmRestore: () => {},
+				apply: () => ({ label: "" }),
+			};
+			const dock = new SettingsDock(editor as never,
+				{ key: "kit", product: "kit" }, specs,
+				[{ id: "g", label: "Group", description: "Members" }]);
+			const rows = dock.rows(() => entries);
+			const changes: string[] = [];
+			const view = new SettingsDockView(rows,
+				{ fg: (_color, text) => text }, (id) => changes.push(id),
+				() => {}, () => {}, new Map([["a", "g"]]));
+			view.activate("a");
+			assert.deepEqual(changes, ["a"]);
+		}],
+		["list and format rows at their defaults count as defaults", () => {
+			const specs = [
+				{ id: "l", label: "L", description: "", kind: "list" as const,
+					defaultValue: ["a", "b"], group: "g" },
+				{ id: "f", label: "F", description: "", kind: "text" as const,
+					defaultValue: "A", group: "g",
+					format: {
+						parse: (raw: string) => raw === "" ? null : raw,
+						display: (value: unknown) => String(value),
+					} },
+			];
+			const entries = specs.map((row) => ({
+				spec: row,
+				resolve: () => ({ value: row.defaultValue, pinned: false }),
+			}));
+			const editor = {
+				input: () => ({ render: () => [], handleInput: () => {} }),
+				restoreDefaults: () => {},
+				confirmRestore: () => {},
+				apply: () => ({ label: "" }),
+			};
+			const dock = new SettingsDock(editor as never,
+				{ key: "kit", product: "kit" }, specs,
+				[{ id: "g", label: "Group", description: "Members" }]);
+			assert.equal(dock.rows(() => entries)[0].value, "defaults");
+		}],
+		["the loader refuses group defects and service conversions", () => {
+			const base = { namespace: { key: "kit", product: "kit" } };
+			assert.throws(() => DeclarationFile.parse({ ...base,
+				groups: [{ id: "g", label: "G", description: "" },
+					{ id: "g", label: "G", description: "" }],
+				settings: [spec({ group: "g" })] }));
+			assert.throws(() => DeclarationFile.parse({ ...base,
+				groups: [{ id: "g", label: "G", description: "" }],
+				settings: [spec({ id: "g" })] }));
+			assert.throws(() => DeclarationFile.parse({ ...base,
+				groups: [{ id: "g", label: "G", description: "" }],
+				settings: [spec()] }));
+			assert.throws(() => DeclarationFile.parse({ ...base,
+				groups: [{ id: "g", label: "G", description: "" }],
+				settings: [spec({ group: "g", envMode: "off-word" })] }));
+			assert.throws(() => DeclarationFile.parse({ ...base,
+				settings: [spec({ service: { field: "row" },
+					env: [{ name: "KIT_TEST_S", convert: "secondsFromMs" }] })] }));
+			assert.throws(() => DeclarationFile.parse({ ...base,
+				settings: [{ id: "row", label: "R", description: "",
+					kind: "flag", default: 1 }] }));
+		}],
+		["a converter of the wrong kind falls through", () => {
+			const loaded = DeclarationFile.parse({
+				namespace: { key: "kit", product: "kit" },
+				settings: [{
+					id: "row", label: "Row", description: "",
+					kind: "number", default: 5,
+					env: [{ name: "KIT_TEST_WRONG", convert: "bad" }],
+				}],
+			}, {
+				converters: { bad: () => "not a number" },
+				formats: {},
+			});
+			withVariables({ KIT_TEST_WRONG: "9" }, () => {
+				assert.equal(new SettingResolver(loaded.settings)
+					.resolve("row", () => ({ row: 3 })).value, 3);
+			});
+		}],
+		["the dock refuses a spec whose group is missing", () => {
+			const editor = {
+				input: () => ({ render: () => [], handleInput: () => {} }),
+				restoreDefaults: () => {}, confirmRestore: () => {},
+				apply: () => ({ label: "" }),
+			};
+			assert.throws(() => new SettingsDock(editor as never,
+				{ key: "kit", product: "kit" },
+				[spec({ group: "g" })], []));
 		}],
 		["the view keeps pi's visible-row cap", () => {
 			assert.equal(SettingsDockView.VISIBLE_ROWS, 10);

@@ -1,5 +1,5 @@
 /**
- * pi-daemon — settings dock view.
+ * The settings kit — the settings dock view.
  *
  * One responsibility: render the presenter's rows through pi's own
  * two-column SettingsList (padded label | current value, the selected
@@ -33,6 +33,8 @@ export class SettingsDockView extends Container {
 	private readonly groupChildren = new Map<string, SettingsDockView>();
 	private pane: Component | undefined;
 	private readonly onFailure: Notify;
+	private readonly theme: ViewTheme;
+	private readonly onChange: SettingsChange;
 
 	constructor(
 		rows: readonly SettingRow[],
@@ -44,6 +46,8 @@ export class SettingsDockView extends Container {
 	) {
 		super();
 		this.onFailure = onFailure;
+		this.theme = theme;
+		this.onChange = onChange;
 		this.parents = parents;
 		this.ids = new Set(rows.map((row) => row.id));
 		const items = rows.map((row) => this.toItem(row));
@@ -78,11 +82,6 @@ export class SettingsDockView extends Container {
 		this.list.selectItem(id);
 	}
 
-	/** Remember the child view a group's parent row just opened. */
-	recordChild(parent: string, child: SettingsDockView): void {
-		this.groupChildren.set(parent, child);
-	}
-
 	/** Select a row and activate it the way a keyboard would. A grouped
 	 *  row first opens its parent's submenu; a parent that fails to open
 	 *  is a defect, never a silent no-op. */
@@ -102,8 +101,11 @@ export class SettingsDockView extends Container {
 		this.handleInput(SettingsDockView.ACTIVATE_KEY);
 	}
 
-	/** The editor or confirmation pane SettingsList is showing, if any. */
+	/** The innermost pane: an open group's editor, else this list's own. */
 	openPane(): Component | undefined {
+		for (const child of this.groupChildren.values()) {
+			return child.openPane() ?? child;
+		}
 		return this.pane;
 	}
 
@@ -115,6 +117,23 @@ export class SettingsDockView extends Container {
 			description: row.description,
 			currentValue: row.value,
 		};
+		if (row.children !== undefined) {
+			const members = row.children;
+			const summary = row.summary;
+			item.submenu = (_currentValue, done) => {
+				const child = new SettingsDockView(members(), this.theme,
+					this.onChange, () => {
+						this.groupChildren.delete(row.id);
+						if (summary !== undefined) {
+							this.list.updateValue(row.id, summary());
+						}
+						done(undefined);
+					}, this.onFailure, new Map());
+				this.groupChildren.set(row.id, child);
+				return child;
+			};
+			return item;
+		}
 		if (row.values) {
 			item.values = row.values;
 			return item;

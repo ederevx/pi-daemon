@@ -1,5 +1,4 @@
-/**
- * pi-daemon — settings file store.
+/** The settings kit — settings file store.
  *
  * One responsibility: own the `piDaemon` namespace of pi's settings.json,
  * using SettingsDocument for path, parse and atomic replacement. The agent
@@ -8,7 +7,7 @@
  */
 
 import type { SettingSpec } from "./types.ts";
-import { SettingsDocument } from "../document.ts";
+import { SettingsDocument } from "./document.ts";
 
 export class SettingsStore {
 	private readonly document = new SettingsDocument();

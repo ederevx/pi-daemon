@@ -1,15 +1,16 @@
 {
   "version": 2,
   "files": {
-    "codec.ts": "1738e4cf5c08e738a7fec87295f51600f8536be0468bcffd0fbd96f1e291834f",
-    "declaration-file.ts": "50a54f38d6529d502294ac63010bdba68f7c6006d95c71345bcfe2f6613e72a1",
-    "dock.ts": "7fda1afe69506c0ba892b4e2feb88df4034098a1501fa1b653cca3b2b2492d95",
-    "editor.ts": "648b15f3a574f7cb9bf6072f8528c82383b18e773630719437cc488e617cf9fa",
-    "presenter.ts": "8dd5454bae4bfab6c60d5e63b7e17da1936f894626e45c6d17699522ae0b5eb6",
-    "resolver.ts": "1deadea3b8247bd0ef9d54c3116e5cd899432c6be1f954cb9e9da0167e3f38da",
-    "store.ts": "948a727bcaa6f0b1479522ee32b8523a22aa86b7cf68f62750f05fcac001202d",
-    "types.ts": "40e468a69a0f9cd3c27fff8b7766a41a9e50ab3f71525372528c1bfbc13f358d",
-    "view.ts": "caf856571ac0724e5621d59d1098dfd59571401bcd0b28f5e8fffe27cfa56b36"
+    "codec.ts": "46e43d901f476529622a7c0bfd43cff4823c6a63863663bede6210c90eb075a0",
+    "declaration-file.ts": "5b4fe9bbe4f0c7e71e2e9b6ee00d2947d4d0f708bcce5da1cb2711c037c6ca1b",
+    "dock.ts": "5abfc6b483af6fae4144c83611175adb14be20d7a9cb2b14b22b6ef3f199aaa1",
+    "document.ts": "9f8fcdae34269d89c50dd63384a85196608d66317b92c28d917419027aab0df6",
+    "editor.ts": "041c650387dd876b6d45ad00192b955386337bfed76daf09bd39858d7798fb5e",
+    "presenter.ts": "e022c1875d60b00565b9a3e32cb0ffe97bd81c9621feb723eaab902dcc6f12fc",
+    "resolver.ts": "b7a9da6421f7bb6ec8b29fa729731ffcfe5fc03c2f7b05eb3eaa097dd307576f",
+    "store.ts": "a302130941f5b5721b47582b7864aadedad37081c02e3030ae2a51b024c75d1f",
+    "types.ts": "8e13a6a2b3202d0cebb4220669de599e740b54f4bc08a77367c5fe280d0cb157",
+    "view.ts": "b349d04ea8c2d736b8b5e2c00256b2aaeb2b7a7a7259d52a8b1de1730045b40c"
   },
-  "cases": "fb5b988b1097a791329d19cd2387ec319f62bd3830c35ccd0ff3abd3a495c4ae"
+  "cases": "57af81614d9986f24ebacc8f9815c4e2db6d5ea5096a57ad9b29fe49c3a2945d"
 }

@@ -25,7 +25,7 @@ const MANIFEST = JSON.parse(readFileSync(new URL("MANIFEST.json", KIT),
 	"utf8")) as Manifest;
 
 test("settings kit: the copied files match the manifest", () => {
-	assertEq(MANIFEST.version, 1, "manifest version");
+	assertEq(MANIFEST.version, 2, "manifest version");
 	for (const [name, expected] of Object.entries(MANIFEST.files)) {
 		const digest = createHash("sha256")
 			.update(readFileSync(new URL(name, KIT)))

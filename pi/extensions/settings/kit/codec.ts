@@ -1,5 +1,4 @@
-/**
- * pi-daemon — the settings codec.
+/** The settings kit — the settings codec.
  *
  * One responsibility: parse, validate, display, and format one setting
  * value. It owns no defaults and no settings file.

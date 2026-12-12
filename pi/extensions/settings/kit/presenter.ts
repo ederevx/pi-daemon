@@ -39,31 +39,34 @@ export type {
 
 export class SettingsPresenter {
 	private readonly store: SettingsStore;
+	private readonly declarations: SettingSpec[];
 	private readonly resolver: SettingResolver;
 	private readonly editor: SettingsEditor;
 	private readonly dock: SettingsDock;
 
 	constructor(
-		namespace: SettingsNamespace,
-		declarations: readonly SettingSpec[],
-		groups: readonly SettingGroup[] = [],
-		store: SettingsStore = new SettingsStore(namespace.key, declarations),
+		file: {
+			namespace: SettingsNamespace;
+			settings: readonly SettingSpec[];
+			groups: readonly SettingGroup[];
+		},
+		store: SettingsStore = new SettingsStore(file.namespace.key,
+			file.settings),
 	) {
 		this.store = store;
-		this.declarations = [...declarations];
+		this.declarations = [...file.settings];
 		this.resolver = new SettingResolver(this.declarations);
 		const notify: Notify = (message) =>
-			console.error(`${namespace.product}-settings: ${message}`);
+			console.error(`${file.namespace.product}-settings: ${message}`);
 		this.editor = new SettingsEditor(store, notify, (spec) => {
 			if (spec.floorOf === undefined) return undefined;
 			const floor = this.resolver.resolve(spec.floorOf,
 				() => this.store.section()).value;
 			return typeof floor === "number" ? floor : undefined;
-		}, namespace.product);
-		this.dock = new SettingsDock(this.editor, namespace, this.declarations, groups);
+		}, file.namespace.product);
+		this.dock = new SettingsDock(this.editor, file.namespace,
+			this.declarations, file.groups);
 	}
-
-	private readonly declarations: SettingSpec[];
 
 	/** Every declared setting, in dock order. */
 	specs(): SettingSpec[] {
@@ -130,7 +133,8 @@ export class SettingsPresenter {
 		const resolver = new SettingResolver(specs);
 		return specs.map((spec) => ({
 			spec,
-			resolve: () => resolver.resolve(spec.id, () => this.store.section()),
+			resolve: () => resolver.resolve(spec.id,
+				() => this.store.section()),
 		}));
 	}
 }

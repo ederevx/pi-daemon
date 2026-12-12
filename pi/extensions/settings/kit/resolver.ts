@@ -120,10 +120,13 @@ export class SettingResolver {
 
 	/** A converted legacy value must still satisfy the row's bounds. */
 	private static bounded(spec: SettingSpec, value: unknown): unknown {
-		if (typeof value !== "number") return value;
-		if (spec.integer && !Number.isSafeInteger(value)) return null;
-		if (spec.min !== undefined && value < spec.min) return null;
-		return SettingCodec.withinUpperBound(value, spec.max) ? value : null;
+		const parsed = spec.format !== undefined
+			? spec.format.parse(String(value))
+			: SettingCodec.parse(spec.kind, value);
+		if (parsed === null || typeof parsed !== "number") return parsed;
+		if (spec.integer && !Number.isSafeInteger(parsed)) return null;
+		if (spec.min !== undefined && parsed < spec.min) return null;
+		return SettingCodec.withinUpperBound(parsed, spec.max) ? parsed : null;
 	}
 
 	/** Apply the declared floor, and the floor another row sets. */

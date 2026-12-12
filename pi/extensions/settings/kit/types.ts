@@ -1,11 +1,10 @@
-/** pi-daemon — the settings dock's shared shapes. */
+/** The settings kit — the dock's shared shapes. */
 
 import type { Component } from "@earendil-works/pi-tui";
 
 /** The value shape a row edits, and how a submitted string is parsed. */
 export type SettingKind = "flag" | "number" | "text" | "list";
 
-/** The top-level settings namespace and the product name users see. */
 /** A text row's repository-supplied syntax and rendering. */
 export interface SettingFormat {
 	parse(raw: string): unknown | null;
@@ -24,6 +23,7 @@ export interface SettingGroup {
 	description: string;
 }
 
+/** The top-level settings namespace and the product name users see. */
 export interface SettingsNamespace {
 	key: string;
 	product: string;
@@ -89,6 +89,10 @@ export interface SettingRow {
 	value: string;
 	values?: string[];
 	submenu?: (currentValue: string, done: SubmenuDone) => Component;
+	/** A group's member rows, built fresh each time the group opens. */
+	children?: () => readonly SettingRow[];
+	/** A group's summary, re-read when its member list closes. */
+	summary?: () => string;
 }
 
 /** One declaration bound to the resolver that reads its sources. */

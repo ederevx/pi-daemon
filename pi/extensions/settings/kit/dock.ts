@@ -19,16 +19,11 @@ import type {
 	SettingSpec,
 	SettingsChange,
 	SettingsNamespace,
-	ViewTheme,
 } from "./types.ts";
 import { SettingsDockView } from "./view.ts";
 
-const PLAIN_THEME: ViewTheme = { fg: (_color, text) => text };
-
 export class SettingsDock {
 	readonly stderrNotify: Notify;
-	private theme: ViewTheme = PLAIN_THEME;
-	private currentView: SettingsDockView | undefined;
 
 	constructor(
 		private readonly editor: SettingsEditor,
@@ -39,6 +34,12 @@ export class SettingsDock {
 		this.stderrNotify = (message) => {
 			console.error(`${namespace.product}-settings: ${message}`);
 		};
+		for (const spec of specs) {
+			if (spec.group !== undefined
+				&& !groups.some((group) => group.id === spec.group)) {
+				throw new Error(`declarations: ${spec.id}: unknown group ${spec.group}`);
+			}
+		}
 	}
 
 	/** Every row in declaration order, with each group at its first
@@ -86,16 +87,14 @@ export class SettingsDock {
 		if (mode === "tui" && typeof ui?.custom === "function") {
 			try {
 				await ui.custom((_tui, theme, _keybindings, done) => {
-					this.theme = theme;
 					const parents = new Map<string, string>();
 					for (const spec of this.specs) {
 						if (spec.group !== undefined) {
 							parents.set(spec.id, spec.group);
 						}
 					}
-					this.currentView = new SettingsDockView(rows, theme,
-						onChange, () => done(undefined), notify, parents);
-					return this.currentView;
+					return new SettingsDockView(rows, theme, onChange,
+						() => done(undefined), notify, parents);
 				});
 				return;
 			} catch (err) {
@@ -103,9 +102,6 @@ export class SettingsDock {
 				notify(`${this.namespace.product}: settings presentation failed: ${reason}` +
 					`\n\n${this.listing(rows)}`, "error");
 				return;
-			} finally {
-				this.theme = PLAIN_THEME;
-				this.currentView = undefined;
 			}
 		}
 		this.printRows(rows);
@@ -146,26 +142,25 @@ export class SettingsDock {
 		notify: Notify,
 	): SettingRow {
 		const members = this.specs.filter((spec) => spec.group === group.id);
-		const changed = members.filter((spec) => {
-			const entry = entries.get(spec.id);
-			return entry !== undefined
-				&& entry.resolve().value !== spec.defaultValue;
-		}).length;
+		const summary = (): string => {
+			const changed = members.filter((spec) => {
+				const entry = entries.get(spec.id);
+				return entry !== undefined
+					&& SettingCodec.displaySpec(spec, entry.resolve().value)
+						!== SettingCodec.displaySpec(spec, spec.defaultValue);
+			}).length;
+			return changed === 0 ? "defaults" : `${changed} changed`;
+		};
 		return {
 			id: group.id,
 			label: group.label,
 			description: group.description,
-			value: changed === 0 ? "defaults" : `${changed} changed`,
-			submenu: (_currentValue, done) => {
-				const rows = members
-					.map((spec) => entries.get(spec.id))
-					.filter((entry): entry is SettingEntry => entry !== undefined)
-					.map((entry) => this.row(entry, notify));
-				const child = new SettingsDockView(rows, this.theme,
-					() => {}, () => done(undefined), notify, new Map());
-				this.currentView?.recordChild(group.id, child);
-				return child;
-			},
+			value: summary(),
+			summary,
+			children: () => members
+				.map((spec) => entries.get(spec.id))
+				.filter((entry): entry is SettingEntry => entry !== undefined)
+				.map((entry) => this.row(entry, notify)),
 		};
 	}
 
