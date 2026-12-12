@@ -349,6 +349,9 @@ test("comms_session_wait: a continuation streams progress before its first answe
 	const env = invocation(undefined, 0, {
 		...scripted({ page: busy }, { page: idle }), STUB_DELAY: "0.4" });
 	const seen: string[] = [];
+	// The line must arrive before anything the daemon answered, which a
+	// buffer flushed on the first observation would not do.
+	let streamedBeforeAnswer = false;
 	const progress = new CommsProgressFeed();
 	await withEnv(env, async () => {
 		const waited = call("comms_session_wait",
@@ -356,14 +359,23 @@ test("comms_session_wait: a continuation streams progress before its first answe
 			{ waitUpdateMs: 20, previewChars: 80,
 				subscribeProgress: (listener: unknown) =>
 					progress.subscribe(listener as never) },
-			{ onUpdate: (update) => seen.push(update.content[0].text) });
+			{ onUpdate: (update) => {
+				const text = update.content[0].text;
+				seen.push(text);
+				if (update.details.state === undefined &&
+						text.includes("the migration checks passed")) {
+					streamedBeforeAnswer = true;
+				}
+			} });
 		setTimeout(() => progress.publish({ messageId: "m1",
 			from: { agentId: "pi-a", nodeId: "node-a" },
 			text: "the migration checks passed" }), 120);
 		await waited;
 		assert(seen.some((text) =>
 			text.includes("the migration checks passed")),
-			"the line reached the window while the first hold was out");
+			"the line reached the window");
+		assert(streamedBeforeAnswer,
+			"it arrived before the first observation answered");
 	});
 });
 
