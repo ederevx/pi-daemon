@@ -93,6 +93,8 @@ export interface SettingRow {
 	children?: () => readonly SettingRow[];
 	/** A group's summary, re-read when its member list closes. */
 	summary?: () => string;
+	/** Rows to re-read after this row's submenu closes (the restore action). */
+	refresh?: () => readonly SettingRow[];
 }
 
 /** One declaration bound to the resolver that reads its sources. */

@@ -10,10 +10,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { assertEq, test } from "./harness.ts";
-import { kitCases } from "./settings-kit/cases.ts";
+import { kitCases } from "../../pi/extensions/settings/kit/cases.ts";
 
 const KIT = new URL("../../pi/extensions/settings/kit/", import.meta.url);
-const CASES = new URL("./settings-kit/cases.ts", import.meta.url);
+const CASES = new URL("../../pi/extensions/settings/kit/cases.ts", import.meta.url);
 
 interface Manifest {
 	version: number;
@@ -25,7 +25,7 @@ const MANIFEST = JSON.parse(readFileSync(new URL("MANIFEST.json", KIT),
 	"utf8")) as Manifest;
 
 test("settings kit: the copied files match the manifest", () => {
-	assertEq(MANIFEST.version, 2, "manifest version");
+	assertEq(MANIFEST.version, 3, "manifest version");
 	for (const [name, expected] of Object.entries(MANIFEST.files)) {
 		const digest = createHash("sha256")
 			.update(readFileSync(new URL(name, KIT)))

@@ -5,7 +5,7 @@
  * read; the shared kit validates it once and hands out frozen specs.
  */
 
-import { DeclarationFile, secondsFromLegacy } from "./kit/declaration-file.ts";
+import { DeclarationFile } from "./kit/declaration-file.ts";
 
 const FILE = DeclarationFile.load(
 	new URL("./declarations.json", import.meta.url));
@@ -16,7 +16,10 @@ export const DAEMON_SETTINGS = FILE.settings;
 
 export const DAEMON_GROUPS = FILE.groups;
 
-export { secondsFromLegacy };
+/** The legacy millisecond converter, re-exported for the policies. */
+export function secondsFromLegacy(raw: unknown): number | null {
+	return DeclarationFile.secondsFromLegacy(raw);
+}
 
 /** A declaration by id, for the policies that derive their maps from it. */
 export function declaration(id: string): import("./kit/types.ts").SettingSpec {

@@ -141,10 +141,16 @@ export class SettingsDockView extends Container {
 		}
 		if (row.submenu) {
 			const build = row.submenu;
+			const refresh = row.refresh;
 			item.submenu = (currentValue, done) => {
 				const pane = build(currentValue, (value, options) => {
 					this.pane = undefined;
 					done(value, options);
+					for (const fresh of refresh?.() ?? []) {
+						if (this.ids.has(fresh.id)) {
+							this.list.updateValue(fresh.id, fresh.value);
+						}
+					}
 				});
 				this.pane = pane;
 				return pane;

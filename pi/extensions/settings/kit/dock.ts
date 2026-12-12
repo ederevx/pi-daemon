@@ -66,7 +66,9 @@ export class SettingsDock {
 				candidate.id === spec.group);
 			if (group !== undefined) rows.push(this.groupRow(group, entries, notify));
 		}
-		rows.push(this.restoreRow(notify, restore));
+		const action = this.restoreRow(notify, restore);
+		action.refresh = () => this.rows(buildEntries, notify, restore);
+		rows.push(action);
 		return rows;
 	}
 

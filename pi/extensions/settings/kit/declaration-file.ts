@@ -8,20 +8,11 @@ import type {
 	SettingsNamespace,
 } from "./types.ts";
 
-const KINDS: readonly SettingKind[] = ["flag", "number", "text", "list"];
-
-/** Stored milliseconds become whole seconds, never shortening a delay. */
-export function secondsFromLegacy(raw: unknown): number | null {
-	const value = typeof raw === "number" ? raw : Number(raw);
-	if (!Number.isFinite(value) || value < 0) return null;
-	if (value === 0) return 0;
-	const seconds = Math.ceil(value / 1000);
-	return Number.isSafeInteger(seconds) ? seconds : null;
-}
-
 /** The kit's own registry; a repository adds its converters and formats. */
 export const KIT_REGISTRY: SettingRegistry = Object.freeze({
-	converters: Object.freeze({ secondsFromMs: secondsFromLegacy }),
+	converters: Object.freeze({
+		secondsFromMs: (raw: unknown) => DeclarationFile.secondsFromLegacy(raw),
+	}),
 	formats: Object.freeze({}),
 });
 
@@ -66,6 +57,17 @@ interface RawFile {
 const VARIABLE = /^[A-Z][A-Z0-9_]*$/;
 
 export class DeclarationFile {
+	private static readonly KINDS: readonly SettingKind[] = [
+		"flag", "number", "text", "list"];
+
+	/** Stored milliseconds become whole seconds, never shortening a delay. */
+	static secondsFromLegacy(raw: unknown): number | null {
+		const value = typeof raw === "number" ? raw : Number(raw);
+		if (!Number.isFinite(value) || value < 0) return null;
+		if (value === 0) return 0;
+		const seconds = Math.ceil(value / 1000);
+		return Number.isSafeInteger(seconds) ? seconds : null;
+	}
 	/** Read and validate a declaration file; any defect throws. */
 	static load(url: URL, registry: SettingRegistry = KIT_REGISTRY): {
 		namespace: SettingsNamespace;
@@ -108,7 +110,7 @@ export class DeclarationFile {
 				throw new Error(`declarations: duplicate id ${row.id}`);
 			}
 			ids.add(row.id);
-			if (!KINDS.includes(row.kind)) {
+			if (!DeclarationFile.KINDS.includes(row.kind)) {
 				throw new Error(`declarations: ${row.id}: unknown kind`);
 			}
 			for (const entry of row.env ?? []) {
