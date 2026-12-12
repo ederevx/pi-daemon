@@ -41,13 +41,15 @@ export class CommsSurface {
 				setWaitState: (waiting) => {
 					void this.app.setState(waiting ? "waiting" : "busy");
 				},
-				waitUpdateMs: commsPolicy.waitUpdateMs,
+				// setInterval measures its delay in milliseconds.
+				waitUpdateMs: commsPolicy.waitUpdateSeconds * 1000,
 			}).register(this.pi);
 			new CommsSessionTools(commsCli, {
 				setWaitState: (waiting) => {
 					void this.app.setState(waiting ? "waiting" : "busy");
 				},
-				waitUpdateMs: commsPolicy.waitUpdateMs,
+				// setInterval measures its delay in milliseconds.
+				waitUpdateMs: commsPolicy.waitUpdateSeconds * 1000,
 			}).register(this.pi);
 			commsAcks.register(this.pi);
 			// The ledger, the traffic log, and the receiver all rebuild from the

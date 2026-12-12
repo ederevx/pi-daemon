@@ -9,6 +9,7 @@
  */
 
 import { FlagPolicy } from "./flag-policy.ts";
+import type { ResolvedSetting } from "./setting-source.ts";
 import { SettingsStore } from "./store.ts";
 
 export class RemotePolicy {
@@ -29,9 +30,14 @@ export class RemotePolicy {
 		});
 	}
 
-	/** Whether the guard is enabled: `PI_REMOTE_GUARD` (any non-empty
-	 *  value other than `off`) then the setting, then enabled. */
+	/** Whether the guard is enabled: `PI_REMOTE_GUARD` (an accepted
+	 *  on/off spelling) then the setting, then enabled. */
 	enabled(): boolean {
 		return this.flag.enabled();
+	}
+
+	/** The effective value and whether the environment pinned it. */
+	resolve(): ResolvedSetting<boolean> {
+		return this.flag.resolve();
 	}
 }

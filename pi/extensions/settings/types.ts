@@ -13,7 +13,9 @@ export interface SettingSpec {
 	key: string;
 	kind: SettingKind;
 	defaultValue: unknown;
-	env: string;
+	/** A numeric row that accepts only whole values. */
+	integer?: boolean;
+	env?: string;
 	legacyEnv?: string;
 	/** A numeric row's hard upper bound: a longer window is a mistake. */
 	max?: number;

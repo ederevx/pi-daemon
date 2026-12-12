@@ -1,56 +1,48 @@
 /**
- * pi-daemon — the settings dock catalogue.
+ * pi-daemon — the settings catalogue.
  *
- * One responsibility: list every piDaemon setting in dock order and bind
- * each one to its owning policy's resolution. It owns no text rendering
- * and no persistence.
+ * One responsibility: list every piDaemon setting in dock order with the
+ * data that identifies and resolves it. Rows are flat: the standard forbids
+ * heading rows, so related options share a label prefix instead of a parent
+ * row. It owns no rendering and no persistence.
  */
 
+import { CommsPolicy, type CommsKey } from "./comms-policy.ts";
 import { DaemonPolicy, type DaemonKey } from "./daemon-policy.ts";
 import { DelegationPolicy } from "./delegation-policy.ts";
-import { FlagPolicy } from "./flag-policy.ts";
 import { OffloadPolicy } from "./offload-policy.ts";
+import { RemotePolicy } from "./remote-policy.ts";
 import { SettingCodec } from "./codec.ts";
-import { SettingSource, type ResolvedSetting } from "./setting-source.ts";
-import { SettingsStore } from "./store.ts";
 import type { SettingSpec } from "./types.ts";
 
-/** One setting and the policy decision that resolves it. */
+/** One setting and the resolution that produces its effective value. */
 export interface SettingEntry {
 	spec: SettingSpec;
-	resolve(readStored: () => unknown): ResolvedSetting<unknown>;
+	resolve(readStored: () => unknown): {
+		value: unknown;
+		pinned: boolean;
+		pinnedBy?: string;
+	};
 }
 
 export class SettingsCatalog {
-	private readonly offload: OffloadPolicy;
-	private readonly delegation: DelegationPolicy;
-
-	constructor(store: Pick<SettingsStore, "section"> = new SettingsStore()) {
-		this.offload = new OffloadPolicy(store);
-		this.delegation = new DelegationPolicy(store);
+	/** The specs alone, in dock order. */
+	specs(): SettingSpec[] {
+		return this.entries().map((entry) => entry.spec);
 	}
 
-	/** Every entry in dock order. */
-	entries(): SettingEntry[] {
+	/** Every row bound to its resolver. */
+	private entries(): SettingEntry[] {
 		return [
-			this.daemon("sessionReapIdleHours", "Session reap idle (h)",
+			this.daemon("sessionReapIdleHours", "Session reap idle (hours)",
 				"Ask detached model-idle hosted sessions to exit after this " +
 				"many hours; 0 disables"),
-			this.daemon("gcIdleHours", "Store retention (h)",
+			this.daemon("gcIdleHours", "Store retention (hours)",
 				"Age limit for stopped records and unheld conversations; " +
 				"0 disables"),
-			this.daemon("reloadSignalGraceSeconds", "Reload signal grace",
+			this.daemon("reloadSignalGraceSeconds",
+				"Reload signal grace (seconds)",
 				"Wait for an in-session reload signal before typing /reload"),
-			this.daemon("transcriptIndex", "Conversation index",
-				"Keep a .jsonl.idx sidecar so a reader avoids a full parse"),
-			this.daemon("transcriptIndexIntervalSeconds",
-				"Conversation index interval", "Index poll cadence"),
-			this.daemon("transcriptIndexMaxMb",
-				"Conversation index cap (MB)",
-				"Skip/rebuild an index larger than this"),
-			this.daemon("transcriptIndexMaxLineMb",
-				"Conversation index max line (MB)",
-				"Longest conversation line to cover"),
 			{
 				spec: {
 					id: "offload.enabled", label: "Offload enabled",
@@ -59,9 +51,61 @@ export class SettingsCatalog {
 					defaultValue: OffloadPolicy.DEFAULTS.enabled,
 					env: OffloadPolicy.ENV.enabled, envMode: "off-word",
 				},
-				resolve: (readStored) => this.offload.resolve(
-					readStored, (raw) => SettingCodec.flag(raw)),
+				resolve: (readStored) => this.offload.resolve(readStored),
 			},
+			{
+				spec: {
+					id: "remoteGuard.enabled", label: "Remote work guard",
+					description: "Refuse remote shells and remote work; file " +
+						"transfers remain allowed",
+					key: "remoteGuard.enabled", kind: "flag",
+					defaultValue: RemotePolicy.DEFAULTS.enabled,
+					env: RemotePolicy.ENV.enabled, envMode: "off-word",
+				},
+				resolve: () => this.remote.resolve(),
+			},
+			this.daemon("transcriptIndex", "Conversation index",
+				"Keep a .jsonl.idx sidecar so a reader avoids a full parse"),
+			this.daemon("transcriptIndexIntervalSeconds",
+				"Index interval (seconds)", "Index poll cadence"),
+			this.daemon("transcriptIndexMaxMb", "Index cap (MiB)",
+				"Skip or rebuild an index larger than this"),
+			this.daemon("transcriptIndexMaxLineMb", "Index line cap (MiB)",
+				"Longest conversation line to cover"),
+			this.daemon("transcriptGcAutomatic",
+				"Automatic conversation cleanup",
+				"Run the transcript cleanup pass on the daemon's schedule"),
+			this.daemon("transcriptGcExclusive",
+				"Allow unattended deletion",
+				"Permit cleanup to delete conversations with no owner " +
+				"present; it neither schedules cleanup nor makes a " +
+				"conversation eligible on its own"),
+			{
+				spec: {
+					id: "comms.enabled", label: "Communications enabled",
+					description: "Off disables the receiver, delivery and the " +
+						"acknowledgement gate",
+					key: "comms.enabled", kind: "flag",
+					defaultValue: CommsPolicy.DEFAULTS.enabled,
+				},
+				resolve: () => this.comms.resolve("enabled"),
+			},
+			this.commsNumber("previewChars", "Preview length (characters)",
+				"The collapsed one-line preview's length; at least " +
+				"12 characters"),
+			this.commsNumber("waitUpdateSeconds",
+				"Wait update interval (seconds)",
+				"How often a foreground wait refreshes its tool window"),
+			this.commsNumber("holdSeconds", "Receive hold (seconds)",
+				"How long a receive call holds before returning; 0 returns " +
+				"at once"),
+			this.commsNumber("retryInitialSeconds",
+				"Initial retry delay (seconds)",
+				"The receiver's first delay after a failing hold"),
+			this.commsNumber("retryMaxSeconds",
+				"Maximum retry delay (seconds)",
+				"The receiver's retry ceiling; never below the initial " +
+				"delay"),
 			{
 				spec: {
 					id: "delegation.enabled", label: "Delegation gate",
@@ -69,7 +113,7 @@ export class SettingsCatalog {
 						"implementation tools",
 					key: "delegation.enabled", kind: "flag",
 					defaultValue: DelegationPolicy.DEFAULTS.enabled,
-					env: DelegationPolicy.ENV.enabled, envMode: "off-word",
+					env: DelegationPolicy.ENV.enabled,
 				},
 				resolve: (readStored) => this.delegation.resolveEnabled(
 					readStored, (raw) => SettingCodec.flag(raw)),
@@ -80,9 +124,9 @@ export class SettingsCatalog {
 					description: "Ask again after the work grows by this " +
 						"share of the model's window; 0 asks once",
 					key: "delegation.bandPercent", kind: "number",
+					integer: true,
 					defaultValue: DelegationPolicy.BAND_PERCENT,
 					env: DelegationPolicy.ENV.bandPercent,
-					legacyEnv: undefined,
 					max: DelegationPolicy.MAX_PERCENT,
 				},
 				resolve: (readStored) =>
@@ -97,9 +141,9 @@ export class SettingsCatalog {
 						"split at any size. 0 counts every measured task as " +
 						"large",
 					key: "delegation.largePercent", kind: "number",
+					integer: true,
 					defaultValue: DelegationPolicy.LARGE_PERCENT,
 					env: DelegationPolicy.ENV.largePercent,
-					legacyEnv: undefined,
 					max: DelegationPolicy.MAX_PERCENT,
 				},
 				resolve: (readStored) =>
@@ -108,71 +152,32 @@ export class SettingsCatalog {
 		];
 	}
 
-	/** The specs alone, for callers that only list ids and labels. */
-	specs(): SettingSpec[] {
-		return this.entries().map((entry) => entry.spec);
-	}
-
-	/** Adapt arbitrary specs to the baseline source precedence, so a
-	 *  presenter whose `specs()` is overridden still edits and renders the
-	 *  overrides. */
-	entriesFor(specs: readonly SettingSpec[]): SettingEntry[] {
-		return specs.map((spec) => ({
-			spec,
-			resolve: (readStored) =>
-				SettingsCatalog.resolveSpec(spec, readStored),
-		}));
-	}
-
-	/** Whether two spec lists describe the same rows. */
-	static sameSpecs(
-		left: readonly SettingSpec[],
-		right: readonly SettingSpec[],
-	): boolean {
-		return left.length === right.length
-			&& left.every((spec, index) => {
-				const other = right[index];
-				return spec.id === other.id
-					&& spec.label === other.label
-					&& spec.description === other.description
-					&& spec.key === other.key
-					&& spec.kind === other.kind
-					&& spec.defaultValue === other.defaultValue
-					&& spec.env === other.env
-					&& spec.legacyEnv === other.legacyEnv
-					&& spec.max === other.max
-					&& spec.envMode === other.envMode;
-			});
-	}
-
-	/** The baseline primary-env, stored, legacy-env, default precedence for
-	 *  a custom spec. */
-	private static resolveSpec(
+	/** Resolve one spec: its environment, then a legacy environment, then
+	 *  the stored value, then the default. A valid environment pins the row. */
+	static resolveSpec(
 		spec: SettingSpec,
 		readStored: () => unknown,
-	): ResolvedSetting<unknown> {
+	): { value: unknown; pinned: boolean; pinnedBy?: string } {
 		const decode = (raw: unknown): unknown => {
-			const parsed = SettingCodec.parse(spec.kind, raw);
+			const parsed = spec.envMode === "off-word" && spec.kind === "flag"
+				? (typeof raw === "boolean" ? raw : String(raw) !== "off")
+				: SettingCodec.parse(spec.kind, raw);
 			return parsed !== null
 				&& SettingCodec.withinUpperBound(parsed, spec.max)
 				? parsed : null;
 		};
-		const envRaw = SettingsCatalog.envValue(spec.env);
-		const legacyRaw = SettingsCatalog.envValue(spec.legacyEnv);
-		const pinned = [envRaw, legacyRaw].some((raw) =>
-			raw !== undefined
-			&& (spec.envMode === "off-word" || decode(raw) !== null));
-		const decodeEnv = spec.envMode === "off-word"
-			? (raw: string) => FlagPolicy.decodeEnv(raw)
-			: decode;
-		const readLegacy = (): unknown => {
-			const raw = SettingsCatalog.envValue(spec.legacyEnv);
-			return raw === undefined ? null : decode(raw);
-		};
-		const resolved = SettingSource.resolveCandidates(
-			envRaw, readStored, spec.defaultValue, decodeEnv, decode,
-			readLegacy);
-		return { value: resolved.value, pinned };
+		for (const name of [spec.env, spec.legacyEnv]) {
+			const raw = SettingsCatalog.envValue(name);
+			if (raw === undefined) continue;
+			const value = decode(raw);
+			if (value !== null) return { value, pinned: true, pinnedBy: name };
+		}
+		const stored = readStored();
+		const value = stored === undefined || stored === ""
+			? null : decode(stored);
+		return value === null
+			? { value: spec.defaultValue, pinned: false }
+			: { value, pinned: false };
 	}
 
 	private static envValue(env?: string): string | undefined {
@@ -181,12 +186,20 @@ export class SettingsCatalog {
 		return raw === undefined || raw === "" ? undefined : raw;
 	}
 
+	private readonly offload: OffloadPolicy;
+	private readonly comms: CommsPolicy;
+	private readonly remote: RemotePolicy;
+	private readonly delegation: DelegationPolicy;
+
+	constructor(store: { section(): Record<string, unknown> } = undefined as never) {
+		this.offload = new OffloadPolicy(store as never);
+		this.comms = new CommsPolicy(store as never);
+		this.remote = new RemotePolicy(store as never);
+		this.delegation = new DelegationPolicy(store as never);
+	}
+
 	/** One daemon row from its policy-owned definition. */
-	private daemon(
-		key: DaemonKey,
-		label: string,
-		description: string,
-	): SettingEntry {
+	private daemon(key: DaemonKey, label: string, description: string): SettingEntry {
 		const defaultValue = DaemonPolicy.DEFAULTS[key];
 		const max = (DaemonPolicy.BOUNDS as Record<string, number>)[key];
 		return {
@@ -196,13 +209,28 @@ export class SettingsCatalog {
 				description,
 				key,
 				kind: typeof defaultValue === "boolean" ? "flag" : "number",
+				...(typeof defaultValue === "boolean" ? {} : { integer: true }),
 				defaultValue,
 				env: DaemonPolicy.ENV[key],
-				...(typeof defaultValue === "number"
-					? { legacyEnv: undefined } : {}),
 				...(max === undefined ? {} : { max }),
 			},
 			resolve: (readStored) => DaemonPolicy.resolve(key, readStored),
+		};
+	}
+
+	/** One whole-second or whole-count comms row. */
+	private commsNumber(
+		key: keyof typeof CommsPolicy.DEFAULTS,
+		label: string,
+		description: string,
+	): SettingEntry {
+		return {
+			spec: {
+				id: `comms.${key}`, label, description,
+				key: `comms.${key}`, kind: "number", integer: true,
+				defaultValue: CommsPolicy.DEFAULTS[key as CommsKey],
+			},
+			resolve: () => this.comms.resolve(key as CommsKey),
 		};
 	}
 }

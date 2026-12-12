@@ -14,6 +14,7 @@ import type { Component } from "@earendil-works/pi-tui";
 
 import { SettingCodec } from "./codec.ts";
 import { SettingsStore } from "./store.ts";
+import type { SettingEntry } from "./catalog.ts";
 import type {
 	ApplyResult,
 	Notify,
@@ -27,14 +28,23 @@ export class SettingsEditor {
 		private readonly notify: Notify,
 	) {}
 
-	/** Persist one accepted row value, or report why it was rejected. */
+	/** Persist one accepted row value, or report why it was rejected. An
+	 *  environment-pinned row refuses the write: re-resolving first keeps a
+	 *  programmatic or CLI edit under the same rule as the dock. */
 	apply(
 		id: string,
 		value: string,
-		readSpecs: () => SettingSpec[],
+		readEntries: () => SettingEntry[],
 	): ApplyResult {
-		const spec = readSpecs().find((candidate) => candidate.id === id);
-		if (!spec) return { error: `unknown pi-daemon setting: ${id}` };
+		const entry = readEntries().find((candidate) =>
+			candidate.spec.id === id);
+		if (!entry) return { error: `unknown pi-daemon setting: ${id}` };
+		const { spec } = entry;
+		if (entry.resolve(() =>
+			SettingsStore.lookup(this.store.section(), spec.key)).pinned) {
+			return { error: `${spec.label} is set by the environment and is ` +
+				`read-only` };
+		}
 		const checked = SettingCodec.validate(spec, value);
 		if ("error" in checked) return checked;
 		try {
@@ -71,8 +81,11 @@ export class SettingsEditor {
 			}
 			done(SettingCodec.display(spec.kind, checked.value));
 		};
-		return new ExtensionInputComponent(spec.label, spec.description, submit,
-			() => done(undefined), { initialValue: currentValue });
+		return new ExtensionInputComponent(spec.label, undefined, submit,
+			() => done(undefined), {
+				initialValue: currentValue,
+				description: spec.description,
+			});
 	}
 
 	/** The restore confirmation selector; either answer closes the row. */

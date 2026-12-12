@@ -43,7 +43,11 @@ export class DaemonSettingsPresenter {
 	private readonly editor: SettingsEditor;
 	private readonly dock: SettingsDock;
 
-	constructor(store: SettingsStore = new SettingsStore()) {
+	constructor(
+		store: SettingsStore = new SettingsStore(),
+		private readonly declarations: SettingSpec[] =
+			new SettingsCatalog(store).specs(),
+	) {
 		this.store = store;
 		this.catalog = new SettingsCatalog(store);
 		this.editor = new SettingsEditor(store, SettingsDock.stderrNotify);
@@ -52,7 +56,7 @@ export class DaemonSettingsPresenter {
 
 	/** Every piDaemon setting, in dock order. */
 	specs(): SettingSpec[] {
-		return this.catalog.specs();
+		return this.declarations;
 	}
 
 	/** The rows: every setting, then the trailing restore action. */
@@ -71,7 +75,7 @@ export class DaemonSettingsPresenter {
 
 	/** Persist one accepted row value, or report why it was rejected. */
 	apply(id: string, value: string): ApplyResult {
-		return this.editor.apply(id, value, () => this.specs());
+		return this.editor.apply(id, value, () => this.entries());
 	}
 
 	/** Present the rows in pi's settings view when a TUI is available,
@@ -109,11 +113,12 @@ export class DaemonSettingsPresenter {
 		return SettingsStore.lookup(section, key);
 	}
 
-	/** The stock policy-bound entries, or an adapter for overridden specs. */
+	/** Bind each declared spec to the resolver that reads its sources. */
 	private entries(): SettingEntry[] {
-		const specs = this.specs();
-		return SettingsCatalog.sameSpecs(specs, this.catalog.specs())
-			? this.catalog.entries()
-			: this.catalog.entriesFor(specs);
+		return this.specs().map((spec) => ({
+			spec,
+			resolve: (readStored) =>
+				SettingsCatalog.resolveSpec(spec, readStored),
+		}));
 	}
 }

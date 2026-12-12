@@ -30,7 +30,8 @@ export class SettingsDock {
 		private readonly editor: SettingsEditor,
 	) {}
 
-	/** The rows: every setting, then the trailing restore action. */
+	/** Every leaf row in dock order, then the trailing restore action.
+	 *  Grouping for the TUI happens in the view, from the same rows. */
 	rows(
 		notify: Notify = SettingsDock.stderrNotify,
 		buildEntries: () => SettingEntry[] = () => this.catalog.entries(),
@@ -77,13 +78,22 @@ export class SettingsDock {
 		const { spec } = entry;
 		const resolved = entry.resolve(
 			() => SettingsStore.lookup(this.store.section(), spec.key));
+		const pinnedBy = resolved.pinnedBy ?? spec.env;
+		const description = resolved.pinned && pinnedBy !== undefined
+			? `${spec.description}. Read-only, set by ${pinnedBy}.`
+			: spec.description;
 		const base = {
 			id: spec.id,
-			label: resolved.pinned ? `${spec.label} (env-pinned)` : spec.label,
-			description: spec.description,
+			label: spec.label,
+			description,
 			value: SettingCodec.display(spec.kind, resolved.value),
 		};
-		if (spec.kind === "flag") return { ...base, values: ["off", "on"] };
+		// A pinned value is shown but not editable: no cycle values and no
+		// editor, so the environment stays the only writer.
+		if (resolved.pinned) return base;
+		if (spec.kind === "flag") {
+			return { ...base, values: ["true", "false"] };
+		}
 		return {
 			...base,
 			submenu: (currentValue, done) =>

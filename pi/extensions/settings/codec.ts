@@ -67,12 +67,16 @@ export class SettingCodec {
 			return { error: `${spec.label}: enter a value no greater than ` +
 				`${spec.max}` };
 		}
+		if (spec.integer && typeof parsed === "number"
+			&& !Number.isSafeInteger(parsed)) {
+			return { error: `${spec.label}: enter a whole number >= 0` };
+		}
 		return { value: parsed };
 	}
 
 	/** A parsed value rendered for display (and for the list editor). */
 	static display(kind: SettingKind, value: unknown): string {
-		if (kind === "flag") return value ? "on" : "off";
+		if (kind === "flag") return value ? "true" : "false";
 		if (kind === "list" && Array.isArray(value)) {
 			return value.join(delimiter);
 		}
@@ -84,7 +88,7 @@ export class SettingCodec {
 		if (kind === "number") return "enter a finite number >= 0";
 		if (kind === "text") return "enter a non-empty value";
 		if (kind === "list") return `enter paths separated by "${delimiter}"`;
-		return "enter on or off";
+		return "enter true or false";
 	}
 
 	/** One row in the fallback listing's single-line layout. */

@@ -53,11 +53,20 @@ const ROW_IDS = [
 	"sessionReapIdleHours",
 	"gcIdleHours",
 	"reloadSignalGraceSeconds",
+	"offload.enabled",
+	"remoteGuard.enabled",
 	"transcriptIndex",
 	"transcriptIndexIntervalSeconds",
 	"transcriptIndexMaxMb",
 	"transcriptIndexMaxLineMb",
-	"offload.enabled",
+	"transcriptGcAutomatic",
+	"transcriptGcExclusive",
+	"comms.enabled",
+	"comms.previewChars",
+	"comms.waitUpdateSeconds",
+	"comms.holdSeconds",
+	"comms.retryInitialSeconds",
+	"comms.retryMaxSeconds",
 	"delegation.enabled",
 	"delegation.bandPercent",
 	"delegation.largePercent",
@@ -66,30 +75,27 @@ const ROW_IDS = [
 
 const DEFAULT_LISTING = [
 	"pi-daemon-settings:",
-	"  Session reap idle (h): Ask detached model-idle hosted sessions " +
-		"to exit after this many hours; 0 disables — current: 1",
-	"  Store retention (h): Age limit for stopped records and unheld " +
-		"conversations; 0 disables — current: 168",
-	"  Reload signal grace: Wait for an in-session reload signal before " +
-		"typing /reload — current: 2",
-	"  Conversation index: Keep a .jsonl.idx sidecar so a reader avoids " +
-		"a full parse — current: on",
-	"  Conversation index interval: Index poll cadence — current: 3",
-	"  Conversation index cap (MB): Skip/rebuild an index larger than " +
-		"this — current: 4",
-	"  Conversation index max line (MB): Longest conversation line to " +
-		"cover — current: 16",
-	"  Offload enabled: Enable bash offloading — current: on",
-	"  Delegation gate: Require a delegation assessment before " +
-		"implementation tools — current: on",
-	"  Delegation band (%): Ask again after the work grows by this share " +
-		"of the model's window; 0 asks once — current: 10",
-	"  Delegation size (%): New ordinary splits require this share of " +
-		"the model's context window. An independent audit can split at " +
-		"any size. 0 counts every measured task as large — current: 25",
-	"  Restore default configuration: Delete the stored piDaemon " +
-		"overrides and return every option to its built-in default. Options " +
-		"pinned by an environment variable still win. — current: ",
+	"  Session reap idle (hours): Ask detached model-idle hosted sessions to exit after this many hours; 0 disables — current: 1",
+	"  Store retention (hours): Age limit for stopped records and unheld conversations; 0 disables — current: 168",
+	"  Reload signal grace (seconds): Wait for an in-session reload signal before typing /reload — current: 2",
+	"  Offload enabled: Enable bash offloading — current: true",
+	"  Remote work guard: Refuse remote shells and remote work; file transfers remain allowed — current: true",
+	"  Conversation index: Keep a .jsonl.idx sidecar so a reader avoids a full parse — current: true",
+	"  Index interval (seconds): Index poll cadence — current: 3",
+	"  Index cap (MiB): Skip or rebuild an index larger than this — current: 4",
+	"  Index line cap (MiB): Longest conversation line to cover — current: 16",
+	"  Automatic conversation cleanup: Run the transcript cleanup pass on the daemon's schedule — current: false",
+	"  Allow unattended deletion: Permit cleanup to delete conversations with no owner present; it neither schedules cleanup nor makes a conversation eligible on its own — current: false",
+	"  Communications enabled: Off disables the receiver, delivery and the acknowledgement gate — current: true",
+	"  Preview length (characters): The collapsed one-line preview's length; at least 12 characters — current: 96",
+	"  Wait update interval (seconds): How often a foreground wait refreshes its tool window — current: 1",
+	"  Receive hold (seconds): How long a receive call holds before returning; 0 returns at once — current: 60",
+	"  Initial retry delay (seconds): The receiver's first delay after a failing hold — current: 1",
+	"  Maximum retry delay (seconds): The receiver's retry ceiling; never below the initial delay — current: 30",
+	"  Delegation gate: Require a delegation assessment before implementation tools — current: true",
+	"  Delegation band (%): Ask again after the work grows by this share of the model's window; 0 asks once — current: 10",
+	"  Delegation size (%): New ordinary splits require this share of the model's context window. An independent audit can split at any size. 0 counts every measured task as large — current: 25",
+	"  Restore default configuration: Delete the stored piDaemon overrides and return every option to its built-in default. Options pinned by an environment variable still win. — current: ",
 ].join("\n");
 
 /** The daemon-owned and extension-owned env vars, cleared for hermetic
@@ -162,9 +168,9 @@ test("settings: rows cover every piDaemon setting in order", async () => {
 		assertEq(rows.map((row) => row.id).join(","), ROW_IDS.join(","),
 			"row ids and order");
 		const offload = rows.find((row) => row.id === "offload.enabled")!;
-		assertEq((offload.values ?? []).join(","), "off,on",
-			"flag cycles off/on");
-		assertEq(offload.value, "on", "offload default is on");
+		assertEq((offload.values ?? []).join(","), "true,false",
+			"flag cycles true/false");
+		assertEq(offload.value, "true", "offload default is on");
 		const reap = rows.find((row) => row.id === "sessionReapIdleHours")!;
 		assertEq(reap.value, "1", "session reap default is one hour");
 		const store = rows.find((row) => row.id === "gcIdleHours")!;
@@ -183,42 +189,27 @@ test("settings: rows cover every piDaemon setting in order", async () => {
 test("settings: every row and the full listing are pinned", async () => {
 	const dir = join(scratchDir(), "all-rows-agent");
 	const expectedRows = [
-		["sessionReapIdleHours", "Session reap idle (h)",
-			"Ask detached model-idle hosted sessions to exit after this " +
-				"many hours; 0 disables", "1", null],
-		["gcIdleHours", "Store retention (h)",
-			"Age limit for stopped records and unheld conversations; " +
-				"0 disables", "168", null],
-		["reloadSignalGraceSeconds", "Reload signal grace",
-			"Wait for an in-session reload signal before typing /reload",
-			"2", null],
-		["transcriptIndex", "Conversation index",
-			"Keep a .jsonl.idx sidecar so a reader avoids a full parse",
-			"on", ["off", "on"]],
-		["transcriptIndexIntervalSeconds", "Conversation index interval",
-			"Index poll cadence", "3", null],
-		["transcriptIndexMaxMb", "Conversation index cap (MB)",
-			"Skip/rebuild an index larger than this", "4", null],
-		["transcriptIndexMaxLineMb",
-			"Conversation index max line (MB)",
-			"Longest conversation line to cover", "16", null],
-		["offload.enabled", "Offload enabled", "Enable bash offloading",
-			"on", ["off", "on"]],
-		["delegation.enabled", "Delegation gate",
-			"Require a delegation assessment before implementation tools",
-			"on", ["off", "on"]],
-		["delegation.bandPercent", "Delegation band (%)",
-			"Ask again after the work grows by this share of the model's " +
-				"window; 0 asks once", "10", null],
-		["delegation.largePercent", "Delegation size (%)",
-			"New ordinary splits require this share of the model's context " +
-				"window. An independent audit can split at any size. " +
-				"0 counts every measured task as large",
-			"25", null],
-		["restoreDefaults", "Restore default configuration",
-			"Delete the stored piDaemon overrides and return every option " +
-				"to its built-in default. Options pinned by an environment " +
-				"variable still win.", "", null],
+		["sessionReapIdleHours", "Session reap idle (hours)", "Ask detached model-idle hosted sessions to exit after this many hours; 0 disables", "1", null],
+		["gcIdleHours", "Store retention (hours)", "Age limit for stopped records and unheld conversations; 0 disables", "168", null],
+		["reloadSignalGraceSeconds", "Reload signal grace (seconds)", "Wait for an in-session reload signal before typing /reload", "2", null],
+		["offload.enabled", "Offload enabled", "Enable bash offloading", "true", ["true", "false"]],
+		["remoteGuard.enabled", "Remote work guard", "Refuse remote shells and remote work; file transfers remain allowed", "true", ["true", "false"]],
+		["transcriptIndex", "Conversation index", "Keep a .jsonl.idx sidecar so a reader avoids a full parse", "true", ["true", "false"]],
+		["transcriptIndexIntervalSeconds", "Index interval (seconds)", "Index poll cadence", "3", null],
+		["transcriptIndexMaxMb", "Index cap (MiB)", "Skip or rebuild an index larger than this", "4", null],
+		["transcriptIndexMaxLineMb", "Index line cap (MiB)", "Longest conversation line to cover", "16", null],
+		["transcriptGcAutomatic", "Automatic conversation cleanup", "Run the transcript cleanup pass on the daemon's schedule", "false", ["true", "false"]],
+		["transcriptGcExclusive", "Allow unattended deletion", "Permit cleanup to delete conversations with no owner present; it neither schedules cleanup nor makes a conversation eligible on its own", "false", ["true", "false"]],
+		["comms.enabled", "Communications enabled", "Off disables the receiver, delivery and the acknowledgement gate", "true", ["true", "false"]],
+		["comms.previewChars", "Preview length (characters)", "The collapsed one-line preview's length; at least 12 characters", "96", null],
+		["comms.waitUpdateSeconds", "Wait update interval (seconds)", "How often a foreground wait refreshes its tool window", "1", null],
+		["comms.holdSeconds", "Receive hold (seconds)", "How long a receive call holds before returning; 0 returns at once", "60", null],
+		["comms.retryInitialSeconds", "Initial retry delay (seconds)", "The receiver's first delay after a failing hold", "1", null],
+		["comms.retryMaxSeconds", "Maximum retry delay (seconds)", "The receiver's retry ceiling; never below the initial delay", "30", null],
+		["delegation.enabled", "Delegation gate", "Require a delegation assessment before implementation tools", "true", ["true", "false"]],
+		["delegation.bandPercent", "Delegation band (%)", "Ask again after the work grows by this share of the model's window; 0 asks once", "10", null],
+		["delegation.largePercent", "Delegation size (%)", "New ordinary splits require this share of the model's context window. An independent audit can split at any size. 0 counts every measured task as large", "25", null],
+		["restoreDefaults", "Restore default configuration", "Delete the stored piDaemon overrides and return every option to its built-in default. Options pinned by an environment variable still win.", "", null],
 	];
 
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
@@ -257,13 +248,13 @@ test("settings: the command pins and falls through in the full listing",
 	};
 	const expected = DEFAULT_LISTING
 		.replace("current: 168", "current: 72")
-		.replace("Offload enabled: Enable bash offloading — current: on",
-			"Offload enabled (env-pinned): Enable bash offloading " +
-				"— current: off")
+		.replace("Offload enabled: Enable bash offloading — current: true",
+			"Offload enabled: Enable bash offloading. Read-only, set by " +
+				"PI_OFFLOAD. — current: false")
 		.replace("Delegation gate: Require a delegation assessment " +
-			"before implementation tools — current: on",
+			"before implementation tools — current: true",
 			"Delegation gate: Require a delegation assessment " +
-				"before implementation tools — current: off");
+				"before implementation tools — current: false");
 	await withEnv({
 		...ALL_ENV,
 		PI_CODING_AGENT_DIR: dir,
@@ -274,17 +265,21 @@ test("settings: the command pins and falls through in the full listing",
 			await command.handler([], { mode: "cli" });
 		});
 		assertEq(stderr, expected + "\n");
-		assert(!expected.includes("Store retention (h) (env-pinned)"),
+		assert(!expected.includes("Store retention (hours): Age limit " +
+			"for stopped records and unheld conversations; 0 disables. " +
+			"Read-only"),
 			"the rejected over-ceiling environment is not pinned");
-		assert(expected.includes("Store retention (h):") &&
+		assert(expected.includes("Store retention (hours):") &&
 			expected.includes("current: 72"),
 			"the stored retention wins");
-		assert(expected.includes("Offload enabled (env-pinned):") &&
-			expected.includes("current: off"),
+		assert(expected.includes("Offload enabled: Enable bash " +
+			"offloading. Read-only, set by PI_OFFLOAD.") &&
+			expected.includes("current: false"),
 			"the offload environment pins off");
 		assert(expected.includes("Delegation gate:") &&
-			expected.includes("current: off") &&
-			!expected.includes("Delegation gate (env-pinned):"),
+			expected.includes("current: false") &&
+			!expected.includes("Delegation gate: Require a delegation " +
+				"assessment before implementation tools. Read-only"),
 			"the stored delegation flag is not pinned");
 	});
 });
@@ -299,11 +294,18 @@ test("settings: env vars pin rows and win the effective value", async () => {
 	}, () => {
 		const rows = new DaemonSettingsPresenter().rows();
 		const reap = rows.find((row) => row.id === "gcIdleHours")!;
-		assertEq(reap.label, "Store retention (h) (env-pinned)");
+		assertEq(reap.label, "Store retention (hours)");
 		assertEq(reap.value, "99");
+		assertEq(reap.description,
+			"Age limit for stopped records and unheld conversations; " +
+			"0 disables. Read-only, set by PI_DAEMON_GC_IDLE_HOURS.");
+		assertEq(reap.values, undefined, "a pinned flag does not cycle");
+		assertEq(reap.submenu, undefined, "a pinned number opens no editor");
 		const offload = rows.find((row) => row.id === "offload.enabled")!;
-		assertEq(offload.label, "Offload enabled (env-pinned)");
-		assertEq(offload.value, "off");
+		assertEq(offload.label, "Offload enabled");
+		assertEq(offload.value, "false");
+		assertEq(offload.description,
+			"Enable bash offloading. Read-only, set by PI_OFFLOAD.");
 	});
 });
 
@@ -324,9 +326,9 @@ test("settings: non-TUI present lists the rows on stderr", async () => {
 	}
 	const text = lines.join("\n");
 	assertMatches(text, /pi-daemon-settings:/);
-	assertMatches(text, /Session reap idle \(h\): .*current: 1/);
-	assertMatches(text, /Store retention \(h\): .*current: 168/);
-	assertMatches(text, /Offload enabled: .*current: on/);
+	assertMatches(text, /Session reap idle \(hours\): .*current: 1/);
+	assertMatches(text, /Store retention \(hours\): .*current: 168/);
+	assertMatches(text, /Offload enabled: .*current: true/);
 });
 
 test("settings: TUI present renders the rows through ui.custom", async () => {
@@ -351,7 +353,7 @@ test("settings: TUI present renders the rows through ui.custom", async () => {
 		assertMatches(text, /Session reap idle/);
 		assertMatches(text, /Store retention/);
 		assertMatches(text, /Offload enabled/);
-		assertMatches(text, /\bon\b/);
+		assertMatches(text, /\btrue\b/);
 	});
 });
 
@@ -667,8 +669,7 @@ test("settings: the command persists a change and reports the save",
 			},
 		};
 		await command.handler([], ctx);
-		view!.selectItem("offload.enabled");
-		view!.handleInput("\r");
+		view!.activate("offload.enabled");
 	});
 	assertEq(notices.length, 1, "exactly one notice");
 	assertEq(notices[0].kind, "info");
@@ -700,8 +701,7 @@ test("settings: a row that throws on input is reported, not thrown",
 		presenter.rows = () => rows;
 		await presenter.present(ui as never, "tui", () => {});
 		assert(view !== undefined, "the dock mounted");
-		view!.selectItem(rows[0].id);
-		view!.handleInput("\r");
+		view!.activate(rows[0].id);
 	});
 	assertEq(notices.length, 1, "the build failure is reported once");
 	assertEq(notices[0].kind, "error");
@@ -820,11 +820,6 @@ test("settings: the catalogue exposes every policy default", () => {
 		assertEq(spec.defaultValue, DaemonPolicy.DEFAULTS[key],
 			`${key} reads the policy default`);
 	}
-	for (const spec of specs) {
-		if (spec.kind === "number") {
-			assert("legacyEnv" in spec, `${spec.id} keeps the legacyEnv shape`);
-		}
-	}
 	const offload = specs.find((spec) => spec.id === "offload.enabled");
 	assertEq(offload?.defaultValue, OffloadPolicy.DEFAULTS.enabled,
 		"offload reads its policy default");
@@ -877,7 +872,7 @@ test("settings: delegation rereads a malformed and then valid section",
 	});
 });
 
-test("settings: dock parses a stored flag string while runtime stays strict",
+test("settings: a stored flag spelling reaches the dock and the runtime",
 	async () => {
 	const dir = join(scratchDir(), "stored-flag-agent");
 	mkdirSync(dir, { recursive: true });
@@ -887,9 +882,9 @@ test("settings: dock parses a stored flag string while runtime stays strict",
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
 		const row = new DaemonSettingsPresenter().rows()
 			.find((candidate) => candidate.id === "offload.enabled")!;
-		assertEq(row.value, "off", "the dock accepts the stored spelling");
-		assertEq(new OffloadPolicy(new SettingsStore()).enabled(), true,
-			"the runtime only accepts a stored boolean");
+		assertEq(row.value, "false", "the dock reads the stored spelling");
+		assertEq(new OffloadPolicy(new SettingsStore()).enabled(), false,
+			"the runtime reads the same stored spelling");
 	});
 });
 
@@ -915,12 +910,12 @@ test("settings: the editor validates accepted, invalid and bounded input",
 		input.setValue("-5");
 		component.handleInput("\n");
 		assertEq(notices.at(-1)?.message,
-			"Store retention (h): enter a finite number >= 0",
+			"Store retention (hours): enter a finite number >= 0",
 			"the exact invalid-number message");
 		input.setValue("200");
 		component.handleInput("\n");
 		assertEq(notices.at(-1)?.message,
-			"Store retention (h): enter a value no greater than 168",
+			"Store retention (hours): enter a value no greater than 168",
 			"the exact over-bound message");
 		input.setValue("2");
 		component.handleInput("\n");
@@ -1057,8 +1052,7 @@ test("settings: runtime percentages read the section eagerly", async () => {
 	});
 });
 
-test("settings: a custom legacy env pins without overriding the fallback",
-	async () => {
+test("settings: a valid legacy env pins a row and wins the value", async () => {
 	const dir = join(scratchDir(), "legacy-pin-agent");
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, "settings.json");
@@ -1080,13 +1074,15 @@ test("settings: a custom legacy env pins without overriding the fallback",
 		...ALL_ENV,
 		PI_CODING_AGENT_DIR: dir,
 		PI_SETTINGS_LEGACY_MAIN: undefined,
-		PI_SETTINGS_LEGACY_OLD: "invalid",
+		PI_SETTINGS_LEGACY_OLD: "on",
 	}, () => {
 		const row = overridden().rows()
 			.find((candidate) => candidate.id === "offload.enabled")!;
-		assertEq(row.value, "on", "an invalid legacy spelling falls through");
-		assertEq(row.label, "Offload enabled (env-pinned)",
-			"an off-word legacy still pins the row");
+		assertEq(row.value, "true", "the legacy environment supplies the value");
+		assertEq(row.description,
+			"Enable bash offloading. Read-only, set by " +
+			"PI_SETTINGS_LEGACY_OLD.");
+		assertEq(row.values, undefined, "a pinned row does not cycle");
 	});
 	writeFileSync(file, JSON.stringify({
 		piDaemon: { offload: { enabled: false } },
@@ -1095,39 +1091,13 @@ test("settings: a custom legacy env pins without overriding the fallback",
 		...ALL_ENV,
 		PI_CODING_AGENT_DIR: dir,
 		PI_SETTINGS_LEGACY_MAIN: undefined,
-		PI_SETTINGS_LEGACY_OLD: "on",
+		PI_SETTINGS_LEGACY_OLD: undefined,
 	}, () => {
 		const row = overridden().rows()
 			.find((candidate) => candidate.id === "offload.enabled")!;
-		assertEq(row.value, "off", "the stored value wins over legacy");
-		assertEq(row.label, "Offload enabled (env-pinned)",
-			"the legacy pin suffix remains");
-	});
-	const changing = {
-		section: () => {
-			process.env.PI_SETTINGS_LEGACY_OLD = "off";
-			return {};
-		},
-	} as unknown as SettingsStore;
-	const presenter = new DaemonSettingsPresenter(changing);
-	const offload = presenter.specs()
-		.find((spec) => spec.id === "offload.enabled")!;
-	presenter.specs = () => [{
-		...offload,
-		env: "PI_SETTINGS_LEGACY_MAIN",
-		legacyEnv: "PI_SETTINGS_LEGACY_OLD",
-	}];
-	await withEnv({
-		...ALL_ENV,
-		PI_SETTINGS_LEGACY_MAIN: undefined,
-		PI_SETTINGS_LEGACY_OLD: "on",
-	}, () => {
-		const row = presenter.rows()
-			.find((candidate) => candidate.id === "offload.enabled")!;
-		assertEq(row.value, "off",
-			"the legacy environment is read again after the stored lookup");
-		assertEq(row.label, "Offload enabled (env-pinned)",
-			"the original legacy value still pins the row");
+		assertEq(row.value, "false", "an unset legacy env leaves the stored value");
+		assertEq(row.description, "Enable bash offloading",
+			"an unset legacy env pins nothing");
 	});
 });
 
@@ -1155,8 +1125,7 @@ test("settings: the command edits a numeric row and reports the save",
 			},
 		};
 		await command.handler([], ctx);
-		view!.selectItem("gcIdleHours");
-		view!.handleInput("\r");
+		view!.activate("gcIdleHours");
 		const submenu = (view as unknown as {
 			list: {
 				submenuComponent: {
@@ -1172,7 +1141,7 @@ test("settings: the command edits a numeric row and reports the save",
 	});
 	assertEq(notices.length, 1, "exactly one notice");
 	assertEq(notices[0].kind, "info", "success reported as info");
-	assertEq(notices[0].message, "Saved Store retention (h).",
+	assertEq(notices[0].message, "Saved Store retention (hours).",
 		"the numeric change is reported");
 	const written = JSON.parse(
 		readFileSync(join(dir, "settings.json"), "utf8"));
@@ -1214,8 +1183,7 @@ test("settings: the command cancel keeps bytes and restore clears it",
 	};
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
 		const cancel = await open();
-		cancel.selectItem("restoreDefaults");
-		cancel.handleInput("\r");
+		cancel.activate("restoreDefaults");
 		cancel.handleInput("\x1b");
 	});
 	assertEq(readFileSync(file, "utf8"), original,
@@ -1223,8 +1191,7 @@ test("settings: the command cancel keeps bytes and restore clears it",
 	assertEq(notices.length, 0, "Cancel reports nothing");
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, async () => {
 		const restore = await open();
-		restore.selectItem("restoreDefaults");
-		restore.handleInput("\r");
+		restore.activate("restoreDefaults");
 		restore.handleInput("\n");
 	});
 	assertEq(notices.length, 1, "the restore reports exactly once");

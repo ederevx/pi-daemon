@@ -9,12 +9,11 @@
 
 export interface CommsHoldOptions {
 	setWaitState?: (waiting: boolean) => void;
-	waitUpdateMs?: number;
+	/** The tool window's update cadence, resolved from the settings. */
+	waitUpdateMs: number;
 }
 
 export class CommsHold {
-	private static readonly UPDATE_MS = 250;
-
 	readonly startedAt = performance.now();
 	private readonly controller = new AbortController();
 	private yielded = false;
@@ -58,7 +57,7 @@ export class CommsHold {
 				return;
 			}
 			tick();
-		}, this.options.waitUpdateMs ?? CommsHold.UPDATE_MS);
+		}, this.options.waitUpdateMs);
 		this.options.setWaitState?.(true);
 		try {
 			return await work(this.controller.signal);

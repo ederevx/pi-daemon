@@ -29,7 +29,7 @@ export interface CommsToolOptions {
 	acks?: CommsAcknowledgements;
 	/** Publishes "waiting" for a foreground hold; the tool restores. */
 	setWaitState?: (waiting: boolean) => void;
-	waitUpdateMs?: number;
+	waitUpdateMs: number;
 }
 
 export class CommsTools {

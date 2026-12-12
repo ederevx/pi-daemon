@@ -1,5 +1,6 @@
 /** pi-daemon — one boolean setting's environment and stored precedence. */
 
+import { SettingCodec } from "./codec.ts";
 import { SettingSource, type ResolvedSetting } from "./setting-source.ts";
 import { SettingsStore } from "./store.ts";
 
@@ -49,7 +50,9 @@ export class FlagPolicy {
 		return `${this.spec.section}.${this.spec.key ?? "enabled"}`;
 	}
 
+	/** A stored flag uses the same accepted spellings as a submitted one,
+	 *  so the dock and the runtime read one declaration alike. */
 	private static storedBoolean(raw: unknown): boolean | null {
-		return typeof raw === "boolean" ? raw : null;
+		return SettingCodec.flag(raw);
 	}
 }

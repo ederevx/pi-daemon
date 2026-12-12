@@ -20,7 +20,7 @@ import { CommsSessionWaitTool } from "./session-wait.ts";
 export interface CommsSessionOptions {
 	/** Publishes "waiting" for a session wait; the tool restores on exit. */
 	setWaitState?: (waiting: boolean) => void;
-	waitUpdateMs?: number;
+	waitUpdateMs: number;
 }
 
 export class CommsSessionTools {

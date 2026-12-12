@@ -46,7 +46,40 @@ export class SettingsStore {
 			cursor = this.ensureObject(cursor, keys[index]);
 		}
 		cursor[keys[keys.length - 1]] = value;
+		SettingsStore.canonicalize(settings);
 		this.document.save(file, settings);
+	}
+
+	/** Convert recognised legacy duration spellings in the comms section
+	 *  to whole seconds, once, keeping a valid canonical value authoritative
+	 *  and removing the alias it replaced. Unrelated data is untouched. */
+	static canonicalize(settings: Record<string, unknown>): void {
+		const daemon = settings[DAEMON_NAMESPACE];
+		if (!daemon || typeof daemon !== "object" || Array.isArray(daemon)) {
+			return;
+		}
+		const comms = (daemon as Record<string, unknown>).comms;
+		if (!comms || typeof comms !== "object" || Array.isArray(comms)) {
+			return;
+		}
+		const section = comms as Record<string, unknown>;
+		const aliases: Record<string, string> = {
+			holdMs: "holdSeconds",
+			retryInitialMs: "retryInitialSeconds",
+			retryMaxMs: "retryMaxSeconds",
+			waitUpdateMs: "waitUpdateSeconds",
+		};
+		const number = (raw: unknown): number | undefined =>
+			typeof raw === "number" && Number.isFinite(raw) && raw >= 0
+				? raw : undefined;
+		for (const [alias, canonical] of Object.entries(aliases)) {
+			const legacy = number(section[alias]);
+			if (legacy === undefined) continue;
+			if (number(section[canonical]) === undefined) {
+				section[canonical] = legacy === 0 ? 0 : Math.ceil(legacy / 1000);
+			}
+			delete section[alias];
+		}
 	}
 
 	/** Delete the whole `piDaemon` namespace, preserving every other

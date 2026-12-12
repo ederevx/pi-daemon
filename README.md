@@ -214,11 +214,17 @@ with the built-in default as the fallback.
 | `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
 | `transcriptGcAutomatic` | `false` | With `transcriptGcExclusive`, sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`; alone it does nothing. |
 | `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates: one no stopped record backs is left to its owner. |
-| `reloadSignalGraceSeconds` | `2.0` | Wait for an in-session reload signal before typing `/reload`. |
+| `reloadSignalGraceSeconds` | `2` | Wait for an in-session reload signal before typing `/reload`. |
 | `transcriptIndex` | `true` | Keep a positional `.jsonl.idx` sidecar beside each cold conversation so a reader can resolve entry metadata without a full parse. |
-| `transcriptIndexIntervalSeconds` | `3.0` | Conversation-index poll cadence. |
+| `transcriptIndexIntervalSeconds` | `3` | Conversation-index poll cadence. |
 | `transcriptIndexMaxMb` | `4` | Reject and rebuild an index larger than this. |
 | `transcriptIndexMaxLineMb` | `16` | Longest conversation line the index will cover. |
+| `comms.enabled` | `true` | The agent-comms receiver, delivery and acknowledgement gate. |
+| `comms.previewChars` | `96` | Length of the collapsed one-line message preview; at least `12`. |
+| `comms.waitUpdateSeconds` | `1` | How often a foreground wait refreshes its tool window. |
+| `comms.holdSeconds` | `60` | How long a receive call holds before returning; `0` returns at once. |
+| `comms.retryInitialSeconds` | `1` | The receiver's first delay after a failing hold. |
+| `comms.retryMaxSeconds` | `30` | The receiver's retry ceiling, never below the initial delay. |
 | `offload.enabled` | `true` | Enable bash offloading; every command is still handed to the daemon immediately when on. |
 | `delegation.enabled` | `true` | Require a delegation assessment before `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`, and again once the work grows past `delegation.bandPercent` of the model's window or the conversation is compacted. A session started by `comms_spawn` is exempt until it is reopened. |
 | `delegation.bandPercent` | `10` | The share of the model's context window one assessment covers before the gate asks again; `0` turns off that growth-based re-arming, which a compaction still re-arms. |
@@ -238,15 +244,18 @@ shell or remote command is refused in `bash`, `powershell`, and
 `daemon_tasks submit`, while `scp`, `sftp`, `rsync`, and a `cat`/`tar`
 pipe over `ssh` stay allowed. It is on by default; `PI_REMOTE_GUARD=off`
 or `piDaemon.remoteGuard.enabled=false` disables it (environment
-precedence is the usual one). This switch is not a `/daemon-settings`
-row.
+precedence is the usual one); `/daemon-settings` lists it as **Remote
+work guard**.
 
 `/daemon-settings` opens the same tunables in pi's two-column settings
-dock: flag rows toggle in place, number and roots rows open an editor
-seeded with the current value, and every accepted change is written
-atomically to the `piDaemon` namespace, preserving all other keys and the
-file mode. A row whose environment variable is set is marked
-`(env-pinned)` because the env value still wins. The trailing
+dock: one flat, searchable list in the row order above, flags shown as
+`true`/`false`, numbers with their unit in the label, and the selected
+row's description below. Flag rows toggle in place, other rows open an
+editor seeded with the current value, and every accepted change is
+written atomically to the `piDaemon` namespace, preserving all other
+keys and the file mode. A row whose environment variable is set reads
+`Read-only, set by <VARIABLE>.` and does not open an editor, because the
+env value still wins. The trailing
 `Restore default configuration` action deletes the whole `piDaemon`
 namespace after a confirmation, returning every option to its built-in
 default while env-pinned options still win. Daemon-owned values

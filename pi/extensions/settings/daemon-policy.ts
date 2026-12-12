@@ -21,6 +21,8 @@ export class DaemonPolicy {
 		transcriptIndexIntervalSeconds: 3,
 		transcriptIndexMaxMb: 4,
 		transcriptIndexMaxLineMb: 16,
+		transcriptGcAutomatic: false,
+		transcriptGcExclusive: false,
 	} as const);
 
 	static readonly ENV = Object.freeze({
@@ -31,6 +33,8 @@ export class DaemonPolicy {
 		transcriptIndexIntervalSeconds: "PI_PTYD_TRANSCRIPT_INDEX_INTERVAL",
 		transcriptIndexMaxMb: "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB",
 		transcriptIndexMaxLineMb: "PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB",
+		transcriptGcAutomatic: "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC",
+		transcriptGcExclusive: "PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE",
 	} as const);
 
 	static readonly BOUNDS = Object.freeze({
