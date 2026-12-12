@@ -89,7 +89,7 @@ class SessionStore:
     def _resolve_locked(self, name):
         if name in self._sessions:
             return name
-        alternate = name[3:] if name.startswith("pi-") else "pi-" + name
+        alternate = alternate_name(name)
         if alternate in self._sessions:
             return alternate
         return None
