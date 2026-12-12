@@ -202,6 +202,9 @@ class SessionOperations:
                                   origin not in ORIGINS):
             raise ValueError("origin must be startup, reload or settled, "
                              "and only an idle state has one")
+        if aborted is True and (value != "idle" or
+                                origin not in (None, "settled")):
+            raise ValueError("aborted only describes a settled idle state")
         return self._project(self._service.state, _name(request), value,
                              seq, pid, aborted, turn, origin)
 

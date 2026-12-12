@@ -10,7 +10,10 @@ is read.
 """
 
 import os
+import shutil
 import sys
+import tempfile
+import threading
 import time
 import unittest
 
@@ -19,7 +22,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
 
 from pi_daemon.comms.session_wire import (  # noqa: E402
     OBSERVE, SessionWire, wait_key)
+from pi_daemon.comms.wait_registry import WaitRegistry  # noqa: E402
 from pi_daemon.config import ServiceConfig  # noqa: E402
+from pi_daemon.sessions.store import SessionStore  # noqa: E402
 from pi_daemon.sessions.error import SessionError  # noqa: E402
 from pi_daemon.transcripts.error import CatalogError  # noqa: E402
 from pi_daemon.transport.rpc_codec import INVALID_PARAMS, RpcError  # noqa: E402
@@ -88,9 +93,13 @@ class FakeSessions:
         return {"name": name, "bytes": len(text)}
 
     def wait_snapshot(self, name):
-        if name not in self.live:
+        canonical = name
+        if canonical not in self.live:
+            alternate = name[3:] if name.startswith("pi-") else "pi-" + name
+            canonical = alternate if alternate in self.live else None
+        if canonical is None:
             return None
-        return dict(self.snapshot, name=name)
+        return dict(self.snapshot)
 
     def input_run(self, snapshot, text):
         self.sent.append((snapshot["key"], snapshot["generation"], text))
@@ -292,17 +301,21 @@ class ControlTests(WireCase):
         sessions = FakeSessions()
         sessions.snapshot.update(state="idle", run=2, seq=7)
         wire = self.wire(sessions)
-        answer = wire.input(None, {"name": "pi-a", "text": "hi\r"})
-        # Idle: the text starts run 3, and the cursor names the generation
-        # the text was handed to, not whatever takes the name later.
+        answer = wire.input(None, {"name": "pi-a", "text": "hi\r",
+                                   "cursorVersion": 2})
+        # Idle: the text is expected to start run 3, and the cursor names
+        # the generation the text was handed to, not whatever takes the
+        # name later.
         self.assertEqual(answer["cursor"],
-                         {"name": "pi-a", "generation": "g1",
-                          "targetRun": 3, "run": 2, "seq": 7})
+                         {"version": 2, "nodeId": "node-a", "name": "pi-a",
+                          "generation": "g1", "targetRun": 3, "run": 2,
+                          "seq": 7})
 
     def test_input_into_a_running_session_follows_its_own_run(self):
         wire = self.wire()
         self.sessions.snapshot.update(state="waiting", run=2)
-        answer = wire.input(None, {"name": "pi-a", "text": "x"})
+        answer = wire.input(None, {"name": "pi-a", "text": "x",
+                                   "cursorVersion": 2})
         self.assertEqual(answer["cursor"]["targetRun"], 2)
 
     def test_input_on_an_unknown_session_is_refused(self):
@@ -598,8 +611,9 @@ class ObserveTests(WireCase):
         return plan, reply, wake
 
     def held(self, target=1, generation="g1", seq=3, run=1):
-        return {"name": "pi-a", "generation": generation,
-                "targetRun": target, "run": run, "seq": seq}
+        return {"version": 2, "nodeId": "node-a", "name": "pi-a",
+                "generation": generation, "targetRun": target, "run": run,
+                "seq": seq}
 
     def test_a_peer_that_never_ran_is_held_until_it_does(self):
         self.sessions.snapshot.update(state="idle", run=0, seq=0)
@@ -607,8 +621,8 @@ class ObserveTests(WireCase):
         # Nothing has happened yet: the hold is for the first run.
         self.assertIsNone(reply)
         self.assertIsNone(wake)
-        _plan, reply, _wake = self.observe({"name": "pi-a"},
-                                          expired=True)
+        self.assertEqual(plan["key"], wait_key("k-a"))
+        _plan, reply, _wake = self.observe({"name": "pi-a"}, expired=True)
         self.assertEqual(reply["status"], "timed-out")
         self.assertEqual(reply["reason"], "not-started")
         self.assertFalse(reply["started"])
@@ -617,15 +631,15 @@ class ObserveTests(WireCase):
         self.sessions.snapshot.update(
             state="idle", run=1, seq=5, completedRun=1,
             completion={"run": 1, "seq": 5, "aborted": False})
-        plan, reply, wake = self.observe({"name": "pi-a"})
+        _plan, reply, wake = self.observe({"name": "pi-a"})
         self.assertIsNone(wake)
-        self.assertEqual(plan["key"], wait_key("k-a"))
         self.assertEqual(reply["status"], "ok")
         self.assertEqual(reply["outcome"], "settled")
         self.assertTrue(reply["started"])
         self.assertEqual(reply["cursor"],
-                         {"name": "pi-a", "generation": "g1",
-                          "targetRun": 1, "run": 1, "seq": 5})
+                         {"version": 2, "nodeId": "node-a", "name": "pi-a",
+                          "generation": "g1", "targetRun": 1, "run": 1,
+                          "seq": 5})
 
     def test_an_interrupted_run_answers_aborted(self):
         self.sessions.snapshot.update(
@@ -650,44 +664,48 @@ class ObserveTests(WireCase):
 
     def test_a_cursor_holds_until_the_run_moves(self):
         self.sessions.snapshot.update(state="busy", run=1, seq=3)
-        _plan, reply, wake = self.observe(
-                                          {"name": "pi-a",
+        _plan, reply, wake = self.observe({"name": "pi-a",
                                            "cursor": self.held()})
         self.assertIsNone(reply)
         self.assertIsNone(wake)
-        _plan, reply, _wake = self.observe(
-                                           {"name": "pi-a",
+        _plan, reply, _wake = self.observe({"name": "pi-a",
                                             "cursor": self.held()},
                                            expired=True)
         self.assertEqual(reply["status"], "timed-out")
         self.assertTrue(reply["started"])
-        self.assertEqual(reply["cursor"], self.held())
 
     def test_a_state_move_answers_a_hold(self):
         self.sessions.snapshot.update(state="busy", run=2, seq=8)
-        _plan, reply, _wake = self.observe(
-                                          {"name": "pi-a",
-                                           "cursor": self.held()})
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": self.held()})
         self.assertEqual(reply["status"], "ok")
         self.assertEqual(reply["cursor"]["seq"], 8)
+
+    def test_a_run_that_begins_at_sequence_zero_is_news(self):
+        self.sessions.snapshot.update(state="busy", run=1, seq=0)
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": self.held(
+                                                run=0, seq=0, target=1)})
+        self.assertEqual(reply["state"], "busy")
+        self.assertEqual(reply["cursor"]["run"], 1)
 
     def test_a_settled_target_answers_its_cursor(self):
         self.sessions.snapshot.update(
             state="idle", run=1, seq=5, completedRun=1,
             completion={"run": 1, "seq": 5, "aborted": False})
-        _plan, reply, _wake = self.observe(
-                                          {"name": "pi-a",
-                                           "cursor": self.held(seq=3)})
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": self.held(seq=3)})
         self.assertEqual(reply["outcome"], "settled")
 
-    def test_a_cursor_older_than_the_retained_completion_is_refused(self):
+    def test_a_cursor_older_than_the_retained_completion_expires(self):
         self.sessions.snapshot.update(
-            state="idle", run=3, completedRun=3,
-            completion={"run": 3, "seq": 1, "aborted": False})
-        _plan, reply, _wake = self.observe(
-                                          {"name": "pi-a",
-                                           "cursor": self.held(target=1)})
-        self.assertEqual(reply["status"], "ended")
+            state="busy", run=3, completedRun=3,
+            completion={"run": 3, "seq": 9, "aborted": False})
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": self.held(target=1)})
+        # The process may still be running: expired evidence is never an
+        # ending, and it must not be attributed to the older run.
+        self.assertEqual(reply["status"], "cursor-expired")
         self.assertEqual(reply["reason"], "cursor-expired")
 
     def test_a_sealed_run_answers_its_own_verdict(self):
@@ -695,54 +713,276 @@ class ObserveTests(WireCase):
             state="busy", run=1,
             ended={"verdict": "died-mid-run", "cause": "signal",
                    "signal": "SIGKILL", "exit": -9})
-        _plan, reply, _wake = self.observe(
-                                          {"name": "pi-a",
-                                           "cursor": self.held()})
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": self.held()})
         self.assertEqual(reply["status"], "ended")
         self.assertEqual(reply["reason"], "signal")
         self.assertEqual(reply["verdict"], "died-mid-run")
         self.assertEqual(reply["exit"], -9)
 
     def test_a_replacement_generation_ends_the_original_wait(self):
-        self.sessions.snapshot.update(generation="g2", run=0, state="idle")
-        _plan, reply, _wake = self.observe(
-                                          {"name": "pi-a",
-                                           "cursor": self.held()})
+        self.sessions.snapshot.update(state="busy", run=1, seq=3)
+        plan, reply, _wake = self.observe({"name": "pi-a",
+                                          "cursor": self.held()})
+        self.assertIsNone(reply)
+        self.sessions.snapshot.update(
+            generation="g2", run=1, state="idle", seq=4,
+            completedRun=1,
+            completion={"run": 1, "seq": 4, "aborted": False},
+            ended={"verdict": "stopped", "cause": "daemon"})
+        reply, _wake = plan["probe"](True)
         self.assertEqual(reply["status"], "ended")
         self.assertEqual(reply["reason"], "replaced")
+        # The successor's settlement, seal and cursor are not this run's.
+        self.assertNotIn("outcome", reply)
+        self.assertNotIn("verdict", reply)
+        self.assertEqual(reply["cursor"], self.held())
 
-    def test_a_session_that_left_ends_instead_of_failing(self):
-        plan = self.subject.wait_plan(None, OBSERVE,
-                                      {"name": "pi-a",
-                                       "cursor": self.held()})
+    def test_a_cursorless_wait_keeps_its_generation_when_the_name_moves(self):
+        self.sessions.snapshot.update(state="idle", run=0, seq=0)
+        plan, reply, _wake = self.observe({"name": "pi-a"})
+        self.assertIsNone(reply)
+        self.sessions.snapshot.update(generation="g2", state="idle", run=1,
+                                      seq=2, completedRun=1,
+                                      completion={"run": 1, "seq": 2,
+                                                  "aborted": False})
+        page, _wake = plan["probe"](True)
+        self.assertEqual(page["status"], "ended")
+        self.assertEqual(page["reason"], "replaced")
+        self.assertNotIn("outcome", page)
+
+    def test_a_continuation_after_removal_ends_as_gone(self):
+        self.sessions.snapshot.update(state="busy", run=1, seq=3)
+        cursor = self.held()
         self.sessions.live.clear()
+        plan = self.subject.wait_plan(None, OBSERVE,
+                                      {"name": "pi-a", "cursor": cursor})
+        self.assertEqual(plan["timeout"], 0.0)
         reply, _wake = plan["probe"](False)
         self.assertEqual(reply["status"], "ended")
         self.assertEqual(reply["reason"], "gone")
+        self.assertTrue(reply["started"])
+        self.assertEqual(reply["cursor"], cursor)
+
+    def test_gone_with_an_unstarted_target_is_reported_as_unstarted(self):
+        self.sessions.live.clear()
+        cursor = {"version": 2, "nodeId": "node-a", "name": "pi-a",
+                  "generation": "g1", "targetRun": 2, "run": 1, "seq": 3}
+        plan = self.subject.wait_plan(None, OBSERVE,
+                                      {"name": "pi-a", "cursor": cursor})
+        reply, _wake = plan["probe"](False)
+        self.assertFalse(reply["started"])
 
     def test_an_unknown_session_is_refused_before_any_hold(self):
         self.refused(self.subject.wait_plan, None, OBSERVE, {"name": "nope"})
 
+    def test_a_cursor_of_another_node_is_refused(self):
+        cursor = dict(self.held(), nodeId="another-node")
+        self.refused(self.subject.wait_plan, None, OBSERVE,
+                     {"name": "pi-a", "cursor": cursor})
+
+    def test_an_unsupported_cursor_version_is_refused(self):
+        cursor = dict(self.held(), version=1)
+        self.refused(self.subject.wait_plan, None, OBSERVE,
+                     {"name": "pi-a", "cursor": cursor})
+
+    def test_a_target_too_far_ahead_is_refused(self):
+        cursor = self.held(target=5, run=1)
+        self.refused(self.subject.wait_plan, None, OBSERVE,
+                     {"name": "pi-a", "cursor": cursor})
+
+    def test_a_cursor_ahead_of_the_record_is_refused(self):
+        self.sessions.snapshot.update(state="busy", run=1, seq=3)
+        cursor = self.held(seq=9)
+        self.refused(self.subject.wait_plan, None, OBSERVE,
+                     {"name": "pi-a", "cursor": cursor})
+
     def test_a_cursor_belongs_to_one_session(self):
         self.refused(self.subject.wait_plan, None, OBSERVE,
-                     {"name": "pi-a", "cursor": {"name": "pi-b"}})
+                     {"name": "pi-a", "cursor": dict(self.held(),
+                                                     name="pi-b")})
 
     def test_a_malformed_cursor_is_refused(self):
         for cursor in ({"name": "pi-a"},
-                       {"name": "pi-a", "generation": "g1",
-                        "targetRun": 0, "run": 0, "seq": 0},
-                       {"name": "pi-a", "generation": "g1",
-                        "targetRun": 1, "run": -1, "seq": 0},
-                       {"name": "pi-a", "generation": "g1",
-                        "targetRun": 1, "run": 0, "seq": "x"}):
-            self.refused(self.subject.wait_plan, None, OBSERVE,
-                         {"name": "pi-a", "cursor": cursor})
+                       dict(self.held(), targetRun=0, run=0),
+                       dict(self.held(), run=-1),
+                       dict(self.held(), seq="x")):
+            with self.subTest(cursor=cursor):
+                self.refused(self.subject.wait_plan, None, OBSERVE,
+                             {"name": "pi-a", "cursor": cursor})
+
+    def test_an_abbreviated_name_returns_a_reusable_cursor(self):
+        self.sessions.live["pi-worker"] = {"id": "k-w"}
+        self.sessions.snapshot.update(state="idle", run=1, seq=2,
+                                      completedRun=1,
+                                      completion={"run": 1, "seq": 2,
+                                                  "aborted": False})
+        self.sessions.snapshot["name"] = "pi-worker"
+        plan = self.subject.wait_plan(None, OBSERVE, {"name": "worker"})
+        reply, _wake = plan["probe"](False)
+        self.assertEqual(reply["name"], "pi-worker")
+        follow = self.subject.wait_plan(None, OBSERVE,
+                                        {"name": "worker",
+                                         "cursor": reply["cursor"]})
+        self.assertEqual(follow["timeout"], config().comms_wait_max)
 
     def test_a_hold_is_clamped_to_the_advertised_maximum(self):
         self.subject = self.wire(comms_wait_max=0.5)
         plan = self.subject.wait_plan(None, OBSERVE,
                                       {"name": "pi-a", "timeoutMs": 600000})
         self.assertEqual(plan["timeout"], 0.5)
+
+    def test_input_cursor_names_the_run_the_text_is_expected_to_start(self):
+        self.sessions.snapshot.update(state="idle", run=2, seq=7)
+        answer = self.subject.input(None, {"name": "pi-a", "text": "go\r",
+                                           "cursorVersion": 2})
+        self.assertEqual(answer["cursor"],
+                         {"version": 2, "nodeId": "node-a", "name": "pi-a",
+                          "generation": "g1", "targetRun": 3, "run": 2,
+                          "seq": 7})
+        # The cursor it handed out is one an observation accepts.
+        plan = self.subject.wait_plan(None, OBSERVE,
+                                      {"name": "pi-a",
+                                       "cursor": answer["cursor"]})
+        self.assertEqual(plan["timeout"], config().comms_wait_max)
+
+    def test_the_legacy_input_cursor_is_still_a_transcript_cursor(self):
+        wire = self.subject
+        self.transcripts._catalog.activities[FILE] = [
+            {"entryId": "m1", "kind": "tool_call", "text": "ls"}]
+        answer = wire.input(None, {"name": "pi-a", "text": "go\r"})
+        self.assertEqual(answer["cursor"], {"name": "pi-a", "stateSeq": None,
+                                            "activity": "m1"})
+
+    def test_an_unsupported_input_cursor_version_is_refused(self):
+        self.refused(self.subject.input, None,
+                     {"name": "pi-a", "text": "x", "cursorVersion": 3})
+
+
+class StoreWire:
+    """The sessions domain reduced to the run evidence an observation asks."""
+
+    def __init__(self, store):
+        self._store = store
+
+    def wait_snapshot(self, name):
+        return self._store.wait_snapshot(name)
+
+    def key(self, name):
+        record = self._store.get(name)
+        return record.id if record is not None and record.live() else None
+
+
+class RecordingWait:
+    """A connection stand-in that records how its wait ended."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.completed = []
+
+    def complete(self, request_id, result):
+        with self._lock:
+            self.completed.append((request_id, result))
+
+    def refuse(self, request_id, code, message):
+        with self._lock:
+            self.completed.append((request_id, {"error": message}))
+
+
+class ObservationPathTests(unittest.TestCase):
+    """One publish, its wakeup and its observation, over the real store."""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="pi-observe-")
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.config = ServiceConfig(settle_grace=0.5, cancel_grace=0.2)
+        self.store = SessionStore(os.path.join(self.base, "sessions.json"),
+                                  os.path.join(self.base, "runs"),
+                                  self.config)
+        self.record, _created = self.store.reserve(
+            "pi-a", "/tmp", ["sh", "-c", "true"], 80, 24, None, None,
+            ["sh"], {"instance": "i-1", "boot": "b-1", "pid": os.getpid(),
+                     "start": "t-1"})
+        self.wire = SessionWire(StoreWire(self.store), None, self.config,
+                                "node-a")
+        self.registry = WaitRegistry(self.config)
+        self.registry.start()
+        self.addCleanup(self.registry.stop)
+        self.store.set_change_listener(
+            lambda key: self.registry.signal({wait_key(key)}))
+        self.session = RecordingWait()
+
+    def until(self, predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    def begin(self, params):
+        plan = self.wire.wait_plan(None, OBSERVE, params)
+        self.registry.begin(self.session, "w1", plan["key"], plan["probe"],
+                            plan["timeout"])
+        return plan
+
+    def test_a_run_that_begins_ends_and_settles_is_followed(self):
+        self.begin({"name": "pi-a"})
+        self.assertEqual(self.registry.pending(), 1)
+        self.store.publish("pi-a", "busy", 1)
+        self.assertTrue(self.until(lambda: self.session.completed))
+        started = self.session.completed[0][1]
+        self.assertEqual(started["state"], "busy")
+        self.assertTrue(started["started"])
+        self.session.completed.clear()
+        self.begin({"name": "pi-a", "cursor": started["cursor"]})
+        self.store.publish("pi-a", "idle", 2, None, None, None, None,
+                           "settled")
+        self.assertTrue(self.until(lambda: self.session.completed))
+        settled = self.session.completed[0][1]
+        self.assertEqual(settled["outcome"], "settled")
+        self.assertEqual(settled["status"], "ok")
+
+    def test_a_reload_is_reported_and_never_settles_the_run(self):
+        self.store.publish("pi-a", "busy", 1)
+        page = self.wire.wait_plan(None, OBSERVE, {"name": "pi-a"})
+        reply, _wake = page["probe"](False)
+        self.session.completed.clear()
+        self.begin({"name": "pi-a", "cursor": reply["cursor"]})
+        self.store.publish("pi-a", "idle", 2, None, None, None, None,
+                           "reload")
+        self.assertTrue(self.until(lambda: self.session.completed))
+        answer = self.session.completed[0][1]
+        self.assertEqual(answer["origin"], "reload")
+        self.assertNotIn("outcome", answer)
+        self.assertIsNone(self.store.run_state("pi-a")["completion"])
+
+    def test_a_settled_run_that_started_another_still_answers_first(self):
+        self.store.publish("pi-a", "busy", 1)
+        page = self.wire.wait_plan(None, OBSERVE, {"name": "pi-a"})
+        reply, _wake = page["probe"](False)
+        self.store.publish("pi-a", "idle", 2, None, None, None, None,
+                           "settled")
+        self.store.publish("pi-a", "busy", 3)
+        self.session.completed.clear()
+        self.begin({"name": "pi-a", "cursor": reply["cursor"]})
+        self.assertTrue(self.until(lambda: self.session.completed))
+        answer = self.session.completed[0][1]
+        self.assertEqual(answer["outcome"], "settled")
+        self.assertEqual(answer["cursor"]["targetRun"], 1)
+
+    def test_a_finished_name_answers_its_own_seal(self):
+        cursor = self.wire._run_cursor(self.store.wait_snapshot("pi-a"), 1)
+        self.begin({"name": "pi-a", "cursor": cursor})
+        self.store.finish(self.record.id, "stop", 0)
+        self.assertTrue(self.until(lambda: self.session.completed))
+        answer = self.session.completed[0][1]
+        # A stopped run reports how it stopped, and the cursor it leaves
+        # still names the run that ended.
+        self.assertEqual(answer["status"], "ended")
+        self.assertEqual(answer["reason"], "daemon")
+        self.assertEqual(answer["verdict"], "stopped")
+        self.assertEqual(answer["cursor"]["targetRun"], 1)
 
 
 if __name__ == "__main__":

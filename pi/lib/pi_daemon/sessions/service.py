@@ -279,6 +279,9 @@ class SessionService:
             raise ValueError("an unknown run state")
         if origin is not None and (state != "idle" or origin not in ORIGINS):
             raise ValueError("an unknown idle origin")
+        if aborted is True and (state != "idle" or
+                                origin not in (None, "settled")):
+            raise ValueError("an abort describes a settled idle state")
         record = self._record(name, live=True)
         accepted = self._store.publish(record.name, state, seq=seq, pid=pid,
                                        aborted=aborted, turn=turn,

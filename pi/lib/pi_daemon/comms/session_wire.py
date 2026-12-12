@@ -45,28 +45,25 @@ def seal_reason(seal):
     return seal.get("cause") or seal.get("verdict")
 
 
-def observation_decision(snapshot, cursor):
+def observation_decision(snapshot, generation, target):
     """What one stored snapshot says about the run being waited for.
 
-    Returns the status, the reason a run ended, the run the wait follows,
-    and the outcome that completes it. A cursor names one generation and
-    one run, so a replacement generation or a run past the retained
-    completion ends the wait instead of being attributed to the caller's.
+    The generation and the target run are fixed when the observation
+    starts, so a name that changes hands or a later run that begins while
+    a probe is out can never be read as the caller's run.
     """
-    target = max(1, int(snapshot["run"])) if cursor is None \
-        else int(cursor["targetRun"])
-    if cursor is not None and snapshot["generation"] != cursor["generation"]:
-        return "ended", REPLACED, target, None
+    if snapshot["generation"] != generation:
+        return "ended", REPLACED, None
     seal = snapshot["ended"]
     if seal:
-        return "ended", seal_reason(seal) or "ended", target, None
+        return "ended", seal_reason(seal) or "ended", None
     completion = snapshot["completion"]
     if completion and int(completion["run"]) == target:
         outcome = "aborted" if completion["aborted"] else "settled"
-        return "ok", None, target, outcome
+        return "ok", None, outcome
     if int(snapshot["completedRun"]) > target:
-        return "ended", CURSOR_EXPIRED, target, None
-    return "ok", None, target, None
+        return CURSOR_EXPIRED, CURSOR_EXPIRED, None
+    return "ok", None, None
 
 
 class SessionWire:
@@ -127,15 +124,21 @@ class SessionWire:
         text = self._text(params.get("text"), "text")
         if text is None:
             raise RpcError(INVALID_PARAMS, "text is required")
+        version = params.get("cursorVersion", 1)
+        if isinstance(version, bool) or version not in (1, 2):
+            raise RpcError(INVALID_PARAMS, "unsupported input cursor")
         # One snapshot taken before the text is typed: the generation it
         # names is the one that receives the bytes, and the run it counts
         # is the one the returned cursor follows however soon it answers.
+        legacy = self._start(name) if version == 1 else None
         snapshot = self._sessions.wait_snapshot(name)
         if snapshot is None:
             raise RpcError(INVALID_PARAMS, "no-session")
         answer = self._call(self._sessions.input_run, snapshot, text)
+        cursor = legacy if version == 1 else self._run_cursor(
+            snapshot, self._input_target(snapshot))
         return dict(answer, status="ok", nodeId=self._node_id,
-                    cursor=self._input_cursor(snapshot))
+                    cursor=cursor)
 
     def stop(self, _sender, params):
         name = self._name(params)
@@ -249,22 +252,50 @@ class SessionWire:
     # -- observing one run -------------------------------------------------
 
     def _observe_plan(self, params):
-        """One state observation, held by the registry until it changes."""
+        """One state observation, held by the registry until it changes.
+
+        The generation and the target run are taken once, from the state
+        the caller's cursor or the request itself names, so every later
+        probe reads the same run.
+        """
         name = self._name(params)
-        cursor = self._observe_cursor(params.get("cursor"), name)
-        key = self._sessions.key(name)
-        if key is None:
-            raise RpcError(INVALID_PARAMS, "no-session")
+        supplied = params.get("cursor")
+        snapshot = self._sessions.wait_snapshot(name)
         timeout = self._millis(params.get("timeoutMs"))
         if timeout is None:
             timeout = self._config.comms_wait_max
-        plan = {"name": name, "cursor": cursor}
+        timeout = min(timeout, self._config.comms_wait_max)
+        if snapshot is None:
+            if supplied is None:
+                raise RpcError(INVALID_PARAMS, "no-session")
+            return self._absent_plan(name, supplied)
+        cursor = self._observe_cursor(supplied, snapshot)
+        plan = {"name": snapshot["name"],
+                "cursor": cursor,
+                "baseline": cursor or self._run_cursor(
+                    snapshot, max(1, int(snapshot["run"]))),
+                "generation": snapshot["generation"],
+                "targetRun": max(1, int(snapshot["run"])) if cursor is None
+                else cursor["targetRun"]}
 
         def probe(expired):
             return self._observe_probe(plan, expired)
 
-        return {"key": wait_key(key), "probe": probe,
-                "timeout": min(timeout, self._config.comms_wait_max)}
+        return {"key": wait_key(snapshot["key"]), "probe": probe,
+                "timeout": timeout}
+
+    def _absent_plan(self, name, supplied):
+        """A continuation whose session left is over, not an error."""
+        cursor = self._observe_cursor(supplied, {"name": name})
+        page = {"status": "ended", "name": name, "nodeId": self._node_id,
+                "started": cursor["run"] >= cursor["targetRun"],
+                "reason": GONE, "cursor": cursor,
+                "maxWaitMs": self._max_wait_ms()}
+
+        def probe(_expired):
+            return page, None
+
+        return {"key": wait_key(name), "probe": probe, "timeout": 0.0}
 
     def _observe_probe(self, plan, expired):
         """One look at the run record, answered when it says something new.
@@ -274,14 +305,32 @@ class SessionWire:
         which is exactly what the hold waits for.
         """
         snapshot = self._sessions.wait_snapshot(plan["name"])
-        page = self._observation(plan["name"], snapshot, plan["cursor"])
-        if page["status"] == "ended" or page.get("outcome"):
+        if snapshot is None:
+            page = {"status": "ended", "name": plan["name"],
+                    "nodeId": self._node_id, "reason": GONE,
+                    "started": plan["baseline"]["run"] >= plan["targetRun"],
+                    "cursor": plan["baseline"],
+                    "maxWaitMs": self._max_wait_ms()}
+            return page, None
+        if snapshot["generation"] != plan["generation"]:
+            # The name changed hands: the successor's state, seal and cursor
+            # are not this run's evidence.
+            page = {"status": "ended", "name": plan["name"],
+                    "nodeId": self._node_id, "reason": REPLACED,
+                    "started": plan["baseline"]["run"] >= plan["targetRun"],
+                    "cursor": plan["baseline"],
+                    "maxWaitMs": self._max_wait_ms()}
+            return page, None
+        page = self._observation(plan, snapshot)
+        if page["status"] in ("ended", CURSOR_EXPIRED) or \
+                page.get("outcome"):
             return page, None
         cursor = plan["cursor"]
         if cursor is None:
             if page["started"] or page["state"] in ("busy", "waiting"):
                 return page, None
-        elif page["cursor"]["seq"] != cursor["seq"]:
+        elif page["cursor"]["seq"] > cursor["seq"] or \
+                page["cursor"]["run"] > cursor["run"]:
             return page, None
         if expired:
             page["status"] = "timed-out"
@@ -290,25 +339,15 @@ class SessionWire:
             return page, None
         return None, None
 
-    def _observation(self, name, snapshot, cursor):
+    def _observation(self, plan, snapshot):
         """The one shape a state observation is answered in."""
-        if snapshot is None:
-            return {"status": "ended", "name": name,
-                    "nodeId": self._node_id,
-                    "started": cursor is not None, "reason": GONE,
-                    "cursor": dict(cursor or {}, name=name),
-                    "maxWaitMs": self._max_wait_ms()}
-        status, reason, target, outcome = observation_decision(snapshot,
-                                                              cursor)
+        status, reason, outcome = observation_decision(
+            snapshot, plan["generation"], plan["targetRun"])
         page = {"status": status, "name": snapshot["name"],
                 "nodeId": self._node_id, "state": snapshot["state"],
                 "origin": snapshot["origin"],
-                "started": snapshot["run"] >= target,
-                "cursor": {"name": snapshot["name"],
-                           "generation": snapshot["generation"],
-                           "targetRun": target,
-                           "run": snapshot["run"],
-                           "seq": snapshot["seq"]},
+                "started": int(snapshot["run"]) >= plan["targetRun"],
+                "cursor": self._run_cursor(snapshot, plan["targetRun"]),
                 "maxWaitMs": self._max_wait_ms()}
         if outcome:
             page["outcome"] = outcome
@@ -321,24 +360,35 @@ class SessionWire:
             page["exit"] = seal.get("exit")
         return page
 
-    def _input_cursor(self, snapshot):
-        """The run a caller's text starts, from the state it was typed in."""
-        running = snapshot["state"] in ("busy", "waiting")
-        return {"name": snapshot["name"],
+    def _run_cursor(self, snapshot, target):
+        """One observation cursor, naming the run it follows."""
+        return {"version": 2, "nodeId": self._node_id,
+                "name": snapshot["name"],
                 "generation": snapshot["generation"],
-                "targetRun": max(1, snapshot["run"] + (0 if running else 1)),
-                "run": snapshot["run"],
-                "seq": snapshot["seq"]}
+                "targetRun": target, "run": int(snapshot["run"]),
+                "seq": int(snapshot["seq"])}
+
+    def _input_target(self, snapshot):
+        """The run the caller's text is expected to start or carry on."""
+        if snapshot["state"] in ("busy", "waiting"):
+            return max(1, int(snapshot["run"]))
+        return max(1, int(snapshot["run"]) + 1)
 
     def _max_wait_ms(self):
         return int(self._config.comms_wait_max * 1000)
 
-    def _observe_cursor(self, value, name):
+    def _observe_cursor(self, value, snapshot):
+        """One validated observation cursor, against the record it names."""
         if value is None:
             return None
+        name = snapshot["name"]
         if not isinstance(value, dict) or value.get("name") != name:
             raise RpcError(INVALID_PARAMS, "a cursor belongs to one session")
-        cursor = {"name": name,
+        if value.get("version") != 2:
+            raise RpcError(INVALID_PARAMS, "unsupported observation cursor")
+        if value.get("nodeId") != self._node_id:
+            raise RpcError(INVALID_PARAMS, "a cursor belongs to one node")
+        cursor = {"version": 2, "nodeId": self._node_id, "name": name,
                   "generation": value.get("generation")}
         if not isinstance(cursor["generation"], str) or \
                 not cursor["generation"]:
@@ -353,6 +403,12 @@ class SessionWire:
             cursor[field] = number
         if cursor["targetRun"] < 1:
             raise RpcError(INVALID_PARAMS, "cursor.targetRun must be a run")
+        if cursor["targetRun"] > cursor["run"] + 1:
+            raise RpcError(INVALID_PARAMS, "cursor.targetRun is too far ahead")
+        if cursor["generation"] == snapshot.get("generation") and (
+                cursor["run"] > int(snapshot.get("run") or 0) or
+                cursor["seq"] > int(snapshot.get("seq") or 0)):
+            raise RpcError(INVALID_PARAMS, "cursor is ahead of the run")
         return cursor
 
     # -- validation --------------------------------------------------------

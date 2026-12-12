@@ -501,7 +501,7 @@ class StoreTests(unittest.TestCase):
         self.store.publish("pi-a", "idle", 1, None, None, None, None,
                            "settled")
         self.store.finish(record.id, "stop", 0)
-        self.assertEqual(heard[:3], [record.id, record.id, record.id])
+        self.assertEqual(heard, [record.id] * 4)
 
     def test_a_failing_listener_never_breaks_a_publish(self):
         def broken(key):
@@ -510,6 +510,23 @@ class StoreTests(unittest.TestCase):
         self.store.set_change_listener(broken)
         reserve(self.store)
         self.assertTrue(self.store.publish("pi-a", "busy"))
+
+    def test_a_duplicate_settlement_keeps_the_first_completion(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy")
+        self.store.publish("pi-a", "idle", 1, None, True, None, None,
+                           "settled")
+        self.store.publish("pi-a", "idle", 2, None, False, None, None,
+                           "settled")
+        state = self.store.run_state("pi-a")
+        self.assertEqual(state["completedRun"], 1)
+        self.assertTrue(state["completion"]["aborted"])
+
+    def test_a_publish_from_an_unknown_pid_is_refused(self):
+        reserve(self.store)
+        self.assertFalse(self.store.publish("pi-a", "busy", 1, 999999,
+                                            None, None, None, None))
+        self.assertEqual(self.store.run_state("pi-a")["run"], 0)
 
     def test_a_finish_seals_the_run_and_keeps_the_record(self):
         record, _ = reserve(self.store)

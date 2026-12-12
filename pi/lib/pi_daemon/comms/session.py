@@ -148,8 +148,9 @@ class CommsSession:
         return None
 
     def _session_wait(self, request, method):
-        """Register a held session wait. A request without a cursor answers
-        at once."""
+        """Register a held session wait. A first observation answers at
+        once unless the peer has nothing to report yet, and a continuation
+        holds until its run moves."""
         plan = self._operations.wait_plan(self._agent, method,
                                           self._params(request))
         try:

@@ -274,6 +274,7 @@ class StubSessionWire:
 
     def __init__(self):
         self.key = "k-1"
+        self.changed = False
         self.looks = 0
         self.seen = []
 
@@ -286,13 +287,23 @@ class StubSessionWire:
         cursor = params.get("cursor")
         timeout = min(1.0, float(params.get("timeoutMs", 1000)) / 1000.0)
 
-        def probe(_expired):
+        def probe(expired):
             self.looks += 1
-            if cursor is None or self.looks > 1:
+            if cursor is None or self.changed:
                 return {"status": "ok", "outcome": "settled", "name": name,
                         "nodeId": NODE, "started": True,
-                        "cursor": {"name": name, "generation": "g1",
+                        "cursor": {"version": 2, "nodeId": NODE,
+                                   "name": name, "generation": "g1",
                                    "targetRun": 1, "run": 1, "seq": 1},
+                        "maxWaitMs": 1000}, None
+            if expired:
+                # A deadline on an unchanged run is a timeout, never a
+                # settlement: only the change can answer this way.
+                return {"status": "timed-out", "name": name, "nodeId": NODE,
+                        "started": True,
+                        "cursor": {"version": 2, "nodeId": NODE,
+                                   "name": name, "generation": "g1",
+                                   "targetRun": 1, "run": 1, "seq": 0},
                         "maxWaitMs": 1000}, None
             return None, None
 
@@ -708,6 +719,7 @@ class SessionObserveTests(SocketCase):
             client.receive()), daemon=True)
         reader.start()
         time.sleep(0.1)
+        self.wire.changed = True
         self.harness.service.session_changed(self.wire.key)
         reader.join(5.0)
         self.assertEqual(len(answers), 1)

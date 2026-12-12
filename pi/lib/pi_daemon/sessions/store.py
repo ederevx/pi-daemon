@@ -379,6 +379,9 @@ class SessionStore:
             self._handoffs.pop(name, None)
             self._open_run_state(record, previous, now)
             self._write_document()
+        # The name left its former generation as well: a wait bound to that
+        # record learns it was replaced.
+        self._changed(displaced[1])
         self._changed(record.id)
         return record, True
 
@@ -453,7 +456,7 @@ class SessionStore:
             current = self._run_states.get(record.id)
             if current is None:
                 return None
-            if pid is not None and record.pid() and int(pid) != record.pid():
+            if pid is not None and int(pid) != record.pid():
                 return None
             if seq is not None and current.get("seq") is not None \
                     and int(seq) < int(current["seq"]):
@@ -472,7 +475,7 @@ class SessionStore:
             current["origin"] = origin if state == "idle" else None
             if state == "idle" and origin == "settled":
                 completed = int(current.get("run") or 0)
-                if completed > 0:
+                if completed > int(current.get("completedRun") or 0):
                     current["completedRun"] = completed
                     current["completion"] = {
                         "run": completed,
@@ -626,6 +629,7 @@ class SessionStore:
             self._remove_run_state(key)
             self._write_document()
         self._changed(key)
+        self._changed(old_key)
         return True
 
     def prune_records(self, files):
@@ -635,17 +639,21 @@ class SessionStore:
         the batch lands in one registry write.
         """
         gone = set(files)
+        removed = []
         with self._lock:
             doomed = [(name, record)
                       for name, record in self._sessions.items()
                       if not record.live()
                       and self.file_of(name) in gone
                       and not os.path.isfile(self.file_of(name))]
-            if not doomed:
-                return 0
-            return self._drop_locked(
-                [name for name, _record in doomed],
-                [record.id for _name, record in doomed])
+            if doomed:
+                self._drop_locked(
+                    [name for name, _record in doomed],
+                    [record.id for _name, record in doomed])
+                removed = [record.id for _name, record in doomed]
+        for key in removed:
+            self._changed(key)
+        return len(removed)
 
     def prune_expired(self, now=None, preserve_file=None):
         """Drop stopped records and closed run states past the store window.
@@ -674,7 +682,10 @@ class SessionStore:
                 self._drop_locked([record.name for record in doomed],
                                   [record.id for record in doomed])
             self._reclaim_run_files_locked(cutoff)
-            return len(doomed)
+            removed = [record.id for record in doomed]
+        for key in removed:
+            self._changed(key)
+        return len(removed)
 
     def _expired_locked(self, record, cutoff):
         # The in-memory run states are empty again after a restart; the run

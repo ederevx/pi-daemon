@@ -1385,6 +1385,14 @@ def cmd_state(args, client):
 		usage_error("state takes a session name and busy|idle|waiting")
 	if rest[1] not in ("busy", "idle", "waiting"):
 		usage_error("state must be busy, idle, or waiting")
+	# An origin says why a run went idle, and an abort describes the run a
+	# settled idle finished: neither means anything on a working state, and
+	# the daemon would have to refuse the pair after the fact.
+	if origin is not None and rest[1] != "idle":
+		usage_error("--origin describes an idle state only")
+	if aborted and (rest[1] != "idle" or
+	                origin not in (None, "settled")):
+		usage_error("--aborted describes a settled idle state only")
 	session = session_name(rest[0])
 	req = {"cmd": "state", "name": session, "state": rest[1]}
 	if seq is not None:
