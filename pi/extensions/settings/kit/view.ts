@@ -4,10 +4,11 @@
  * One responsibility: render the presenter's rows through pi's own
  * two-column SettingsList (padded label | current value, the selected
  * row's description below) framed by DynamicBorder, and forward keyboard
- * input to the list. Rows are flat: the standard forbids heading rows, so
- * related options sit together under one label prefix and search reaches
- * every one of them. Pure presentation: it owns no persistence and reports
- * accepted in-place changes to the caller's callback.
+ * input to the list. A group's parent row opens its members as a nested
+ * list; the view owns that child, passes it this list's change handler, and
+ * refreshes the parent's summary when it closes. Pure presentation: it owns
+ * no persistence and reports accepted in-place changes to the caller's
+ * callback.
  */
 
 import {

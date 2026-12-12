@@ -1,6 +1,6 @@
 /** The settings kit — settings file store.
  *
- * One responsibility: own the `piDaemon` namespace of pi's settings.json,
+ * One responsibility: own the declared namespace of pi's settings.json,
  * using SettingsDocument for path, parse and atomic replacement. The agent
  * directory is resolved per call (never cached), so tests and one-off runs
  * can redirect it through PI_CODING_AGENT_DIR.
@@ -27,7 +27,7 @@ export class SettingsStore {
 		return this.document.load(file);
 	}
 
-	/** The `piDaemon` section, {} when absent or unreadable. */
+	/** The namespace's section, {} when absent or unreadable. */
 	section(): Record<string, unknown> {
 		const settings = this.load();
 		const value = settings ? settings[this.namespace] : undefined;
@@ -74,7 +74,7 @@ export class SettingsStore {
 		}
 	}
 
-	/** Delete the whole `piDaemon` namespace, preserving every other
+	/** Delete the whole namespace, preserving every other
 	 *  top-level key, the file mode, and the atomic write path. Throws,
 	 *  writing nothing, when the file cannot be parsed. */
 	reset(): void {

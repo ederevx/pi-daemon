@@ -73,7 +73,7 @@ export class SettingsEditor {
 		return checked;
 	}
 
-	/** Delete the stored `piDaemon` overrides, reporting the outcome. */
+	/** Delete the stored namespace overrides, reporting the outcome. */
 	restoreDefaults(notify: Notify = this.notify): void {
 		try {
 			this.store.reset();

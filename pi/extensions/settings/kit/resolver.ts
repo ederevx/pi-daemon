@@ -1,4 +1,4 @@
-/** pi-daemon — one declaration's source precedence. */
+/** The settings kit — one declaration's source precedence. */
 
 import { SettingCodec } from "./codec.ts";
 import { SettingsStore } from "./store.ts";

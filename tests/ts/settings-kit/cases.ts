@@ -326,6 +326,37 @@ export function kitCases(): Array<[string, () => void | Promise<void>]> {
 				{ key: "kit", product: "kit" },
 				[spec({ group: "g" })], []));
 		}],
+		["a grouped editor is the open pane and closing refreshes the parent", () => {
+			let value = 1;
+			let finish: ((v?: string) => void) | undefined;
+			const pane = { render: () => [], handleInput: () => {},
+				invalidate: () => {} };
+			const specs = [{ id: "n", label: "N", description: "",
+				kind: "number" as const, defaultValue: 1, group: "g" }];
+			const entries = specs.map((row) => ({ spec: row,
+				resolve: () => ({ value, pinned: false }) }));
+			const editor = {
+				input: (_s: unknown, _c: string, done: (v?: string) => void) => {
+					finish = done;
+					return pane;
+				},
+				restoreDefaults: () => {}, confirmRestore: () => {},
+				apply: () => ({ label: "" }),
+			};
+			const dock = new SettingsDock(editor as never,
+				{ key: "kit", product: "kit" }, specs,
+				[{ id: "g", label: "Group", description: "Members" }]);
+			const view = new SettingsDockView(dock.rows(() => entries),
+				{ fg: (_c, t) => t }, () => {}, () => {}, () => {},
+				new Map([["n", "g"]]));
+			view.activate("n");
+			assert.equal(view.openPane(), pane);
+			value = 2;
+			finish!("2");
+			view.handleInput("\x1b");
+			assert.match(view.render(80).join("\n"), /1 changed/);
+			assert.equal(view.openPane(), undefined);
+		}],
 		["the view keeps pi's visible-row cap", () => {
 			assert.equal(SettingsDockView.VISIBLE_ROWS, 10);
 			assert.equal(SettingsDockView.ACTIVATE_KEY, " ");

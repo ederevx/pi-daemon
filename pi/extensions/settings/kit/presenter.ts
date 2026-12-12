@@ -1,8 +1,8 @@
 /**
  * The settings kit — the presenter a product's settings command installs.
  *
- * One composition: one store, one declaration list, one resolver, one
- * editor and one dock. Everything product-specific arrives as the
+ * One composition: one store, one declaration list, one resolver per read of specs(),
+ * one editor and one dock. Everything product-specific arrives as the
  * namespace the caller declares.
  */
 
@@ -40,7 +40,6 @@ export type {
 export class SettingsPresenter {
 	private readonly store: SettingsStore;
 	private readonly declarations: SettingSpec[];
-	private readonly resolver: SettingResolver;
 	private readonly editor: SettingsEditor;
 	private readonly dock: SettingsDock;
 
@@ -55,12 +54,11 @@ export class SettingsPresenter {
 	) {
 		this.store = store;
 		this.declarations = [...file.settings];
-		this.resolver = new SettingResolver(this.declarations);
 		const notify: Notify = (message) =>
 			console.error(`${file.namespace.product}-settings: ${message}`);
 		this.editor = new SettingsEditor(store, notify, (spec) => {
 			if (spec.floorOf === undefined) return undefined;
-			const floor = this.resolver.resolve(spec.floorOf,
+			const floor = this.resolver().resolve(spec.floorOf,
 				() => this.store.section()).value;
 			return typeof floor === "number" ? floor : undefined;
 		}, file.namespace.product);
@@ -127,11 +125,15 @@ export class SettingsPresenter {
 		return SettingsStore.lookup(section, key);
 	}
 
-	/** Bind each declared spec to the shared resolver. */
+	/** A resolver over the current specs(), so an override reaches every
+	 *  reader, including the editor's dependent-floor check. */
+	private resolver(): SettingResolver {
+		return new SettingResolver(this.specs());
+	}
+
 	private entries(): SettingEntry[] {
-		const specs = this.specs();
-		const resolver = new SettingResolver(specs);
-		return specs.map((spec) => ({
+		const resolver = this.resolver();
+		return this.specs().map((spec) => ({
 			spec,
 			resolve: () => resolver.resolve(spec.id,
 				() => this.store.section()),
