@@ -1,7 +1,7 @@
 /**
  * pi-daemon — the settings dock.
  *
- * One responsibility: turn catalogue entries into rows and present them in
+ * One responsibility: turn resolved entries into rows and present them in
  * pi's settings view or the non-TUI listing. It owns no policy decision and
  * no persistence.
  */

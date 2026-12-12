@@ -28,7 +28,7 @@ const daemon = (
 	description: string,
 	kind: "flag" | "number",
 	defaultValue: boolean | number,
-	env: string,
+	env: string | undefined,
 	extra: Partial<SettingSpec> = {},
 ): SettingSpec => ({
 	id,
@@ -37,7 +37,7 @@ const daemon = (
 	key: id,
 	kind,
 	defaultValue,
-	env,
+	...(env === undefined ? {} : { env }),
 	...(kind === "number" ? { integer: true } : {}),
 	...extra,
 });
@@ -53,7 +53,7 @@ export const DAEMON_SETTINGS: readonly SettingSpec[] = Object.freeze([
 		{ max: STORE_RETENTION_MAX_HOURS }),
 	daemon("reloadSignalGraceSeconds", "Reload signal grace (seconds)",
 		"Wait for an in-session reload signal before typing /reload",
-		"number", 2, "PI_PTYD_RELOAD_SIGNAL_GRACE"),
+		"number", 2, "PI_PTYD_RELOAD_SIGNAL_GRACE", { min: 1 }),
 	{
 		id: "offload.enabled", label: "Offload enabled",
 		description: "Enable bash offloading", key: "offload.enabled",
@@ -93,20 +93,20 @@ export const DAEMON_SETTINGS: readonly SettingSpec[] = Object.freeze([
 	},
 	daemon("comms.previewChars", "Preview length (characters)",
 		"The collapsed one-line preview's length; at least 12 characters",
-		"number", 96, "", { floor: 12 }),
+		"number", 96, undefined, { floor: 12 }),
 	daemon("comms.waitUpdateSeconds", "Wait update interval (seconds)",
 		"How often a foreground wait refreshes its tool window",
-		"number", 1, "", {
+		"number", 1, undefined, {
 			floor: 1,
 			legacyKeys: [{ key: "comms.waitUpdateMs", convert: secondsFromLegacy }],
 		}),
 	daemon("comms.holdSeconds", "Receive hold (seconds)",
 		"How long a receive call holds before returning; 0 returns at once",
-		"number", 60, "", {
+		"number", 60, undefined, {
 			legacyKeys: [{ key: "comms.holdMs", convert: secondsFromLegacy }],
 		}),
 	daemon("comms.retryInitialSeconds", "Initial retry delay (seconds)",
-		"The receiver's first delay after a failing hold", "number", 1, "",
+		"The receiver's first delay after a failing hold", "number", 1, undefined,
 		{
 			floor: 1,
 			legacyKeys: [{

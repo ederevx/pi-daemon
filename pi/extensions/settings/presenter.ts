@@ -1,9 +1,8 @@
 /**
  * pi-daemon — settings dock presenter.
  *
- * The composition `/daemon-settings` installs: one store, one catalogue,
- * one editor and one dock. Every default and decision is owned by a policy;
- * the public surface remains the one existing callers import.
+ * The composition `/daemon-settings` installs: one store, one declaration
+ * list, one resolver, one editor and one dock.
  */
 
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -73,6 +72,17 @@ export class DaemonSettingsPresenter {
 
 	/** Persist one accepted row value, or report why it was rejected. */
 	apply(id: string, value: string): ApplyResult {
+		const spec = this.specs().find((candidate) => candidate.id === id);
+		if (spec?.floorOf !== undefined) {
+			const floor = this.resolver.resolve(
+				spec.floorOf, () => this.store.section()).value;
+			const parsed = Number(value);
+			if (typeof floor === "number" && Number.isFinite(parsed)
+				&& parsed < floor) {
+				return { error: `${spec.label}: enter a value of at least ` +
+					`${floor}` };
+			}
+		}
 		return this.editor.apply(id, value, () => this.entries());
 	}
 

@@ -21,6 +21,10 @@ export interface SettingSpec {
 	max?: number;
 	/** A numeric row's lower bound: the runtime clamps up to it. */
 	floor?: number;
+	/** A value below this is invalid, not clamped. */
+	min?: number;
+	/** Convert an environment value into the row's unit. */
+	envConvert?: (raw: string) => number | null;
 	/** Never below another row's effective value. */
 	floorOf?: string;
 	/** Stored keys that predate the canonical one, read in order. */

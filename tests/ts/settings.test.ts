@@ -1177,6 +1177,7 @@ test("settings: the dock shows the value the runtime uses", async () => {
 		[{ offload: { enabled: "false" } }, "offload.enabled", false],
 		[{ offload: { enabled: "0" } }, "offload.enabled", false],
 		[{ offload: { enabled: "no" } }, "offload.enabled", false],
+		[{ remoteGuard: { enabled: "false" } }, "remoteGuard.enabled", false],
 		[{ comms: { holdMs: 1500 } }, "comms.holdSeconds", 2],
 		[{ comms: { previewChars: 5 } }, "comms.previewChars", 12],
 		[{ comms: { retryInitialSeconds: 10, retryMaxSeconds: 5 } },
@@ -1191,6 +1192,8 @@ test("settings: the dock shows the value the runtime uses", async () => {
 				.find((candidate) => candidate.id === id)!;
 			const runtime = id === "offload.enabled"
 				? new OffloadPolicy(new SettingsStore()).enabled()
+				: id === "remoteGuard.enabled"
+				? new RemotePolicy(new SettingsStore()).enabled()
 				: id === "gcIdleHours"
 					? DaemonPolicy.resolve(id,
 						() => (section as Record<string, unknown>)).value
@@ -1200,6 +1203,22 @@ test("settings: the dock shows the value the runtime uses", async () => {
 			assertEq(row.value, String(runtime),
 				`${id} shows the runtime value`);
 			assertEq(row.value, String(expected), `${id} effective value`);
+		});
+	}
+	for (const [raw, expected] of [["0", true], ["disabled", true],
+		["off", false]] as Array<[string, boolean]>) {
+		await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir,
+			PI_DELEGATION_GATE: raw }, () => {
+			writeFileSync(file, JSON.stringify({ piDaemon: {} }) + "\n");
+			const row = new DaemonSettingsPresenter().rows()
+				.find((candidate) => candidate.id === "delegation.enabled")!;
+			assertEq(row.value, String(expected),
+				`PI_DELEGATION_GATE=${raw} shows the runtime value`);
+			assertEq(new DelegationPolicy(new SettingsStore()).enabled(),
+				expected, `PI_DELEGATION_GATE=${raw} runtime`);
+			assertEq(row.description,
+				"Require a delegation assessment before implementation " +
+				"tools. Read-only, set by PI_DELEGATION_GATE.");
 		});
 	}
 });

@@ -67,6 +67,11 @@ export class SettingCodec {
 			return { error: `${spec.label}: enter a value no greater than ` +
 				`${spec.max}` };
 		}
+		if (spec.min !== undefined && typeof parsed === "number"
+			&& parsed < spec.min) {
+			return { error: `${spec.label}: enter a value of at least ` +
+				`${spec.min}` };
+		}
 		if (spec.floor !== undefined && typeof parsed === "number"
 			&& parsed < spec.floor) {
 			return { error: `${spec.label}: enter a value of at least ` +

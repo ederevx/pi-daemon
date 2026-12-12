@@ -28,19 +28,25 @@ export class SettingResolver {
 			if (name === undefined) continue;
 			const raw = process.env[name];
 			if (raw === undefined || raw === "") continue;
-			const value = SettingResolver.decode(spec, raw, true);
+			const converted = spec.envConvert !== undefined
+				? spec.envConvert(raw) : raw;
+			const value = SettingResolver.decode(spec, converted, true);
 			if (value !== null) {
 				return { value, pinned: true, pinnedBy: name };
 			}
 		}
-		const section = readSection();
-		const stored = SettingsStore.lookup(section, spec.key);
+		let section: Record<string, unknown> | undefined;
+		const read = (): Record<string, unknown> => {
+			section ??= readSection();
+			return section;
+		};
+		const stored = SettingsStore.lookup(read(), spec.key);
 		const value = stored === undefined || stored === ""
 			? null : SettingResolver.decode(spec, stored, false);
-		const found = value !== null ? value : SettingResolver.legacy(spec, section);
+		const found = value !== null ? value : SettingResolver.legacy(spec, read());
 		const base = found !== null ? found : spec.defaultValue;
 		return {
-			value: this.clamp(spec, base, readSection),
+			value: this.clamp(spec, base, read),
 			pinned: false,
 		};
 	}
@@ -67,6 +73,10 @@ export class SettingResolver {
 		if (parsed === null) return null;
 		if (spec.integer && typeof parsed === "number"
 			&& !Number.isSafeInteger(parsed)) {
+			return null;
+		}
+		if (spec.min !== undefined && typeof parsed === "number"
+			&& parsed < spec.min) {
 			return null;
 		}
 		return SettingCodec.withinUpperBound(parsed, spec.max) ? parsed : null;
