@@ -29,6 +29,7 @@ export class SettingsEditor {
 		/** The effective floor another row sets, when this row has one. */
 		private readonly floorFor: (spec: SettingSpec) => number | undefined =
 			() => undefined,
+		private readonly product: string = "pi-daemon",
 	) {}
 
 	/** Persist one accepted row value, or report why it was rejected. An
@@ -41,7 +42,7 @@ export class SettingsEditor {
 	): ApplyResult {
 		const entry = readEntries().find((candidate) =>
 			candidate.spec.id === id);
-		if (!entry) return { error: `unknown pi-daemon setting: ${id}` };
+		if (!entry) return { error: `unknown ${this.product} setting: ${id}` };
 		const { spec } = entry;
 		if (entry.resolve().pinned) {
 			return { error: `${spec.label} is set by the environment and is ` +
@@ -77,7 +78,7 @@ export class SettingsEditor {
 	restoreDefaults(notify: Notify = this.notify): void {
 		try {
 			this.store.reset();
-			notify("Restored pi-daemon default configuration; options pinned " +
+			notify(`Restored ${this.product} default configuration; options pinned ` +
 				"by an environment variable still win.", "info");
 		} catch (err) {
 			notify(err instanceof Error ? err.message : String(err), "error");

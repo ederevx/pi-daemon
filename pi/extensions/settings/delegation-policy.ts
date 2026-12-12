@@ -8,7 +8,7 @@
  */
 
 import { declaration } from "./declarations.ts";
-import { SettingResolver } from "./setting-source.ts";
+import { SettingResolver } from "./kit/resolver.ts";
 import { SettingsStore } from "./store.ts";
 
 const RESOLVER = new SettingResolver([

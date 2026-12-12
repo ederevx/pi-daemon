@@ -35,16 +35,16 @@ import { DaemonPolicy } from "../../pi/extensions/settings/daemon-policy.ts";
 import {
 	DelegationPolicy,
 } from "../../pi/extensions/settings/delegation-policy.ts";
-import { SettingResolver } from "../../pi/extensions/settings/setting-source.ts";
+import { SettingResolver } from "../../pi/extensions/settings/kit/resolver.ts";
 import { DAEMON_SETTINGS } from "../../pi/extensions/settings/declarations.ts";
-import { SettingsEditor } from "../../pi/extensions/settings/editor.ts";
+import { SettingsEditor } from "../../pi/extensions/settings/kit/editor.ts";
 import { OffloadPolicy } from "../../pi/extensions/settings/offload-policy.ts";
 import { RemotePolicy } from "../../pi/extensions/settings/remote-policy.ts";
 import {
 	CommsPolicy,
 	COMMS_FLOORS,
 } from "../../pi/extensions/settings/comms-policy.ts";
-import { SettingCodec } from "../../pi/extensions/settings/codec.ts";
+import { SettingCodec } from "../../pi/extensions/settings/kit/codec.ts";
 import type { DaemonSettingsView } from "../../pi/extensions/settings/view.ts";
 import { default as factory } from "../../pi/extensions/daemon.ts";
 

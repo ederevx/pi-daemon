@@ -12,9 +12,9 @@ import {
 	test,
 	withEnv,
 } from "./harness.ts";
-import { SettingCodec } from "../../pi/extensions/settings/codec.ts";
+import { SettingCodec } from "../../pi/extensions/settings/kit/codec.ts";
 import { DAEMON_SETTINGS } from "../../pi/extensions/settings/declarations.ts";
-import { SettingResolver } from "../../pi/extensions/settings/setting-source.ts";
+import { SettingResolver } from "../../pi/extensions/settings/kit/resolver.ts";
 
 interface ParityCase {
 	name: string;

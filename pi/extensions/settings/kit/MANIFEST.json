@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "files": {
+    "codec.ts": "8456fa44d744cb99a38c5f561bfc8e53fedb4f82160ba5eb88cd8cd8f0ba4ece",
+    "declaration-file.ts": "57fb5cf48c9cc0087076bc667a2f4ad9d36f4ce454bfcd23fd7d6aefa3002f5b",
+    "dock.ts": "e5fb9bfb48eebc9db70c68b7e23e0d79357702d1b7de9185923c2c032ae21f68",
+    "editor.ts": "648b15f3a574f7cb9bf6072f8528c82383b18e773630719437cc488e617cf9fa",
+    "presenter.ts": "611b2f1ddd932cb0aa1fd3af7125928d68fb3fba8cd6a3096babe6426bb6c570",
+    "resolver.ts": "9c88761624f497888200d9cda7948649a6a65fa8cc4b3b67f105a434fda9cb35",
+    "store.ts": "948a727bcaa6f0b1479522ee32b8523a22aa86b7cf68f62750f05fcac001202d",
+    "types.ts": "8b80160a6936a7823ea3d1938b19884094eff577286211c5ad9ca56faf6b8183",
+    "view.ts": "63d32cf7c27a156bd933679306e628e1c51721921b23183fa854105cd9ac4175"
+  },
+  "cases": "a59d179c522ab1096c9e4fae3c4918d484aa0cb86d522940869a636884fcf683"
+}

@@ -8,7 +8,7 @@
  */
 
 import { DAEMON_SETTINGS, declaration } from "./declarations.ts";
-import { SettingResolver } from "./setting-source.ts";
+import { SettingResolver } from "./kit/resolver.ts";
 
 const OWNED = DAEMON_SETTINGS.filter((spec) => spec.service !== undefined);
 

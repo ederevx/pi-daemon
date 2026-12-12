@@ -12,7 +12,7 @@ import {
 	declaration,
 	secondsFromLegacy,
 } from "./declarations.ts";
-import { SettingResolver } from "./setting-source.ts";
+import { SettingResolver } from "./kit/resolver.ts";
 import { SettingsStore } from "./store.ts";
 
 /** The comms surface's effective settings, in whole seconds. */

@@ -5,6 +5,12 @@ import type { Component } from "@earendil-works/pi-tui";
 /** The value shape a row edits, and how a submitted string is parsed. */
 export type SettingKind = "flag" | "number" | "text" | "list";
 
+/** The top-level settings namespace and the product name users see. */
+export interface SettingsNamespace {
+	key: string;
+	product: string;
+}
+
 /** One variable that can supply a row, and the unit it arrives in. */
 export interface SettingEnv {
 	name: string;

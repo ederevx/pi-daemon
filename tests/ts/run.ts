@@ -37,6 +37,7 @@ if (missing.length > 0) {
   await import("./remote-guard.test.ts");
   await import("./settings.test.ts");
   await import("./settings.test.ts");
+  await import("./settings-kit.test.ts");
   await import("./settings-parity.test.ts");
   await import("./settings-parity.test.ts");
   await import("./provisioning.test.ts");

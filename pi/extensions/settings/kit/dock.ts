@@ -17,21 +17,24 @@ import type {
 	SettingRow,
 	SettingsChange,
 } from "./types.ts";
-import { DaemonSettingsView } from "./view.ts";
+import { SettingsDockView } from "./view.ts";
 
 export class SettingsDock {
-	static readonly stderrNotify: Notify = (message) => {
-		console.error(`pi-daemon-settings: ${message}`);
-	};
+	readonly stderrNotify: Notify;
 
 	constructor(
 		private readonly editor: SettingsEditor,
-	) {}
+		private readonly namespace: SettingsNamespace,
+	) {
+		this.stderrNotify = (message) => {
+			console.error(`${namespace.product}-settings: ${message}`);
+		};
+	}
 
 	/** Every row in dock order, then the trailing restore action. */
 	rows(
 		buildEntries: () => SettingEntry[],
-		notify: Notify = SettingsDock.stderrNotify,
+		notify: Notify = this.stderrNotify,
 		restore: (notify: Notify) => void =
 			(target) => this.editor.restoreDefaults(target),
 	): SettingRow[] {
@@ -52,17 +55,17 @@ export class SettingsDock {
 	): Promise<void> {
 		const notify: Notify = ui?.notify
 			? (message, kind) => ui.notify(message, kind)
-			: SettingsDock.stderrNotify;
+			: this.stderrNotify;
 		const rows = build(notify);
 		if (mode === "tui" && typeof ui?.custom === "function") {
 			try {
 				await ui.custom((_tui, theme, _keybindings, done) =>
-					new DaemonSettingsView(rows, theme, onChange,
+					new SettingsDockView(rows, theme, onChange,
 						() => done(undefined), notify));
 				return;
 			} catch (err) {
 				const reason = err instanceof Error ? err.message : String(err);
-				notify(`pi-daemon: settings presentation failed: ${reason}` +
+				notify(`${this.namespace.product}: settings presentation failed: ${reason}` +
 					`\n\n${this.listing(rows)}`, "error");
 				return;
 			}
@@ -106,7 +109,7 @@ export class SettingsDock {
 		return {
 			id: "restoreDefaults",
 			label: "Restore default configuration",
-			description: "Delete the stored piDaemon overrides and return " +
+			description: `Delete the stored ${this.namespace.key} overrides and return ` +
 				"every option to its built-in default. Options pinned by an " +
 				"environment variable still win.",
 			value: "",
@@ -122,7 +125,7 @@ export class SettingsDock {
 
 	/** The rows as a plain listing, shared by stderr and the failure notice. */
 	private listing(rows: SettingRow[]): string {
-		return "pi-daemon-settings:\n  "
+		return `${this.namespace.product}-settings:\n  `
 			+ rows.map((row) => SettingCodec.formatRow(row))
 				.join("\n  ");
 	}
