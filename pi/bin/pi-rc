@@ -1360,6 +1360,8 @@ def cmd_state(args, client):
 				pid = int(args[i + 1])
 			except ValueError:
 				usage_error("--pid takes an integer")
+			if pid <= 0:
+				usage_error("--pid names a process, so it is positive")
 			i += 2
 			continue
 		if args[i] == "--aborted":

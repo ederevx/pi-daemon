@@ -25,6 +25,7 @@ from pi_daemon.comms.session_wire import (  # noqa: E402
 from pi_daemon.comms.wait_registry import WaitRegistry  # noqa: E402
 from pi_daemon.config import ServiceConfig  # noqa: E402
 from pi_daemon.sessions.store import SessionStore  # noqa: E402
+from isolation import host_scratch  # noqa: E402
 from pi_daemon.sessions.error import SessionError  # noqa: E402
 from pi_daemon.transcripts.error import CatalogError  # noqa: E402
 from pi_daemon.transport.rpc_codec import INVALID_PARAMS, RpcError  # noqa: E402
@@ -776,6 +777,48 @@ class ObserveTests(WireCase):
     def test_an_unknown_session_is_refused_before_any_hold(self):
         self.refused(self.subject.wait_plan, None, OBSERVE, {"name": "nope"})
 
+    def test_a_continuation_after_replacement_keeps_its_generation(self):
+        cursor = self.held(generation="g1", target=1, run=1, seq=3)
+        self.sessions.snapshot.update(
+            generation="g2", state="idle", run=1, seq=5,
+            completedRun=1,
+            completion={"run": 1, "seq": 5, "aborted": False})
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": cursor})
+        # The successor settled its own run 1; that is not this run's.
+        self.assertEqual(reply["status"], "ended")
+        self.assertEqual(reply["reason"], "replaced")
+        self.assertEqual(reply["cursor"], cursor)
+        for field in ("state", "origin", "outcome", "verdict", "signal",
+                      "exit"):
+            self.assertNotIn(field, reply)
+
+    def test_a_continuation_after_replacement_is_never_the_successor(self):
+        cursor = self.held(generation="g1", target=1, run=1, seq=3)
+        self.sessions.snapshot.update(
+            generation="g2", state="busy", run=3, seq=1,
+            ended={"verdict": "died-mid-run", "cause": "signal"})
+        _plan, reply, _wake = self.observe({"name": "pi-a",
+                                            "cursor": cursor})
+        self.assertEqual(reply["reason"], "replaced")
+        self.assertNotIn("verdict", reply)
+        self.assertEqual(reply["cursor"], cursor)
+
+    def test_an_abbreviated_name_continuation_ends_when_the_name_leaves(
+            self):
+        self.sessions.live["pi-worker"] = {"id": "k-w"}
+        self.sessions.snapshot.update(name="pi-worker", state="busy",
+                                      run=1, seq=3)
+        cursor = dict(self.held(), name="pi-worker")
+        self.sessions.live.pop("pi-worker")
+        plan = self.subject.wait_plan(None, OBSERVE,
+                                      {"name": "worker", "cursor": cursor})
+        reply, _wake = plan["probe"](False)
+        self.assertEqual(reply["status"], "ended")
+        self.assertEqual(reply["reason"], "gone")
+        self.assertEqual(reply["name"], "pi-worker")
+
+
     def test_a_cursor_of_another_node_is_refused(self):
         cursor = dict(self.held(), nodeId="another-node")
         self.refused(self.subject.wait_plan, None, OBSERVE,
@@ -893,14 +936,15 @@ class ObservationPathTests(unittest.TestCase):
     """One publish, its wakeup and its observation, over the real store."""
 
     def setUp(self):
-        self.base = tempfile.mkdtemp(prefix="pi-observe-")
+        self.base = tempfile.mkdtemp(prefix="pi-observe-",
+                                     dir=host_scratch())
         self.addCleanup(shutil.rmtree, self.base, True)
         self.config = ServiceConfig(settle_grace=0.5, cancel_grace=0.2)
         self.store = SessionStore(os.path.join(self.base, "sessions.json"),
                                   os.path.join(self.base, "runs"),
                                   self.config)
         self.record, _created = self.store.reserve(
-            "pi-a", "/tmp", ["sh", "-c", "true"], 80, 24, None, None,
+            "pi-a", self.base, ["sh", "-c", "true"], 80, 24, None, None,
             ["sh"], {"instance": "i-1", "boot": "b-1", "pid": os.getpid(),
                      "start": "t-1"})
         self.wire = SessionWire(StoreWire(self.store), None, self.config,

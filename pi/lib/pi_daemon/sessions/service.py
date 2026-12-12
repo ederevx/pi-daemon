@@ -277,6 +277,8 @@ class SessionService:
               turn=None, origin=None):
         if state not in STATES:
             raise ValueError("an unknown run state")
+        if pid is not None and pid <= 0:
+            raise ValueError("a pid must be positive")
         if origin is not None and (state != "idle" or origin not in ORIGINS):
             raise ValueError("an unknown idle origin")
         if aborted is True and (state != "idle" or

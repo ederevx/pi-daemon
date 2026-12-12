@@ -456,16 +456,25 @@ class SessionStore:
             current = self._run_states.get(record.id)
             if current is None:
                 return None
-            if pid is not None and int(pid) != record.pid():
+            if pid is not None and (int(pid) <= 0 or
+                                    int(pid) != record.pid()):
                 return None
             if seq is not None and current.get("seq") is not None \
                     and int(seq) < int(current["seq"]):
+                return None
+            if seq is not None and current.get("stamped") and \
+                    int(seq) == int(current["seq"]) and \
+                    state != current.get("state"):
+                # One published stamp names one state: a different state at
+                # the same stamp could neither be ordered nor observed.
                 return None
             previous = current.get("state")
             if state == "busy" and previous not in ("busy", "waiting"):
                 current["run"] = int(current.get("run") or 0) + 1
                 current["aborted"] = False
-            if aborted is True:
+            # An abort names the run a settled idle finished; only a legacy
+            # idle without an origin still says it on its own.
+            if aborted is True and origin is None and state == "idle":
                 current["aborted"] = True
             if turn is not None:
                 current["turn"] = int(turn)
@@ -477,6 +486,7 @@ class SessionStore:
                 completed = int(current.get("run") or 0)
                 if completed > int(current.get("completedRun") or 0):
                     current["completedRun"] = completed
+                    current["aborted"] = bool(aborted)
                     current["completion"] = {
                         "run": completed,
                         "seq": int(seq) if seq is not None else None,
@@ -486,6 +496,7 @@ class SessionStore:
             current["announced"] = True
             if seq is not None:
                 current["seq"] = int(seq)
+                current["stamped"] = True
             current["seen"] = now
             current["changed"] = now
             self._write_run_state(record.id, current)
@@ -927,6 +938,7 @@ class SessionStore:
             "announced": False,
             "run": 0,
             "seq": 0,
+            "stamped": False,
             "origin": None,
             "completedRun": 0,
             "completion": None,

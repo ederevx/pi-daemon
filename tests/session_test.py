@@ -524,9 +524,37 @@ class StoreTests(unittest.TestCase):
 
     def test_a_publish_from_an_unknown_pid_is_refused(self):
         reserve(self.store)
-        self.assertFalse(self.store.publish("pi-a", "busy", 1, 999999,
-                                            None, None, None, None))
+        for pid in (999999, 0, -1):
+            self.assertFalse(self.store.publish("pi-a", "busy", 1, pid,
+                                                None, None, None, None))
         self.assertEqual(self.store.run_state("pi-a")["run"], 0)
+
+    def test_one_stamp_names_one_state(self):
+        reserve(self.store)
+        self.assertTrue(self.store.publish("pi-a", "busy", 1))
+        self.assertTrue(self.store.publish("pi-a", "waiting", 2))
+        self.assertFalse(self.store.publish("pi-a", "busy", 2))
+        self.assertFalse(self.store.publish("pi-a", "busy", 0))
+        self.assertTrue(self.store.publish("pi-a", "busy", 3))
+        self.assertEqual(self.store.run_state("pi-a")["state"], "busy")
+
+    def test_the_first_publish_at_sequence_zero_is_accepted_once(self):
+        reserve(self.store)
+        self.assertTrue(self.store.publish("pi-a", "busy", 0))
+        self.assertFalse(self.store.publish("pi-a", "waiting", 0))
+
+    def test_a_duplicate_settlement_never_turns_a_success_into_an_abort(self):
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.store.publish("pi-a", "idle", 2, None, False, None, None,
+                           "settled")
+        self.store.publish("pi-a", "idle", 3, None, True, None, None,
+                           "settled")
+        state = self.store.run_state("pi-a")
+        self.assertFalse(state["completion"]["aborted"])
+        self.assertFalse(state["aborted"])
+        sealed = self.store.finish(record.id, "exit", 0)
+        self.assertEqual(sealed["verdict"], "settled")
 
     def test_a_finish_seals_the_run_and_keeps_the_record(self):
         record, _ = reserve(self.store)
@@ -1871,6 +1899,7 @@ class ReapTests(unittest.TestCase):
         self.base = roots()
         self.now = 1_000_000.0
         self.turn = 0
+        self.stamp = 0
         self.store, _config = store_for(self.base)
         self.config = ServiceConfig(session_reap_idle_hours=self.WINDOW)
         self.relay = SessionRelay(ServiceConfig(relay_tick=0.01))
@@ -1894,7 +1923,10 @@ class ReapTests(unittest.TestCase):
         # binds to that number: a busy publish starts the next turn.
         if state == "busy":
             self.turn += 1
-        self.store.publish(record.name, state, seq=1, turn=self.turn,
+        # The extension numbers every state it publishes, so one stamp
+        # never names two states.
+        self.stamp += 1
+        self.store.publish(record.name, state, seq=self.stamp, turn=self.turn,
                            now=self.now)
         self.relay._sessions[record.id].activity_at = self.now
 

@@ -277,6 +277,7 @@ class StubSessionWire:
         self.changed = False
         self.looks = 0
         self.seen = []
+        self.first_probe = threading.Event()
 
     def handlers(self, control=True):
         return {"comms.session.list": lambda _sender, _params: {}}
@@ -285,26 +286,25 @@ class StubSessionWire:
         self.seen.append((method, dict(params)))
         name = params["name"]
         cursor = params.get("cursor")
-        timeout = min(1.0, float(params.get("timeoutMs", 1000)) / 1000.0)
+        timeout = min(5.0, float(params.get("timeoutMs", 1000)) / 1000.0)
+        settled = {"status": "ok", "outcome": "settled", "name": name,
+                   "nodeId": NODE, "started": True,
+                   "cursor": {"version": 2, "nodeId": NODE, "name": name,
+                              "generation": "g1", "targetRun": 1, "run": 1,
+                              "seq": 1},
+                   "maxWaitMs": 5000}
 
         def probe(expired):
             self.looks += 1
-            if cursor is None or self.changed:
-                return {"status": "ok", "outcome": "settled", "name": name,
-                        "nodeId": NODE, "started": True,
-                        "cursor": {"version": 2, "nodeId": NODE,
-                                   "name": name, "generation": "g1",
-                                   "targetRun": 1, "run": 1, "seq": 1},
-                        "maxWaitMs": 1000}, None
-            if expired:
+            if cursor is not None and expired:
                 # A deadline on an unchanged run is a timeout, never a
                 # settlement: only the change can answer this way.
-                return {"status": "timed-out", "name": name, "nodeId": NODE,
-                        "started": True,
-                        "cursor": {"version": 2, "nodeId": NODE,
-                                   "name": name, "generation": "g1",
-                                   "targetRun": 1, "run": 1, "seq": 0},
-                        "maxWaitMs": 1000}, None
+                return {"status": "timed-out", "name": name,
+                        "nodeId": NODE, "started": True,
+                        "cursor": cursor, "maxWaitMs": 5000}, None
+            if cursor is None or self.changed:
+                return dict(settled), None
+            self.first_probe.set()
             return None, None
 
         return {"key": ("session", self.key), "probe": probe,
@@ -712,13 +712,14 @@ class SessionObserveTests(SocketCase):
         client = self.harness.client("a")
         request_id = client.send_request("comms.session.observe", {
             "name": "pi-w", "timeoutMs": 4000,
-            "cursor": {"name": "pi-w", "generation": "g1",
-                       "targetRun": 1, "run": 1, "seq": 0}})
+            "cursor": {"version": 2, "nodeId": NODE, "name": "pi-w",
+                       "generation": "g1", "targetRun": 1, "run": 1,
+                       "seq": 0}})
         answers = []
         reader = threading.Thread(target=lambda: answers.append(
             client.receive()), daemon=True)
         reader.start()
-        time.sleep(0.1)
+        self.assertTrue(self.wire.first_probe.wait(2.0))
         self.wire.changed = True
         self.harness.service.session_changed(self.wire.key)
         reader.join(5.0)
@@ -730,9 +731,10 @@ class SessionObserveTests(SocketCase):
         client = self.harness.client("a")
         request_id = client.send_request("comms.session.observe", {
             "name": "pi-w", "timeoutMs": 4000,
-            "cursor": {"name": "pi-w", "generation": "g1",
-                       "targetRun": 1, "run": 1, "seq": 0}})
-        time.sleep(0.1)
+            "cursor": {"version": 2, "nodeId": NODE, "name": "pi-w",
+                       "generation": "g1", "targetRun": 1, "run": 1,
+                       "seq": 0}})
+        self.assertTrue(self.wire.first_probe.wait(2.0))
         self.harness.service.session_changed("another-run")
         time.sleep(0.1)
         client.notify("rpc.cancel", {"id": request_id})

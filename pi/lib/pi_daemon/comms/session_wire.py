@@ -45,6 +45,11 @@ def seal_reason(seal):
     return seal.get("cause") or seal.get("verdict")
 
 
+def _alternate(name):
+    """The other spelling a session name is also known by."""
+    return name[3:] if name.startswith("pi-") else "pi-" + name
+
+
 def observation_decision(snapshot, generation, target):
     """What one stored snapshot says about the run being waited for.
 
@@ -270,13 +275,13 @@ class SessionWire:
                 raise RpcError(INVALID_PARAMS, "no-session")
             return self._absent_plan(name, supplied)
         cursor = self._observe_cursor(supplied, snapshot)
+        baseline = cursor or self._run_cursor(
+            snapshot, max(1, int(snapshot["run"])))
         plan = {"name": snapshot["name"],
                 "cursor": cursor,
-                "baseline": cursor or self._run_cursor(
-                    snapshot, max(1, int(snapshot["run"]))),
-                "generation": snapshot["generation"],
-                "targetRun": max(1, int(snapshot["run"])) if cursor is None
-                else cursor["targetRun"]}
+                "baseline": baseline,
+                "generation": baseline["generation"],
+                "targetRun": baseline["targetRun"]}
 
         def probe(expired):
             return self._observe_probe(plan, expired)
@@ -286,8 +291,13 @@ class SessionWire:
 
     def _absent_plan(self, name, supplied):
         """A continuation whose session left is over, not an error."""
-        cursor = self._observe_cursor(supplied, {"name": name})
-        page = {"status": "ended", "name": name, "nodeId": self._node_id,
+        recorded = supplied.get("name") if isinstance(supplied, dict) else None
+        if not isinstance(recorded, str) or recorded not in (
+                name, _alternate(name)):
+            raise RpcError(INVALID_PARAMS, "a cursor belongs to one session")
+        cursor = self._observe_cursor(supplied, {"name": recorded})
+        page = {"status": "ended", "name": cursor["name"],
+                "nodeId": self._node_id,
                 "started": cursor["run"] >= cursor["targetRun"],
                 "reason": GONE, "cursor": cursor,
                 "maxWaitMs": self._max_wait_ms()}

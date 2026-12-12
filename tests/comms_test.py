@@ -931,6 +931,22 @@ class PeerChannelTests(unittest.TestCase):
         channel.request("comms.wait", {"timeoutMs": 500}, 7.0)
         self.assertEqual(link.requests[-1][2], 7.5)
 
+    def test_a_session_observation_outlives_the_peer_hold(self):
+        link = StubPeerLink(greeting={"methods": [
+            "comms.session.observe"]})
+        channel = self.channel(link, limits={"maxWaitMs": 2000}).open()
+        channel.request("comms.session.observe",
+                        {"name": "pi-a", "timeoutMs": 60000}, 7.0)
+        self.assertEqual(link.requests[-1][2], 9.0)
+
+    def test_a_session_observation_asking_less_keeps_its_own_ask(self):
+        link = StubPeerLink(greeting={"methods": [
+            "comms.session.observe"]})
+        channel = self.channel(link, limits={"maxWaitMs": 2000}).open()
+        channel.request("comms.session.observe",
+                        {"name": "pi-a", "timeoutMs": 500}, 7.0)
+        self.assertEqual(link.requests[-1][2], 7.5)
+
     def test_a_method_the_greeting_lists_is_never_sent(self):
         link = StubPeerLink()
         channel = self.channel(link).open()

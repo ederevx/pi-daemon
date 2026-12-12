@@ -193,6 +193,8 @@ class SessionOperations:
             raise ValueError("a run state of busy, idle or waiting is required")
         seq = _optional_int(request.get("seq"), "seq")
         pid = _optional_int(request.get("pid"), "pid")
+        if pid is not None and pid <= 0:
+            raise ValueError("pid must be a positive integer")
         turn = _optional_int(request.get("turn"), "turn")
         aborted = request.get("aborted")
         if aborted is not None and not isinstance(aborted, bool):
