@@ -1,6 +1,11 @@
 """The durable shape of one hosted session, detached from every owner."""
 
 
+def alternate_name(name):
+    """The other spelling a session name is also known by."""
+    return name[3:] if name.startswith("pi-") else "pi-" + name
+
+
 class SessionRecord:
     """One name's durable record: who it is, not who is running it."""
 

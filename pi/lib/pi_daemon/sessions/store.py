@@ -9,7 +9,7 @@ import uuid
 
 from ..atomic_state_file import AtomicStateFile
 from .error import SessionError
-from .model import SessionRecord
+from .model import SessionRecord, alternate_name
 from .run_outcome import RunOutcome
 
 LIVE = ("spawning", "running", "reviving")
@@ -459,22 +459,33 @@ class SessionStore:
             if pid is not None and (int(pid) <= 0 or
                                     int(pid) != record.pid()):
                 return None
-            if seq is not None and current.get("seq") is not None \
-                    and int(seq) < int(current["seq"]):
-                return None
-            if seq is not None and current.get("stamped") and \
-                    int(seq) == int(current["seq"]) and \
-                    state != current.get("state"):
-                # One published stamp names one state: a different state at
-                # the same stamp could neither be ordered nor observed.
-                return None
+            if seq is not None:
+                stamp = int(seq)
+                last = int(current.get("seq") or 0)
+                if stamp < last:
+                    return None
+                if stamp == last and current.get("stamped", last > 0):
+                    # One published stamp names one state. Only a later model
+                    # turn of the same state may repeat it.
+                    if not _only_turn(current, state, origin, aborted, turn):
+                        return None
+                    current["turn"] = int(turn)
+                    current["seen"] = now
+                    current["changed"] = now
+                    self._write_run_state(record.id, current)
+                    self._write_document()
+                    return record.id
             previous = current.get("state")
             if state == "busy" and previous not in ("busy", "waiting"):
                 current["run"] = int(current.get("run") or 0) + 1
                 current["aborted"] = False
-            # An abort names the run a settled idle finished; only a legacy
-            # idle without an origin still says it on its own.
-            if aborted is True and origin is None and state == "idle":
+            # An abort names the run a settled idle finished; a legacy idle
+            # without an origin still says it on its own, unless the run it
+            # names already has a completion.
+            completion = current.get("completion")
+            if aborted is True and origin is None and state == "idle" and (
+                    not completion or
+                    int(completion["run"]) != int(current.get("run") or 0)):
                 current["aborted"] = True
             if turn is not None:
                 current["turn"] = int(turn)
@@ -977,6 +988,15 @@ class SessionStore:
             os.unlink(self._path_for(key))
         except OSError:
             pass
+
+
+def _only_turn(current, state, origin, aborted, turn):
+    """Whether a repeat of the last stamp only advances the model turn."""
+    if turn is None or int(turn) <= int(current.get("turn") or 0):
+        return False
+    if state != current.get("state") or aborted is True:
+        return False
+    return (origin if state == "idle" else None) == current.get("origin")
 
 
 def _announced(state):

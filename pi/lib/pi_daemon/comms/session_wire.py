@@ -11,6 +11,7 @@ import json
 import time
 
 from ..sessions.error import SessionError
+from ..sessions.model import alternate_name
 from ..transcripts.catalog import CatalogError
 from ..transport.rpc_codec import INVALID_PARAMS, RpcError
 
@@ -43,11 +44,6 @@ def seal_reason(seal):
     if not isinstance(seal, dict):
         return None
     return seal.get("cause") or seal.get("verdict")
-
-
-def _alternate(name):
-    """The other spelling a session name is also known by."""
-    return name[3:] if name.startswith("pi-") else "pi-" + name
 
 
 def observation_decision(snapshot, generation, target):
@@ -293,7 +289,7 @@ class SessionWire:
         """A continuation whose session left is over, not an error."""
         recorded = supplied.get("name") if isinstance(supplied, dict) else None
         if not isinstance(recorded, str) or recorded not in (
-                name, _alternate(name)):
+                name, alternate_name(name)):
             raise RpcError(INVALID_PARAMS, "a cursor belongs to one session")
         cursor = self._observe_cursor(supplied, {"name": recorded})
         page = {"status": "ended", "name": cursor["name"],

@@ -543,6 +543,44 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.store.publish("pi-a", "busy", 0))
         self.assertFalse(self.store.publish("pi-a", "waiting", 0))
 
+    def test_a_repeated_stamp_cannot_settle_a_reloaded_run(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.store.publish("pi-a", "idle", 2, None, None, None, None,
+                           "reload")
+        self.assertFalse(self.store.publish("pi-a", "idle", 2, None, None,
+                                            None, None, "settled"))
+        self.assertIsNone(self.store.run_state("pi-a")["completion"])
+        self.assertTrue(self.store.publish("pi-a", "idle", 3, None, None,
+                                           None, None, "settled"))
+        self.assertEqual(self.store.run_state("pi-a")["completion"]["run"], 1)
+
+    def test_a_later_turn_of_one_state_still_lands(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1, None, None, 1)
+        self.assertTrue(self.store.publish("pi-a", "busy", 1, None, None, 2))
+        self.assertEqual(self.store.run_state("pi-a")["turn"], 2)
+
+    def test_a_legacy_abort_cannot_contradict_a_completion(self):
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.store.publish("pi-a", "idle", 2, None, False, None, None,
+                           "settled")
+        self.store.publish("pi-a", "idle", 3, None, True, None, None, None)
+        state = self.store.run_state("pi-a")
+        self.assertFalse(state["completion"]["aborted"])
+        self.assertFalse(state["aborted"])
+        self.assertEqual(self.store.finish(record.id, "exit", 0)["verdict"],
+                         "settled")
+
+    def test_a_legacy_abort_of_an_uncompleted_run_still_stands(self):
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.store.publish("pi-a", "idle", 2, None, True, None, None, None)
+        self.assertTrue(self.store.run_state("pi-a")["aborted"])
+        self.assertEqual(self.store.finish(record.id, "exit", 0)["verdict"],
+                         "run-aborted")
+
     def test_a_duplicate_settlement_never_turns_a_success_into_an_abort(self):
         record, _ = reserve(self.store)
         self.store.publish("pi-a", "busy", 1)
