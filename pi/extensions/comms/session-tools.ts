@@ -11,16 +11,19 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import type { CommsCli } from "./client.ts";
+import type { CommsHoldOptions } from "./hold.ts";
+import type { ProgressListener } from "./progress-feed.ts";
 import { CommsSessionInputTool } from "./session-input.ts";
 import { CommsSessionListTool } from "./session-list.ts";
 import { CommsSessionReachTool } from "./session-reach.ts";
 import { CommsSessionWaitTool } from "./session-wait.ts";
 
 /** What the composition may wire in; all of it is optional. */
-export interface CommsSessionOptions {
-	/** Publishes "waiting" for a session wait; the tool restores on exit. */
-	setWaitState?: (waiting: boolean) => void;
-	waitUpdateMs: number;
+export interface CommsSessionOptions extends CommsHoldOptions {
+	/** Hand every progress line the receiver ingests to one listener. */
+	subscribeProgress?: (listener: ProgressListener) => () => void;
+	/** The most characters one streamed line keeps. */
+	previewChars: number;
 }
 
 export class CommsSessionTools {

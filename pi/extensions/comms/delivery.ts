@@ -19,9 +19,12 @@ import { CommsIngest, type IngestReport } from "./ingest.ts";
 import { CommsMailbox } from "./mailbox.ts";
 import type { CommsMessageLog } from "./message-log.ts";
 import { CommsNotices } from "./notices.ts";
+import { CommsProgressFeed, type ProgressListener } from "./progress-feed.ts";
 import { CommsReceiver, type DeliveryPolicy } from "./receiver.ts";
 
 export { COMMS_CURSOR } from "./cursors.ts";
+export type { CommsProgressNotice } from "./progress-protocol.ts";
+export type { ProgressListener } from "./progress-feed.ts";
 export { COMMS_DELIVERY } from "./notices.ts";
 export type { DeliveryPolicy } from "./receiver.ts";
 export type { IngestReport } from "./ingest.ts";
@@ -30,6 +33,7 @@ export class CommsDelivery {
 	private readonly cursors: CommsCursors;
 	private readonly ingestion: CommsIngest;
 	private readonly mailbox: CommsMailbox;
+	private readonly progress = new CommsProgressFeed();
 	private readonly receiver: CommsReceiver;
 
 	constructor(
@@ -41,7 +45,7 @@ export class CommsDelivery {
 	) {
 		const notices = new CommsNotices(pi);
 		this.cursors = new CommsCursors(cli, pi);
-		this.ingestion = new CommsIngest(log, ledger, notices);
+		this.ingestion = new CommsIngest(log, ledger, notices, this.progress);
 		this.mailbox = new CommsMailbox();
 		this.receiver = new CommsReceiver(
 			cli, this.cursors, this.ingestion, this.mailbox, notices, policy);
@@ -61,6 +65,11 @@ export class CommsDelivery {
 	/** Whether the receiver holds this session's mailbox. */
 	active(): boolean {
 		return this.receiver.active();
+	}
+
+	/** Every progress line the receiver ingests, from now on. */
+	subscribeProgress(listener: ProgressListener): () => void {
+		return this.progress.subscribe(listener);
 	}
 
 	/** The receive cursor a foreground hold should continue from, when

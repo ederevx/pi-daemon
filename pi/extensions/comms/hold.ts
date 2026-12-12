@@ -17,6 +17,8 @@ export class CommsHold {
 	readonly startedAt = performance.now();
 	private readonly controller = new AbortController();
 	private yielded = false;
+	private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+	private expiredByDeadline = false;
 
 	constructor(
 		private readonly caller: AbortSignal | undefined,
@@ -35,6 +37,22 @@ export class CommsHold {
 
 	elapsed(): number {
 		return performance.now() - this.startedAt;
+	}
+
+	/** Cut this hold, and the invocation it waits on, at an absolute moment:
+	 *  the bound covers CLI startup and socket setup too, not only the
+	 *  daemon's own hold. */
+	setDeadline(deadline: number): void {
+		this.clearDeadline();
+		this.deadlineTimer = setTimeout(() => {
+			this.expiredByDeadline = true;
+			this.controller.abort();
+		}, Math.max(0, Math.ceil(deadline - performance.now())));
+	}
+
+	/** Whether the deadline, not the caller, ended this hold. */
+	expired(): boolean {
+		return this.expiredByDeadline;
 	}
 
 	/** Why the hold ended early, once `run` returned. */
@@ -63,8 +81,14 @@ export class CommsHold {
 			return await work(this.controller.signal);
 		} finally {
 			clearInterval(timer);
+			this.clearDeadline();
 			this.caller?.removeEventListener("abort", onAbort);
 			this.options.setWaitState?.(false);
 		}
+	}
+
+	private clearDeadline(): void {
+		if (this.deadlineTimer !== undefined) clearTimeout(this.deadlineTimer);
+		this.deadlineTimer = undefined;
 	}
 }

@@ -121,13 +121,73 @@ export interface CommsInputParams {
 	node?: string;
 }
 
-/** `comms_session_wait`: hold on a session until it settles, streaming what
- *  it does. */
+/** `comms_session_wait`: follow one hosted session's run until it settles,
+ *  ends, or the bound passes. */
+export interface CommsSessionCursor {
+	version: 2;
+	/** The node that hosts the session the cursor names. */
+	nodeId: string;
+	name: string;
+	/** The record generation: a name that changes hands is another session. */
+	generation: string;
+	/** The run the cursor has read. */
+	run: number;
+	/** The publication the cursor has read. */
+	seq: number;
+	/** The run the wait follows. */
+	targetRun: number;
+}
+
 export interface CommsSessionWaitParams {
 	name: string;
-	/** The cursor comms_input or an earlier wait returned; its absence starts
-	 *  the wait now. */
-	cursor?: unknown;
-	timeoutMs?: number;
+	/** The node hosting the session. */
 	node?: string;
+	/** The peer's mailbox identity, when it differs from its session name. */
+	agentId?: string;
+	/** The cursor `comms_input` or an earlier wait returned; its absence
+	 *  starts the wait now. */
+	cursor?: CommsSessionCursor;
+	timeoutMs?: number;
+}
+
+/** How one wait ended: the caller's own early stop is `detached`. */
+export type SessionWaitStatus =
+	| "settled"
+	| "aborted"
+	| "ended"
+	| "timed-out"
+	| "detached";
+
+/** What one wait returns to the model. */
+export interface SessionWaitResult {
+	status: SessionWaitStatus;
+	name: string;
+	nodeId?: string;
+	state?: "busy" | "idle" | "waiting";
+	cursor?: CommsSessionCursor;
+	/** Why the run ended, or why the wait stopped short. */
+	reason?: string;
+	verdict?: string;
+	/** Whether the run the wait names had started when it last looked. */
+	started: boolean;
+	waitedMs: number;
+}
+
+/** One state observation, held by the service until the run it names
+ *  changes. */
+export interface SessionObservation {
+	status: "ok" | "ended" | "timed-out" | "cursor-expired";
+	name: string;
+	nodeId?: string;
+	state?: "busy" | "idle" | "waiting";
+	origin?: "startup" | "reload" | "settled";
+	started?: boolean;
+	reason?: string;
+	verdict?: string;
+	signal?: number;
+	exit?: number;
+	/** `settled` or `aborted` once the run's completion is recorded. */
+	outcome?: "settled" | "aborted";
+	cursor?: CommsSessionCursor;
+	maxWaitMs?: number;
 }

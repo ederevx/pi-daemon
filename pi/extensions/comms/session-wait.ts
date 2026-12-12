@@ -1,9 +1,11 @@
 /**
  * pi-daemon — the `comms_session_wait` tool.
  *
- * Holds on one hosted session, streaming what it does, until it settles,
- * ends, or the bound passes. It is read-only, so it never takes the
- * mailbox lease the receiver owns.
+ * Holds on one hosted session's run, streaming the state it publishes and
+ * the progress it sends, until that run settles, ends, or the bound passes.
+ * The daemon owns the settlement decision and the cursor; this tool only
+ * renders what each observation reports and decides when to ask again. It is
+ * read-only, so it never takes the mailbox lease the receiver owns.
  */
 
 import type {
@@ -16,8 +18,14 @@ import type { CommsCli, CommsOutcome } from "./client.ts";
 import { CommsArgv } from "./argv.ts";
 import { CommsExit } from "./exit.ts";
 import { CommsHold } from "./hold.ts";
-import type { CommsSessionWaitParams } from "./protocol.ts";
-import { SessionWaitFeed, type SessionWaitPage } from "./session-wait-feed.ts";
+import type {
+	CommsSessionCursor,
+	CommsSessionWaitParams,
+	SessionObservation,
+	SessionWaitResult,
+	SessionWaitStatus,
+} from "./protocol.ts";
+import { SessionWaitFeed } from "./session-wait-feed.ts";
 import {
 	CommsToolOutput,
 	type CommsToolResult,
@@ -26,11 +34,13 @@ import {
 import type { CommsSessionOptions } from "./session-tools.ts";
 import { BoundedText } from "../shared/bounded-text.ts";
 
-/** How one call's chain of held pages ended. */
+/** How one call ended before its result is rendered. */
 interface WaitEnd {
-	status: string;
-	cursor?: unknown;
+	status: SessionWaitStatus | "failed";
+	cursor?: CommsSessionCursor;
 	nodeId?: string;
+	reason?: string;
+	verdict?: string;
 	failed?: CommsOutcome;
 }
 
@@ -49,37 +59,50 @@ export class CommsSessionWaitTool {
 			name: CommsSessionWaitTool.NAME,
 			label: "comms session wait",
 			description:
-				"Wait on a hosted session over agent-comms, streaming what it " +
-				"does - its prompts, replies, tool calls and results, read from " +
-				"its conversation - until it settles (its turn ends: idle or " +
-				"waiting), its run ends, or `timeoutMs` passes (the service's " +
-				"own wait limit when omitted). Without a `cursor` the wait " +
-				"starts now; pass the cursor `comms_input` returned to see the " +
-				"turn that input starts, or a previous wait's to continue. A " +
-				"caller abort or a queued message ends it early with what it " +
-				"saw and the cursor.",
+				"Follow one hosted session's run over agent-comms until it " +
+				"settles, ends, or the bound passes, streaming the state it " +
+				"publishes and the progress lines it sends. Settlement is the " +
+				"run's own completion record, not silence: a reload, a start " +
+				"or a busy period never counts as one. Without a `cursor` the " +
+				"wait starts now; pass the cursor `comms_input` or an earlier " +
+				"wait returned to continue. A caller abort or a queued message " +
+				"ends it early with what it saw and the cursor.",
 			parameters: Type.Object({
-				name: Type.String({ description: "The hosted session's name." }),
-				cursor: Type.Optional(Type.Unknown({
-					description: "The cursor `comms_input` or an earlier wait " +
-						"returned; omit to start now.",
+				name: Type.String({
+					minLength: 1,
+					description: "The hosted session's name.",
+				}),
+				node: Type.Optional(Type.String({
+					minLength: 1,
+					description: "The node hosting the session.",
+				})),
+				agentId: Type.Optional(Type.String({
+					minLength: 1,
+					description: "The peer's mailbox identity when different " +
+						"from its session name.",
+				})),
+				cursor: Type.Optional(Type.Object({
+					version: Type.Literal(2),
+					nodeId: Type.String(),
+					name: Type.String(),
+					generation: Type.String(),
+					run: Type.Integer({ minimum: 0 }),
+					seq: Type.Integer({ minimum: 0 }),
+					targetRun: Type.Integer({ minimum: 1 }),
 				})),
 				timeoutMs: Type.Optional(Type.Integer({
 					minimum: 0,
-					description: "Bound the whole wait; the service's own wait " +
-						"limit when omitted.",
+					description: "Bound the entire call. Zero takes one " +
+						"observation.",
 				})),
-				node: Type.Optional(Type.String({
-					description: "Wait on that peer's session.",
-				})),
-			}),
+			}, { additionalProperties: false }),
 			annotations: { readOnlyHint: true, openWorldHint: true },
 			execute: async (_id, params, signal, update, ctx) =>
 				this.wait(params as CommsSessionWaitParams, signal, update, ctx),
 		});
 	}
 
-	/** Hold on one session until it settles, streaming what it does. */
+	/** Follow one run until it settles, ends, or the call stops short. */
 	private async wait(
 		params: CommsSessionWaitParams,
 		signal: AbortSignal | undefined,
@@ -89,118 +112,178 @@ export class CommsSessionWaitTool {
 		// A steer already queued ends the wait now: the message it carries
 		// is the answer, and a later wait continues from the cursor.
 		const refused = CommsHold.refused(signal, ctx);
-		if (refused) return CommsSessionWaitTool.stopped(refused);
+		if (refused) {
+			return this.answer(params, CommsSessionWaitTool.detached(
+				refused, params.cursor), undefined);
+		}
 		const hold = new CommsHold(signal, ctx, this.options);
-		const feed = new SessionWaitFeed(params.name, (text) => {
-			try {
-				onUpdate?.({
-					content: [{ type: "text", text }],
-					details: {
-						waitedMs: Math.round(hold.elapsed()),
-					},
-				});
-			} catch {
-				// The host callback must never break the wait.
-			}
-		}, hold.startedAt);
-		let end: WaitEnd = { status: "stopped" };
+		const feed = new SessionWaitFeed(
+			params.name,
+			(text) => {
+				try {
+					onUpdate?.({
+						content: [{ type: "text", text }],
+						details: {
+							state: feed.state,
+							waitedMs: Math.round(hold.elapsed()),
+						},
+					});
+				} catch {
+					// The host callback must never break the wait.
+				}
+			},
+			params.agentId ?? params.name,
+			hold.startedAt,
+			this.options.previewChars,
+		);
+		const unsubscribe = this.options.subscribeProgress?.((notice) => {
+			if (!feed.accepts(notice)) return;
+			feed.notice(notice);
+			feed.publish();
+		});
+		let end: WaitEnd;
 		try {
 			end = await hold.run(
 				() => feed.publish(),
-				(heldSignal) =>
-					this.follow(params, feed, heldSignal, hold.startedAt),
+				(heldSignal) => this.follow(params, feed, hold, heldSignal),
 			);
 		} finally {
+			unsubscribe?.();
 			feed.close();
 		}
+		// The hold owns why it stopped: a deadline is a timeout, and a
+		// caller abort or a queued message detaches the wait.
 		const stopped = hold.stopped();
-		if (stopped) {
-			return CommsSessionWaitTool.stopped(stopped, feed, end.cursor);
-		}
-		if (end.failed) {
-			return this.output.failure(end.failed, { cursor: end.cursor },
-				feed.result("failed", end.cursor, BoundedText.TEXT_CHARS));
-		}
-		return {
-			content: [{
-				type: "text",
-				text: feed.result(end.status, end.cursor,
-					BoundedText.TEXT_CHARS),
-			}],
-			structuredContent: {
-				status: end.status, name: params.name,
-				nodeId: end.nodeId, state: feed.state, cursor: end.cursor,
-			},
-			details: {
-				status: end.status,
-				state: feed.state,
-				cursor: end.cursor,
-				waitedMs: Math.round(hold.elapsed()),
-			},
-		};
+		if (stopped) end = CommsSessionWaitTool.detached(stopped, end.cursor);
+		else if (hold.expired() && end.status === "detached")
+			end = { ...end, status: "timed-out" };
+		return this.answer(params, end, feed, hold);
 	}
 
-	/** Page after page until the session settles, ends, or the bound passes:
-	 *  each page is one held request, answered as soon as there is news. */
+	/** One observation after another until the run answers or the bound
+	 *  passes: each is one held request, answered when the run changes. */
 	private async follow(
 		params: CommsSessionWaitParams,
 		feed: SessionWaitFeed,
+		hold: CommsHold,
 		signal: AbortSignal,
-		startedAt: number,
 	): Promise<WaitEnd> {
 		let cursor = params.cursor;
 		let nodeId: string | undefined;
-		let deadline = params.timeoutMs === undefined
-			? undefined : startedAt + params.timeoutMs;
+		let deadline = params.timeoutMs === undefined ? undefined
+			: hold.startedAt + params.timeoutMs;
+		if (deadline !== undefined) hold.setDeadline(deadline);
 		for (;;) {
 			const timeoutMs = deadline === undefined ? undefined
 				: Math.max(0, Math.round(deadline - performance.now()));
 			const outcome = await this.cli.run(CommsSessionWaitTool.NAME,
 				CommsArgv.sessionWait({ ...params, cursor, timeoutMs }),
 				{ signal });
-			if (signal.aborted) return { status: "stopped", cursor, nodeId };
-			const page = outcome.answer as SessionWaitPage | undefined;
-			// A hold that found nothing is a page, not a failure.
+			if (hold.expired()) return { status: "timed-out", cursor, nodeId };
+			if (signal.aborted) return { status: "detached", cursor, nodeId };
+			const page = outcome.answer as SessionObservation | undefined;
+			if (page?.status === "cursor-expired") {
+				// A target older than the retained evidence is never
+				// attributed to a newer run's completion.
+				return { status: "ended", cursor, nodeId,
+					reason: "cursor-expired" };
+			}
 			if (!page || (outcome.exitCode !== CommsExit.OK &&
 					outcome.exitCode !== CommsExit.TIMED_OUT)) {
 				return { status: "failed", cursor, nodeId, failed: outcome };
 			}
-			cursor = page.cursor;
-			nodeId = page.nodeId;
+			cursor = page.cursor ?? cursor;
+			nodeId = page.nodeId ?? nodeId;
 			// The serving node's own limit bounds a wait that named none.
-			deadline ??= startedAt + (page.maxWaitMs ?? 0);
-			feed.add(page);
+			if (deadline === undefined && page.maxWaitMs) {
+				deadline = hold.startedAt + page.maxWaitMs;
+				hold.setDeadline(deadline);
+			}
+			feed.observe(page);
 			feed.publish();
-			if (page.status === "ended") {
-				return { status: "ended", cursor, nodeId };
-			}
-			if (!page.more && feed.settled()) {
-				return { status: "settled", cursor, nodeId };
-			}
-			if (performance.now() >= deadline) {
-				return { status: "timed-out", cursor, nodeId };
+			const ended = CommsSessionWaitTool.ended(page, cursor, nodeId);
+			if (ended) return ended;
+			if (deadline !== undefined && performance.now() >= deadline) {
+				return {
+					status: "timed-out", cursor, nodeId,
+					reason: page.started ? undefined : "not-started",
+				};
 			}
 		}
 	}
 
-	/** An early stop: nothing taken, nothing lost. */
-	private static stopped(
-		stoppedBy: "yield" | "abort",
+	/** What one observation settles: an ending, or nothing yet. */
+	private static ended(
+		page: SessionObservation,
+		cursor: CommsSessionCursor | undefined,
+		nodeId: string | undefined,
+	): WaitEnd | undefined {
+		if (page.status === "ended") {
+			return { status: "ended", cursor, nodeId, reason: page.reason,
+				verdict: page.verdict };
+		}
+		if (page.status === "cursor-expired") {
+			return { status: "ended", cursor, nodeId,
+				reason: "cursor-expired" };
+		}
+		if (page.outcome) return { status: page.outcome, cursor, nodeId };
+		if (page.status === "timed-out") {
+			return { status: "timed-out", cursor, nodeId, reason: page.reason };
+		}
+		return undefined;
+	}
+
+	/** Render one end: the failure, or the run's outcome and its cursor. */
+	private answer(
+		params: CommsSessionWaitParams,
+		end: WaitEnd,
 		feed?: SessionWaitFeed,
-		cursor?: unknown,
+		hold?: CommsHold,
 	): CommsToolResult {
-		const head = stoppedBy === "yield"
-			? "comms_session_wait yielded: a message is queued; read it now."
-			: "comms_session_wait aborted: nothing was taken from the run.";
+		const result: SessionWaitResult = {
+			status: end.status === "failed" ? "ended" : end.status,
+			name: params.name,
+			nodeId: end.nodeId ?? feed?.nodeId,
+			state: feed?.state,
+			cursor: end.cursor ?? feed?.cursor,
+			reason: end.status === "failed" ? "unavailable" : end.reason,
+			verdict: end.verdict,
+			started: feed?.started ?? false,
+			waitedMs: Math.round(hold?.elapsed() ?? 0),
+		};
+		const text = feed
+			? feed.result(result, BoundedText.TEXT_CHARS)
+			: CommsSessionWaitTool.headline(result);
+		if (end.failed) {
+			return this.output.failure(end.failed, { cursor: result.cursor },
+				text);
+		}
 		return {
-			content: [{
-				type: "text",
-				text: feed ? `${head}\n` +
-					feed.result(stoppedBy, cursor, BoundedText.TEXT_CHARS)
-					: head,
-			}],
-			structuredContent: { status: "yielded", stoppedBy, cursor },
-			details: { stoppedBy, cursor },
+			content: [{ type: "text", text }],
+			structuredContent: result,
+			details: { ...result },
+		};
+	}
+
+	/** The one-line answer a wait that never held has to give. */
+	private static headline(result: SessionWaitResult): string {
+		if (result.status === "detached") {
+			return result.reason === "steer"
+				? "comms_session_wait yielded: a message is queued; read it now."
+				: "comms_session_wait aborted: nothing was taken from the run.";
+		}
+		return `${result.name} ${result.status}.`;
+	}
+
+	/** An early stop: nothing taken, nothing lost. */
+	private static detached(
+		stoppedBy: "yield" | "abort",
+		cursor?: CommsSessionCursor,
+	): WaitEnd {
+		return {
+			status: "detached",
+			cursor,
+			reason: stoppedBy === "yield" ? "steer" : "abort",
 		};
 	}
 }

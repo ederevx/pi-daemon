@@ -482,7 +482,9 @@ def _run_session(command, options):
             raise Declined("--cursor takes the cursor object as JSON")
     if options.timeout_ms is not None:
         params["timeoutMs"] = options.timeout_ms
-    return command.call("comms.session.wait", params)
+    # The state-only wait: the run record answers settlement, the
+    # conversation is never read.
+    return command.call("comms.session.observe", params)
 
 
 def _run_peer(command, options):

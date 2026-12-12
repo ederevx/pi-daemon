@@ -15,6 +15,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { CommsAckProtocol } from "./ack-protocol.ts";
+import { CommsProgressProtocol } from "./progress-protocol.ts";
 import {
 	COMMS_ACK_STATE,
 	CommsAckState,
@@ -284,6 +285,7 @@ export class CommsAckLedger {
 				continue;
 			}
 			if (CommsAckProtocol.matches(envelope)
+				|| CommsProgressProtocol.read(envelope) !== undefined
 				|| this.records.has(envelope.messageId)) {
 				continue;
 			}

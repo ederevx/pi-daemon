@@ -18,6 +18,7 @@ import {
 	CommsSessionTools,
 } from "../../pi/extensions/comms/session-tools.ts";
 import { SessionWaitFeed } from "../../pi/extensions/comms/session-wait-feed.ts";
+import { CommsProgressFeed } from "../../pi/extensions/comms/progress-feed.ts";
 import { execProcess, recorded, stub } from "./comms-stub.ts";
 
 /** Minimal ExtensionAPI stand-in, as the other extension tests use. */
@@ -199,13 +200,20 @@ test("comms_input: the text travels exactly as given", async () => {
 	});
 });
 
+/** One observation cursor, as the service writes it. */
+function cursorAt(run: number, seq: number, targetRun = run) {
+	return {
+		version: 2, nodeId: "node-a", name: "pi-a", generation: "g1",
+		run, seq, targetRun,
+	};
+}
+
 test("comms_session_wait: a wait without a cursor starts now and holds from the page's cursor", async () => {
-	const first = { status: "ok", name: "pi-a", state: "busy", events: [],
-		cursor: { name: "pi-a", activity: null, stateSeq: 1 }, more: false,
-		maxWaitMs: 60000 };
-	const second = { status: "ended", name: "pi-a", state: "idle",
-		events: [{ type: "ended", reason: "exit" }],
-		cursor: { name: "pi-a", activity: "m1", stateSeq: 2 }, more: false };
+	const first = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 2), maxWaitMs: 60000 };
+	const second = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "settled",
+		cursor: cursorAt(1, 3) };
 	const env = invocation(undefined, 0,
 		scripted({ page: first }, { page: second }));
 	await withEnv(env, async () => {
@@ -215,19 +223,21 @@ test("comms_session_wait: a wait without a cursor starts now and holds from the 
 		assertEq(calls[0].join(" "),
 			"--format json --agent pi-test session wait pi-a",
 			"a wait without a cursor starts now");
-		assert(calls[1].includes(`--cursor=${JSON.stringify(first.cursor)}`),
-			"the second hold continues from the page");
+		assert(calls[1].includes(
+			`--cursor=${JSON.stringify(first.cursor)}`),
+			"the second hold continues from the observation");
 		assert(calls[1].some((arg) => arg.startsWith("--timeout-ms=")),
 			"bounded by the service's own limit");
-		assertEq(result.structuredContent.status, "ended", "the run ended");
+		assertEq(result.structuredContent.status, "settled",
+			"the completion settles the run");
 	});
 });
 
 test("comms_session_wait: a given cursor is sent as JSON on the first hold", async () => {
-	const cursor = { name: "pi-a", activity: "m1", stateSeq: 3 };
+	const cursor = cursorAt(2, 5, 2);
 	const env = invocation(undefined, 0, scripted({ page: {
-		status: "ended", name: "pi-a", state: "idle",
-		events: [{ type: "ended", reason: "exit" }], cursor, more: false } }));
+		status: "ended", name: "pi-a", nodeId: "node-a", state: "idle",
+		started: true, reason: "exit", cursor } }));
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait",
 			{ name: "pi-a", cursor });
@@ -238,97 +248,162 @@ test("comms_session_wait: a given cursor is sent as JSON on the first hold", asy
 	});
 });
 
-test("comms_session_wait: the session settling ends the wait with what it did", async () => {
-	const busy = { status: "ok", name: "pi-a", state: "busy",
-		events: [
-			{ type: "activity", kind: "user", entryId: "m1",
-				text: "run the tests" },
-			{ type: "activity", kind: "assistant", entryId: "m2",
-				text: "on it" },
-			{ type: "activity", kind: "tool_call", entryId: "m3",
-				tool: "bash", args: '{"cmd":"ls"}' },
-			{ type: "activity", kind: "tool_result", entryId: "m4",
-				tool: "bash", text: "a.txt" },
-		],
-		cursor: { name: "pi-a", activity: "m4", stateSeq: 1 }, more: false,
+test("comms_session_wait: the run's completion settles the wait", async () => {
+	const busy = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(2, 7),
 		maxWaitMs: 60000 };
-	const idle = { status: "ok", name: "pi-a", state: "idle",
-		events: [{ type: "state", state: "idle", seq: 2 }],
-		cursor: { name: "pi-a", activity: "m4", stateSeq: 2 }, more: false };
+	const idle = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "settled",
+		cursor: cursorAt(2, 8) };
 	const env = invocation(undefined, 0,
 		scripted({ page: busy }, { page: idle }));
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait", { name: "pi-a" });
 		const text = result.content[0].text as string;
-		assert(text.includes("pi-a settled: idle"), "the status line");
-		assert(text.includes("user: run the tests"), "the prompt");
-		assert(text.includes("assistant: on it"), "the reply");
-		assert(text.includes("→ bash"), "the tool call");
-		assert(text.includes("← bash: a.txt"), "the tool result");
+		assert(text.includes("pi-a settled"), "the status line");
+		assert(text.includes("busy"), "the state it held in");
+		assert(text.includes("The peer is idle"), "what idle proves");
+		assert(text.includes("No worker report is implied"),
+			"silence is not a report");
+		assertEq(result.structuredContent.state, "idle", "the last state");
 		assertEq(result.structuredContent.status, "settled", "settled");
 	});
 });
 
+test("comms_session_wait: an interrupted run aborts rather than settling", async () => {
+	const aborted = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "aborted",
+		cursor: cursorAt(3, 9) };
+	const env = invocation(undefined, 0, scripted({ page: aborted }));
+	await withEnv(env, async () => {
+		const result = await call("comms_session_wait", { name: "pi-a" });
+		assertEq(result.structuredContent.status, "aborted", "aborted");
+		assert((result.content[0].text as string).includes("aborted"),
+			"the abort is reported");
+	});
+});
+
 test("comms_session_wait: an idle session that does nothing holds until the deadline", async () => {
-	const idle = { status: "timed-out", name: "pi-a", state: "idle",
-		events: [], cursor: { name: "pi-a", activity: null, stateSeq: 1 },
-		more: false };
-	const env = invocation(undefined, 0, scripted(
-		{ page: idle, exit: 3 }, { page: idle, exit: 3 }));
+	const idle = { status: "timed-out", name: "pi-a", nodeId: "node-a",
+		state: "idle", started: true, reason: "not-started",
+		cursor: cursorAt(0, 1, 1) };
+	const env = invocation(undefined, 0,
+		scripted({ page: idle, exit: 3 }, { page: idle, exit: 3 }));
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait",
-			{ name: "pi-a", timeoutMs: 1 });
+			{ name: "pi-a", timeoutMs: 50 });
 		assert(!result.isError, "a wait that ran out is not an error");
 		assertEq(result.structuredContent.status, "timed-out", "timed out");
+		assert(result.structuredContent.cursor, "the cursor continues it");
 	});
 });
 
 test("comms_session_wait: an ended run ends the wait", async () => {
 	const env = invocation(undefined, 0, scripted({ page: {
-		status: "ended", name: "pi-a", state: "idle",
-		events: [{ type: "ended", reason: "died" }],
-		cursor: { name: "pi-a", activity: null, stateSeq: 1 },
-		more: false } }));
+		status: "ended", name: "pi-a", nodeId: "node-a", state: "idle",
+		started: true, reason: "died", verdict: "died-mid-run",
+		cursor: cursorAt(1, 4) } }));
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait", { name: "pi-a" });
-		assert((result.content[0].text as string).includes("ended: died"),
-			"the ending is reported");
+		const text = result.content[0].text as string;
+		assert(text.includes("The run ended: died"), "the ending");
+		assert(text.includes("died-mid-run"), "the verdict");
 		assertEq(result.structuredContent.status, "ended", "ended");
 	});
 });
 
-test("comms_session_wait: activity streams to the window while it holds", async () => {
-	const busy = { status: "ok", name: "pi-a", state: "busy",
-		events: [
-			{ type: "activity", kind: "user", entryId: "m1",
-				text: "run the tests" },
-		],
-		cursor: { name: "pi-a", activity: "m1", stateSeq: 1 }, more: false,
+test("comms_session_wait: a name that changed hands ends rather than follows", async () => {
+	const env = invocation(undefined, 0, scripted({ page: {
+		status: "ended", name: "pi-a", nodeId: "node-a", state: "busy",
+		started: true, reason: "replaced", cursor: cursorAt(4, 11) } }));
+	await withEnv(env, async () => {
+		const result = await call("comms_session_wait", { name: "pi-a" });
+		assertEq(result.structuredContent.status, "ended", "ended");
+		assertEq(result.structuredContent.reason, "replaced",
+			"the successor is not this run");
+	});
+});
+
+test("comms_session_wait: a stale cursor is reported, not attributed", async () => {
+	const env = invocation(
+		{ status: "cursor-expired", name: "pi-a", nodeId: "node-a",
+			cursor: cursorAt(1, 1, 1) }, 2, { STUB_STDERR: "cursor-expired" });
+	await withEnv(env, async () => {
+		const result = await call("comms_session_wait",
+			{ name: "pi-a", cursor: cursorAt(1, 1, 1) });
+		assertEq(result.structuredContent.status, "ended", "ended");
+		assertEq(result.structuredContent.reason, "cursor-expired",
+			"named as a stale cursor");
+	});
+});
+
+test("comms_session_wait: state and progress stream to the window while it holds", async () => {
+	const busy = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 5),
 		maxWaitMs: 60000 };
-	const idle = { status: "ok", name: "pi-a", state: "idle",
-		events: [{ type: "state", state: "idle", seq: 2 }],
-		cursor: { name: "pi-a", activity: "m1", stateSeq: 2 }, more: false };
+	const idle = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "settled",
+		cursor: cursorAt(1, 6) };
 	const env = invocation(undefined, 0, {
 		...scripted({ page: busy }, { page: idle }), STUB_DELAY: "0.1" });
 	const seen: string[] = [];
+	const progress = new CommsProgressFeed();
 	await withEnv(env, async () => {
-		await call("comms_session_wait", { name: "pi-a" },
-			{ waitUpdateMs: 20 },
+		const waited = call("comms_session_wait", { name: "pi-a" },
+			{ waitUpdateMs: 20, previewChars: 80,
+				subscribeProgress: (listener: unknown) =>
+					progress.subscribe(listener as never) },
 			{ onUpdate: (update) => seen.push(update.content[0].text) });
-		assert(seen.some((text) => text.includes("user: run the tests")),
-			"the prompt reached the window");
+		setTimeout(() => progress.publish({
+			messageId: "m1",
+			from: { agentId: "pi-a" },
+			text: "the focused tests passed",
+		}), 60);
+		await waited;
+		assert(seen.some((text) => text.includes("the focused tests passed")),
+			"the progress line reached the window");
 		assert(seen.every((text) => text.split("\n").length <= 10),
 			"within the collapsed preview");
+	});
+});
+
+test("comms_session_wait: another peer's progress never reaches the window", async () => {
+	const busy = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 5),
+		maxWaitMs: 60000 };
+	const idle = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "settled",
+		cursor: cursorAt(1, 6) };
+	const env = invocation(undefined, 0, {
+		...scripted({ page: busy }, { page: idle }), STUB_DELAY: "0.1" });
+	const seen: string[] = [];
+	const progress = new CommsProgressFeed();
+	await withEnv(env, async () => {
+		const waited = call("comms_session_wait", { name: "pi-a" },
+			{ waitUpdateMs: 20, previewChars: 80,
+				subscribeProgress: (listener: unknown) =>
+					progress.subscribe(listener as never) },
+			{ onUpdate: (update) => seen.push(update.content[0].text) });
+		setTimeout(() => {
+			progress.publish({ messageId: "m1",
+				from: { agentId: "pi-b" }, text: "not this peer" });
+			progress.publish({ messageId: "m2",
+				from: { agentId: "pi-a", nodeId: "node-b" },
+				text: "another node" });
+		}, 60);
+		await waited;
+		assert(!seen.some((text) => text.includes("not this peer")),
+			"another agent's line is dropped");
+		assert(!seen.some((text) => text.includes("another node")),
+			"another node's line is dropped");
 	});
 });
 
 test("comms_session_wait: the whole call publishes and restores the waiting state", async () => {
 	const states: boolean[] = [];
 	const env = invocation(undefined, 0, scripted({ page: {
-		status: "ended", name: "pi-a", state: "idle",
-		events: [{ type: "ended", reason: "exit" }],
-		cursor: { name: "pi-a", activity: null, stateSeq: 1 },
-		more: false } }));
+		status: "ended", name: "pi-a", nodeId: "node-a", state: "idle",
+		started: true, reason: "exit", cursor: cursorAt(1, 2) } }));
 	await withEnv(env, async () => {
 		await call("comms_session_wait", { name: "pi-a" },
 			{ setWaitState: (waiting: boolean) => states.push(waiting) });
@@ -342,16 +417,18 @@ test("comms_session_wait: a queued message ends the wait before it runs", async 
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait", { name: "pi-a" },
 			{}, { ctx: { hasPendingMessages: () => true } });
-		assertEq(result.structuredContent.stoppedBy, "yield", "yielded");
+		assertEq(result.structuredContent.status, "detached", "detached");
+		assertEq(result.structuredContent.reason, "steer",
+			"by a queued message");
 		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
 	});
 });
 
-test("comms_session_wait: a message queued mid-wait yields with the cursor so far", async () => {
-	const cursor = { name: "pi-a", activity: null, stateSeq: 1 };
+test("comms_session_wait: a message queued mid-wait detaches with the cursor so far", async () => {
+	const cursor = cursorAt(1, 5);
 	const env = invocation(undefined, 0, {
-		...scripted({ page: { status: "ok", name: "pi-a", state: "busy",
-			events: [], cursor, more: false, maxWaitMs: 60000 } }),
+		...scripted({ page: { status: "ok", name: "pi-a", nodeId: "node-a",
+			state: "busy", started: true, cursor, maxWaitMs: 60000 } }),
 		STUB_DELAY: "1" });
 	let queued = false;
 	await withEnv(env, async () => {
@@ -360,7 +437,8 @@ test("comms_session_wait: a message queued mid-wait yields with the cursor so fa
 			{ name: "pi-a", cursor }, { waitUpdateMs: 20 },
 			{ ctx: { hasPendingMessages: () => queued } });
 		clearTimeout(timer);
-		assertEq(result.structuredContent.stoppedBy, "yield", "yielded");
+		assertEq(result.structuredContent.status, "detached", "detached");
+		assertEq(result.structuredContent.reason, "steer", "by the message");
 		assertEq(JSON.stringify(result.structuredContent.cursor),
 			JSON.stringify(cursor), "the cursor so far");
 	});
@@ -373,7 +451,8 @@ test("comms_session_wait: an aborted call never starts its hold", async () => {
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait", { name: "pi-a" },
 			{}, { signal: controller.signal });
-		assertEq(result.structuredContent.stoppedBy, "abort", "aborted");
+		assertEq(result.structuredContent.status, "detached", "detached");
+		assertEq(result.structuredContent.reason, "abort", "aborted");
 		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
 	});
 });
@@ -390,68 +469,63 @@ test("comms_session_wait: a refusal is one tool error naming the exit", async ()
 	});
 });
 
-test("SessionWaitFeed: the result keeps the newest lines when it overflows", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, 0);
-	feed.add({ state: "idle", events: Array.from({ length: 6 },
-		(_value, index) => ({ type: "activity", kind: "assistant",
-			entryId: `m${index}`, text: `line ${index} ${"x".repeat(60)}` })) });
-	const text = feed.result("settled", { name: "pi-a" }, 400);
-	assert(text.includes("earlier lines omitted"),
-		"the dropped lines are counted");
-	assert(text.includes("line 5"), "the newest line is kept");
-	assert(!text.includes("line 0 "), "the oldest line went first");
-	assert(text.length <= 400, "the result fits its bound");
+test("SessionWaitFeed: the streamed snapshot keeps the newest lines", () => {
+	const delivered: string[] = [];
+	const feed = new SessionWaitFeed("pi-a",
+		(text) => delivered.push(text), "pi-a", performance.now(), 40);
+	for (let index = 0; index < 60; index++) {
+		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
+			text: `line ${index}` });
+	}
+	feed.publish();
+	const snapshot = delivered[delivered.length - 1];
+	const lines = snapshot.split("\n");
+	assert(lines.length <= 10, "the live preview stays collapsed");
+	assert(lines[1].includes("line 51"), "the oldest kept line");
+	assert(lines[lines.length - 1].includes("line 59"), "the newest line");
 });
 
-test("SessionWaitFeed: the result drops the fewest oldest lines that fit", () => {
-	const shapes = [
-		[],
-		["x"],
-		["x", "y"],
-		["short", "a longer line that goes first"],
-		Array.from({ length: 5 }, (_value, index) =>
-			`line ${index} ${"z".repeat(index * 7)}`),
-		Array.from({ length: 12 }, (_value, index) =>
-			index % 3 === 0 ? "y".repeat(60) : "s"),
-	];
-	for (const shape of shapes) {
-		const feed = new SessionWaitFeed("pi-a", () => {}, performance.now());
-		feed.add({ state: "idle", events: shape.map((text, at) => ({
-			type: "activity", kind: "assistant", entryId: `m${at}`, text })) });
-		const full = feed.result("settled", { name: "pi-a" }, Infinity);
-		const lines = full.split("\n");
-		const head = lines[0];
-		const trailer = lines[lines.length - 1];
-		const body = lines.slice(1, -1);
-		for (let max = 0; max <= full.length + 1; max++) {
-			const kept = [...body];
-			let omitted = 0;
-			let text = full;
-			while (text.length > max && kept.length > 1) {
-				kept.shift();
-				omitted += 1;
-				const shown = [head, `… ${omitted} earlier lines omitted`];
-				shown.push(...kept, trailer);
-				text = shown.join("\n");
-			}
-			// The head carries the live age; compare everything after it.
-			const expected = text.split("\n").slice(1).join("\n");
-			const actual = feed.result("settled", { name: "pi-a" }, max)
-				.split("\n").slice(1).join("\n");
-			assertEq(actual, expected,
-				`${shape.length} lines at a ${max}-char bound`);
-		}
+test("SessionWaitFeed: one line is clipped, not kept whole", () => {
+	const delivered: string[] = [];
+	const feed = new SessionWaitFeed("pi-a",
+		(text) => delivered.push(text), "pi-a", 0, 20);
+	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy" });
+	feed.notice({ messageId: "m1", from: { agentId: "pi-a" },
+		text: "x".repeat(500) });
+	feed.publish();
+	const body = delivered[delivered.length - 1].split("\n").slice(1);
+	assert(body.length === 2, "the state line and the progress line");
+	assert(body.every((line) => line.length <= 20),
+		"every kept line fits its bound");
+	assert(body[1].endsWith("…"), "the clip is marked");
+});
+
+test("SessionWaitFeed: the result fits the bound it is given", () => {
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, 200);
+	for (let index = 0; index < 20; index++) {
+		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
+			text: `line ${index} ${"y".repeat(120)}` });
+	}
+	for (const max of [0, 40, 200, 1000]) {
+		const text = feed.result({
+			status: "timed-out", name: "pi-a", started: true, waitedMs: 4000,
+		}, max);
+		assert(text.length <= Math.max(max, 200),
+			`fits a ${max}-character bound`);
 	}
 });
 
-test("SessionWaitFeed: the caller's own prompt never settles a wait", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, 0);
-	feed.add({ state: "idle", events: [{ type: "activity", kind: "user",
-		entryId: "m1", text: "go" }] });
-	assert(!feed.settled(), "a prompt alone is not a reply");
-	feed.add({ state: "idle", events: [{ type: "activity", kind: "assistant",
-		entryId: "m2", text: "done" }] });
-	assert(feed.settled(), "the reply settles it");
+test("SessionWaitFeed: a progress line names one peer and one node", () => {
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, 80);
+	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a" });
+	const line = (agentId: string, nodeId?: string) => ({
+		messageId: "m", from: { agentId, nodeId }, text: "x",
+	});
+	assert(feed.accepts(line("pi-a")), "the peer's own line");
+	assert(feed.accepts(line("pi-a", "node-a")), "from the serving node");
+	assert(!feed.accepts(line("pi-b")), "another peer's line");
+	assert(!feed.accepts(line("pi-a", "node-b")), "another node's line");
 });
 
 test("comms_sessions: the argv carries the peer when one is named", async () => {

@@ -13,6 +13,8 @@ import type { CommsAcknowledgements } from "./acknowledgements.ts";
 import { CommsBranchLog } from "./branch-log.ts";
 import type { CommsMessageLog } from "./message-log.ts";
 import type { CommsNotices } from "./notices.ts";
+import type { ProgressFeed } from "./progress-feed.ts";
+import { CommsProgressProtocol } from "./progress-protocol.ts";
 import type { CommsEnvelope } from "./protocol.ts";
 
 /** One ingest result: what was newly presented, and whether the page's
@@ -45,6 +47,7 @@ export class CommsIngest {
 		private readonly log: CommsMessageLog,
 		private readonly acks: CommsAcknowledgements,
 		private readonly notices: CommsNotices,
+		private readonly progress: Pick<ProgressFeed, "publish">,
 	) {}
 
 	/** Attach the branch, restore what the model already saw, and steer
@@ -74,6 +77,16 @@ export class CommsIngest {
 				// `alreadyAcknowledged`, so the retry is side-effect free.
 				this.presented.add(id);
 				if (appended) await this.acks.protocolAck(envelope);
+				continue;
+			}
+			const progress = CommsProgressProtocol.read(envelope);
+			if (progress) {
+				// A progress line belongs to the wait watching that peer:
+				// recorded, never an obligation, never a steer, and — since
+				// nobody may have been waiting — never repeated.
+				this.presented.add(id);
+				this.progress.publish(
+					CommsProgressProtocol.notice(envelope, progress));
 				continue;
 			}
 			if (!appended) continue;

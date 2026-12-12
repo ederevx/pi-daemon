@@ -50,6 +50,9 @@ export class CommsSurface {
 				},
 				// setInterval measures its delay in milliseconds.
 				waitUpdateMs: commsPolicy.waitUpdateSeconds * 1000,
+				previewChars: commsPolicy.previewChars,
+				subscribeProgress: (listener) =>
+					commsDelivery.subscribeProgress(listener),
 			}).register(this.pi);
 			commsAcks.register(this.pi);
 			// The ledger, the traffic log, and the receiver all rebuild from the

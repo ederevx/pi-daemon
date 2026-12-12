@@ -238,6 +238,52 @@ test("delivery: a protocol acknowledgement is recorded and service-acked, never 
 	});
 });
 
+test("delivery: a progress line reaches the wait watching it, and nobody else", async () => {
+	const spec = scripted({});
+	await withEnv(spec.env, async () => {
+		const pi = new FakePi();
+		const { delivery, ledger } = harness(pi);
+		const seen: Array<{ from: { agentId: string }; text: string }> = [];
+		delivery.subscribeProgress((notice) => seen.push(notice));
+		const progress = envelope("mp", 4, {
+			type: "pi-agent-comms-progress", version: 1,
+			text: "the focused tests passed",
+		}, "progress");
+		const report = await delivery.ingest({
+			status: "ok",
+			messages: [progress],
+			cursor: { sequence: 4 },
+		}, { steer: true });
+		assertEq(report.presented.length, 0, "no presentation, no gate");
+		assertEq(report.cursor, 4, "the page still advances");
+		assertEq(ledger.owing(), false, "nothing owed");
+		assertEq(pi.messages.length, 0, "never steered");
+		assertEq(recorded(spec.env.STUB_LOG).length, 0,
+			"never service-acknowledged");
+		assertEq(seen.length, 1, "the waiting tool received it");
+		assertEq(seen[0].text, "the focused tests passed", "verbatim");
+	});
+});
+
+test("delivery: a progress claim without the reserved payload is ordinary mail", async () => {
+	const spec = scripted({ ack: [{ stdout: { status: "ok", acknowledged: 1 } }] });
+	await withEnv(spec.env, async () => {
+		const pi = new FakePi();
+		const { delivery, ledger } = harness(pi);
+		const seen: unknown[] = [];
+		delivery.subscribeProgress((notice) => seen.push(notice));
+		const page = {
+			status: "ok",
+			messages: [envelope("mx", 6, { text: "hello" }, "progress")],
+			cursor: { sequence: 6 },
+		};
+		const report = await delivery.ingest(page, { steer: true });
+		assertEq(report.presented.length, 1, "presented as mail");
+		assertEq(ledger.owing(), true, "and it owes an acknowledgement");
+		assertEq(seen.length, 0, "not a progress line");
+	});
+});
+
 function ledgerPendingIds(pi: FakePi): string[] {
 	return pi.session.entries.filter((entry) =>
 		entry.customType === COMMS_ACK_STATE)

@@ -1,91 +1,110 @@
 /**
- * pi-daemon — the bounded activity snapshot one session wait streams.
+ * pi-daemon — the bounded snapshot one session wait streams.
  *
- * Owns the lines a `comms_session_wait` call has read so far: what the run's
- * conversation says (prompts, replies, tool calls and results), plus the
- * state the run published. `publish` hands the newest lines to the tool's
- * update callback only when the text changed, so the tool window shows the
- * session working instead of a page of its terminal; the final tool result
- * replaces that text with everything the wait read.
+ * Owns what a `comms_session_wait` call shows while it holds: the state each
+ * observation published and the progress lines its peer sent. Lines are
+ * bounded as they arrive, so a long hold costs no more than a short one, and
+ * `publish` hands the newest of them to the tool's update callback only when
+ * the text changed; the final tool result replaces that text with what the
+ * wait concluded.
  */
 
-import { CommsSessionLine } from "./session-wait-line.ts";
-
-/** One activity or state event as a wait page carries it. */
-export interface SessionWaitEvent {
-	type?: string;
-	kind?: string;
-	entryId?: string;
-	text?: string;
-	tool?: string;
-	args?: string;
-	isError?: boolean;
-	state?: string;
-	seq?: number;
-	reason?: string;
-	elided?: boolean;
-}
-
-/** One page of a session's activity. */
-export interface SessionWaitPage {
-	status?: string;
-	name?: string;
-	nodeId?: string;
-	state?: string;
-	events?: SessionWaitEvent[];
-	cursor?: unknown;
-	more?: boolean;
-	maxWaitMs?: number;
-}
+import { BoundedText } from "../shared/bounded-text.ts";
+import type { CommsProgressNotice } from "./progress-protocol.ts";
+import type {
+	CommsSessionCursor,
+	SessionObservation,
+	SessionWaitResult,
+} from "./protocol.ts";
 
 export class SessionWaitFeed {
 	/** Header plus this many lines is pi's collapsed preview, so the live
 	 *  tail is never hidden behind an expand hint. */
 	private static readonly LIVE_LINES = 9;
+	/** One hold keeps this many lines: enough to read back what it saw,
+	 *  bounded so a long hold cannot grow. */
+	private static readonly KEPT_LINES = 40;
+	/** Lines held while the serving node is still unknown. */
+	private static readonly CANDIDATE_LINES = 9;
 
 	private readonly lines: string[] = [];
-	private runState: string | undefined;
-	private busy = false;
-	private active = false;
+	private readonly candidates: CommsProgressNotice[] = [];
+	private latest: SessionObservation | undefined;
 	private published = "";
 	private closed = false;
 
 	constructor(
 		private readonly name: string,
 		private readonly deliver: (text: string) => void,
+		private readonly peer: string,
 		private readonly started = performance.now(),
+		private readonly lineChars = 200,
 	) {}
 
-	/** Add one page: its lines, the state it published, and what it proves. */
-	add(page: SessionWaitPage): void {
-		if (page.state !== undefined) this.runState = page.state;
-		if (this.runState === "busy") this.busy = true;
-		for (const event of page.events ?? []) {
-			if (event.type === "activity" && event.kind !== "user")
-				this.active = true;
-			const line = CommsSessionLine.of(event);
-			if (line) this.lines.push(line);
+	/** Add one observation: its state, when it is news. The first one
+	 *  names the serving node, so the progress held until now is filtered
+	 *  against it. */
+	observe(page: SessionObservation): void {
+		const before = this.latest?.state;
+		const first = this.latest === undefined;
+		this.latest = page;
+		if (first) {
+			for (const notice of this.candidates.splice(0)) {
+				if (this.accepts(notice)) this.push(notice.text);
+			}
 		}
+		if (page.state === undefined || page.state === before) return;
+		this.push(`${page.state}${page.origin ? ` (${page.origin})` : ""}`);
 	}
 
-	/** Whether the session did something and is no longer busy. */
-	settled(): boolean {
-		return (this.busy || this.active) && this.runState !== "busy";
+	/** Whether one progress line names the peer this wait follows. A node
+	 *  is checked only once the first observation named it, so a remote
+	 *  alias is filtered by its canonical node rather than the alias. */
+	accepts(notice: CommsProgressNotice): boolean {
+		if (notice.from.agentId !== this.peer) return false;
+		const node = this.latest?.nodeId;
+		return !notice.from.nodeId || !node || notice.from.nodeId === node;
+	}
+
+	/** Add one progress line the peer sent. Until the first observation
+	 *  names the serving node, the line waits as one of a bounded set of
+	 *  candidates. */
+	notice(notice: CommsProgressNotice): void {
+		if (this.latest === undefined &&
+				this.candidates.length < SessionWaitFeed.CANDIDATE_LINES) {
+			this.candidates.push(notice);
+			return;
+		}
+		this.push(notice.text);
 	}
 
 	/** The state the run last published, as the result names it. */
 	get state(): string | undefined {
-		return this.runState;
+		return this.latest?.state;
+	}
+
+	/** Whether the run the wait follows had started when it last looked. */
+	get started(): boolean {
+		return Boolean(this.latest?.started);
+	}
+
+	/** The cursor the wait can be continued from. */
+	get cursor(): CommsSessionCursor | undefined {
+		return this.latest?.cursor;
+	}
+
+	/** The node that answered, as the remote-node filter needs it. */
+	get nodeId(): string | undefined {
+		return this.latest?.nodeId;
 	}
 
 	/** Deliver the newest lines, once, when they changed. */
 	publish(): void {
 		if (this.closed) return;
-		const shown = this.lines.slice(-SessionWaitFeed.LIVE_LINES);
 		const text = [
-			`${this.name} (${this.runState ?? "unknown"}, ${this.age()}s)`,
-			...(shown.length ? shown.map(CommsSessionLine.clip)
-				: ["(no activity yet)"]),
+			`${this.name} · ${this.latest?.state ?? "unknown"} · ` +
+				`${this.age()}s`,
+			...this.lines.slice(-SessionWaitFeed.LIVE_LINES),
 		].join("\n");
 		if (text === this.published) return;
 		this.published = text;
@@ -96,45 +115,58 @@ export class SessionWaitFeed {
 		}
 	}
 
-	/** The final result: every line read, the newest kept when it overflows. */
-	result(status: string, cursor: unknown, maxChars: number): string {
-		const head = `${this.name} ${status}: ${this.runState ?? "unknown"} ` +
-			`after ${this.age()}s`;
-		const trailer = `cursor: ${JSON.stringify(cursor ?? null)}`;
-		const body = this.lines.length ? this.lines : ["(no activity)"];
-		// Every line but the trailer carries the newline that follows it.
-		let chars = head.length + trailer.length + 1;
-		for (const line of body) chars += line.length + 1;
-		let omitted = 0;
-		let notice = 0;
-		while (chars + notice > maxChars && omitted < body.length - 1) {
-			chars -= body[omitted].length + 1;
-			omitted += 1;
-			notice = SessionWaitFeed.omission(omitted).length + 1;
-		}
-		return SessionWaitFeed.resultText(
-			head, body.slice(omitted), omitted, trailer);
+	/** The final result: what ended the wait, the run's state, and the
+	 *  cursor a caller continues from. */
+	result(result: SessionWaitResult, maxChars: number): string {
+		const head = `${result.name} ${result.status} after ` +
+			`${Math.round(result.waitedMs / 1000)}s.`;
+		const tail = SessionWaitFeed.sentence(result, this.lines.length);
+		const body = this.lines.slice(-SessionWaitFeed.LIVE_LINES);
+		const trailer = result.cursor
+			? [`cursor: ${JSON.stringify(result.cursor)}`] : [];
+		const text = [head, ...body, tail, ...trailer].join("\n");
+		return BoundedText.within(text, maxChars, "\n… truncated");
 	}
 
-	/** Stop publishing; later pages are dropped. */
+	/** Stop publishing; later lines are dropped. */
 	close(): void {
 		this.closed = true;
+	}
+
+	/** Keep one line, clipped, inside the bounded window. */
+	private push(line: string): void {
+		this.lines.push(BoundedText.within(
+			line.replace(/\s+/g, " ").trim(), this.lineChars, "…"));
+		if (this.lines.length > SessionWaitFeed.KEPT_LINES) this.lines.shift();
 	}
 
 	private age(): number {
 		return Math.round((performance.now() - this.started) / 1000);
 	}
 
-	private static resultText(head: string, body: readonly string[],
-		omitted: number, trailer: string): string {
-		const lines = [head];
-		if (omitted) lines.push(SessionWaitFeed.omission(omitted));
-		lines.push(...body, trailer);
-		return lines.join("\n");
-	}
-
-	/** The line marking the body lines dropped from the front. */
-	private static omission(count: number): string {
-		return `… ${count} earlier lines omitted`;
+	/** What the result line says about the state the run ended in. */
+	private static sentence(result: SessionWaitResult, read: number): string {
+		if (result.status === "timed-out") {
+			return result.reason === "not-started"
+				? "The run had not started; the peer is still idle."
+				: `The run is ${result.state ?? "unknown"}; nothing changed ` +
+					"before the bound passed.";
+		}
+		if (result.status === "detached") {
+			return result.reason === "steer"
+				? "A queued message ended the wait; read it, then continue " +
+					"from the cursor."
+				: "The caller aborted; nothing was taken from the run.";
+		}
+		if (result.status === "ended") {
+			return `The run ended: ${result.reason ?? "unknown"}` +
+				(result.verdict ? ` (${result.verdict})` : "") + ".";
+		}
+		if (result.status === "aborted") {
+			return "The run aborted before it ended; the peer is idle.";
+		}
+		return `The peer is idle after reading ${read} line` +
+			`${read === 1 ? "" : "s"}. No worker report is implied; its own ` +
+			"message is the report.";
 	}
 }
