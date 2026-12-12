@@ -479,6 +479,38 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(completion["run"], 1)
         self.assertTrue(completion["aborted"])
 
+    def test_a_wait_snapshot_names_the_generation_and_its_run(self):
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy", 4)
+        snapshot = self.store.wait_snapshot("pi-a")
+        self.assertEqual(snapshot["key"], record.id)
+        self.assertEqual(snapshot["generation"], record.generation)
+        self.assertEqual(snapshot["state"], "busy")
+        self.assertEqual(snapshot["run"], 1)
+        self.assertEqual(snapshot["seq"], 4)
+        self.assertEqual(snapshot["completedRun"], 0)
+        self.assertIsNone(snapshot["completion"])
+        self.assertTrue(snapshot["hosted"])
+        self.assertIsNone(self.store.wait_snapshot("pi-nowhere"))
+
+    def test_the_change_listener_hears_every_run_state_move(self):
+        heard = []
+        self.store.set_change_listener(heard.append)
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy")
+        self.store.publish("pi-a", "idle", 1, None, None, None, None,
+                           "settled")
+        self.store.finish(record.id, "stop", 0)
+        self.assertEqual(heard[:3], [record.id, record.id, record.id])
+
+    def test_a_failing_listener_never_breaks_a_publish(self):
+        def broken(key):
+            raise RuntimeError(key)
+
+        self.store.set_change_listener(broken)
+        reserve(self.store)
+        self.assertTrue(self.store.publish("pi-a", "busy"))
+
     def test_a_finish_seals_the_run_and_keeps_the_record(self):
         record, _ = reserve(self.store)
         self.store.publish("pi-a", "busy")
@@ -1077,6 +1109,17 @@ class SendRunTests(unittest.TestCase):
         with self.assertRaises(SessionError):
             self.runner.send_run(record.id, record.generation,
                                  b"/reload\r")
+
+    def test_input_from_a_stale_snapshot_never_reaches_the_heir(self):
+        old, _created = reserve(self.store)
+        snapshot = self.store.wait_snapshot("pi-a")
+        self.store.finish(old.id, "stop", 0)
+        reserve(self.store)
+        with self.assertRaises(SessionError):
+            self.runner.send_run(snapshot["key"], snapshot["generation"],
+                                 b"go\r")
+        self.assertEqual(self.relay.written, [],
+                         "the replacement received nothing")
 
 
 class RunnerTests(unittest.TestCase):

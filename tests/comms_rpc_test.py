@@ -202,7 +202,7 @@ class Harness:
     """One daemon-side comms stack on a scratch root."""
 
     def __init__(self, spawns=False, peers=None, node=None, tunnel=None,
-                 credential_dir=None, **overrides):
+                 credential_dir=None, session_wire=None, **overrides):
         self.base = tempfile.mkdtemp(prefix="pi-comms-rpc-")
         self.node = node or NODE
         layout = RuntimeLayout(os.path.join(self.base, "state"),
@@ -220,6 +220,9 @@ class Harness:
                                        PiCommand())
         self.service = CommsService(self.store, self.config, TOKEN, self.node,
                                     ledger, launcher)
+        self.session_wire = session_wire
+        if session_wire is not None:
+            self.service.use_sessions(session_wire)
         self.peer_store = None
         self.credentials = layout.comms_peer_credentials_path()
         os.makedirs(self.credentials, exist_ok=True)
@@ -264,6 +267,40 @@ class Harness:
         self.listener.stop()
         self.service.stop()
         shutil.rmtree(self.base, ignore_errors=True)
+
+
+class StubSessionWire:
+    """A session wire reduced to one observation the test shapes."""
+
+    def __init__(self):
+        self.key = "k-1"
+        self.looks = 0
+        self.seen = []
+
+    def handlers(self, control=True):
+        return {"comms.session.list": lambda _sender, _params: {}}
+
+    def wait_plan(self, _sender, method, params):
+        self.seen.append((method, dict(params)))
+        name = params["name"]
+        cursor = params.get("cursor")
+        timeout = min(1.0, float(params.get("timeoutMs", 1000)) / 1000.0)
+
+        def probe(_expired):
+            self.looks += 1
+            if cursor is None or self.looks > 1:
+                return {"status": "ok", "outcome": "settled", "name": name,
+                        "nodeId": NODE, "started": True,
+                        "cursor": {"name": name, "generation": "g1",
+                                   "targetRun": 1, "run": 1, "seq": 1},
+                        "maxWaitMs": 1000}, None
+            return None, None
+
+        return {"key": ("session", self.key), "probe": probe,
+                "timeout": timeout}
+
+    def capabilities(self):
+        return ["session.wait.v2"]
 
 
 class SocketCase(unittest.TestCase):
@@ -639,6 +676,58 @@ class SlowPeerTests(SocketCase):
         sender.result("comms.send", {"requestId": "f1", "to": self.agent("fast"),
                                      "kind": "text", "payload": {"n": 7}})
         self.assertEqual(fast.notification()[1]["payload"], {"n": 7})
+
+class SessionObserveTests(SocketCase):
+    """`comms.session.observe` is held, and a run's move answers it."""
+
+    def make_harness(self, **overrides):
+        self.wire = StubSessionWire()
+        return Harness(session_wire=self.wire, **overrides)
+
+    def test_the_observation_is_a_published_method_and_a_capability(self):
+        client = self.harness.client("a")
+        greeting = client.greeting["result"]
+        self.assertIn("comms.session.observe", greeting["methods"])
+        self.assertIn("session.wait.v2", greeting["capabilities"])
+
+    def test_a_first_observation_answers_at_once(self):
+        client = self.harness.client("a")
+        answer = client.result("comms.session.observe", {"name": "pi-w"})
+        self.assertEqual(answer["status"], "ok")
+        self.assertEqual(answer["outcome"], "settled")
+        self.assertEqual(self.wire.seen[0][0], "comms.session.observe")
+
+    def test_a_cursor_request_is_held_until_the_run_moves(self):
+        client = self.harness.client("a")
+        request_id = client.send_request("comms.session.observe", {
+            "name": "pi-w", "timeoutMs": 4000,
+            "cursor": {"name": "pi-w", "generation": "g1",
+                       "targetRun": 1, "run": 1, "seq": 0}})
+        answers = []
+        reader = threading.Thread(target=lambda: answers.append(
+            client.receive()), daemon=True)
+        reader.start()
+        time.sleep(0.1)
+        self.harness.service.session_changed(self.wire.key)
+        reader.join(5.0)
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(answers[0]["id"], request_id)
+        self.assertEqual(answers[0]["result"]["outcome"], "settled")
+
+    def test_a_move_to_another_generation_leaves_the_wait_holding(self):
+        client = self.harness.client("a")
+        request_id = client.send_request("comms.session.observe", {
+            "name": "pi-w", "timeoutMs": 4000,
+            "cursor": {"name": "pi-w", "generation": "g1",
+                       "targetRun": 1, "run": 1, "seq": 0}})
+        time.sleep(0.1)
+        self.harness.service.session_changed("another-run")
+        time.sleep(0.1)
+        client.notify("rpc.cancel", {"id": request_id})
+        answer = client.receive()
+        self.assertEqual(answer["id"], request_id)
+        self.assertEqual(answer["error"]["code"], -32800)
+
 
 class WaitTests(SocketCase):
 

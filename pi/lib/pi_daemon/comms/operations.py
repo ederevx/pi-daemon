@@ -72,14 +72,15 @@ class CommsOperations:
         """Every method a connection as this sender answers, in one place."""
         methods = set(self.handlers(sender)) | SESSION_METHODS
         if self._service.session_handlers():
-            # A session wait is held like a mailbox wait, so the wire always
-            # lists it here and the connection answers it through the registry.
-            methods.add("comms.session.wait")
+            # A session observation is held like a mailbox wait, so the wire
+            # always lists it here and the connection answers it through the
+            # registry.
+            methods.update({"comms.session.wait", "comms.session.observe"})
         return sorted(methods)
 
-    def wait_plan(self, sender, params):
+    def wait_plan(self, sender, method, params):
         """The held session wait one request names, validated by its owner."""
-        return self._service.wait_plan(sender, params)
+        return self._service.wait_plan(sender, method, params)
 
     def capabilities(self):
         """The additive capability names a greeting may carry."""

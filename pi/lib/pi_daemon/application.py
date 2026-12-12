@@ -220,9 +220,11 @@ class DaemonApplication:
         service = CommsService(store, self._config, token, identity.id(),
                                spawns, launcher)
         # A session reached over comms is served by the domains that own it;
-        # the wire only shapes the request.
+        # the wire only shapes the request, and a run-state change wakes the
+        # waits looking at that generation.
         service.use_sessions(SessionWire(self._sessions, self._transcripts,
                                          self._config, identity.id()))
+        self._sessions.set_change_listener(service.session_changed)
         peers = PeerConfigStore(self._layout.comms_peers_path(), self._config)
         self._comms_peers = peers
         credentials = self._layout.comms_peer_credentials_path()

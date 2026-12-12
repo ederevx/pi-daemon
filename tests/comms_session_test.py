@@ -18,12 +18,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "pi", "lib"))
 
 from pi_daemon.comms.session_wire import (  # noqa: E402
-    SessionWire, wait_key)
+    OBSERVE, SessionWire, wait_key)
 from pi_daemon.config import ServiceConfig  # noqa: E402
 from pi_daemon.sessions.error import SessionError  # noqa: E402
 from pi_daemon.transcripts.error import CatalogError  # noqa: E402
 from pi_daemon.transport.rpc_codec import INVALID_PARAMS, RpcError  # noqa: E402
 
+# The transcript-shaped wait the wire still serves beside the observation.
+WAIT = "comms.session.wait"
 FILE = "/home/a/.pi/agent/sessions/-home-a/2026-01-01T00-00-00_s1.jsonl"
 
 
@@ -43,7 +45,13 @@ class FakeSessions:
         self.seals = {}
         self.opened = []
         self.inputs = []
+        self.sent = []
         self.stopped = []
+        self.snapshot = {"key": "k-a", "name": "pi-a", "generation": "g1",
+                         "hosted": True, "announced": True,
+                         "state": "busy", "origin": None, "run": 1,
+                         "seq": 3, "completedRun": 0, "completion": None,
+                         "ended": None}
 
     def sessions(self, include_stopped=False):
         return list(self.views)
@@ -78,6 +86,15 @@ class FakeSessions:
     def input(self, name, text):
         self.inputs.append((name, text))
         return {"name": name, "bytes": len(text)}
+
+    def wait_snapshot(self, name):
+        if name not in self.live:
+            return None
+        return dict(self.snapshot, name=name)
+
+    def input_run(self, snapshot, text):
+        self.sent.append((snapshot["key"], snapshot["generation"], text))
+        return {"name": snapshot["name"], "bytes": len(text)}
 
     def stop(self, name):
         self.stopped.append(name)
@@ -264,34 +281,34 @@ class ControlTests(WireCase):
     def test_input_writes_the_text_and_reports_the_bytes(self):
         answer = self.wire().input(None, {"name": "pi-a", "text": "hi\r"})
         self.assertEqual(answer["status"], "ok")
-        self.assertEqual(self.sessions.inputs, [("pi-a", "hi\r")])
+        self.assertEqual(self.sessions.sent,
+                         [("k-a", "g1", "hi\r")])
         self.assertEqual(answer["bytes"], 3)
 
     def test_input_needs_text(self):
         self.refused(self.wire().input, None, {"name": "pi-a"})
 
-    def test_input_returns_the_cursor_taken_before_it_typed(self):
-        seen = []
+    def test_input_returns_the_run_its_text_starts(self):
         sessions = FakeSessions()
-        sessions.input = lambda name, text: (
-            seen.append("typed"), {"name": name, "bytes": len(text)})[1]
+        sessions.snapshot.update(state="idle", run=2, seq=7)
         wire = self.wire(sessions)
-        catalog = self.transcripts._catalog
-        catalog.activities[FILE] = [
-            {"entryId": "m1", "kind": "tool_call", "text": "ls"}]
-        head = catalog.head
-        catalog.head = lambda file: (seen.append("head"), head(file))[1]
         answer = wire.input(None, {"name": "pi-a", "text": "hi\r"})
-        self.assertEqual(seen, ["head", "typed"])
-        self.assertEqual(answer["cursor"], {"name": "pi-a", "stateSeq": None,
-                                            "activity": "m1"})
+        # Idle: the text starts run 3, and the cursor names the generation
+        # the text was handed to, not whatever takes the name later.
+        self.assertEqual(answer["cursor"],
+                         {"name": "pi-a", "generation": "g1",
+                          "targetRun": 3, "run": 2, "seq": 7})
 
-    def test_input_without_a_catalog_still_types(self):
+    def test_input_into_a_running_session_follows_its_own_run(self):
         wire = self.wire()
-        self.transcripts._catalog = None
+        self.sessions.snapshot.update(state="waiting", run=2)
         answer = wire.input(None, {"name": "pi-a", "text": "x"})
-        self.assertEqual(answer["cursor"]["activity"], None)
-        self.assertEqual(self.sessions.inputs, [("pi-a", "x")])
+        self.assertEqual(answer["cursor"]["targetRun"], 2)
+
+    def test_input_on_an_unknown_session_is_refused(self):
+        self.assertEqual(self.refused(self.wire().input, None,
+                                      {"name": "nope", "text": "x"}),
+                         "no-session")
 
     def test_stop_names_the_session(self):
         answer = self.wire().stop(None, {"name": "pi-a"})
@@ -302,13 +319,13 @@ class ControlTests(WireCase):
         sessions = FakeSessions()
         wire = self.wire(sessions)
 
-        def refuse(name, text):
-            raise SessionError("no-session")
+        def refuse(snapshot, text):
+            raise SessionError("write-failed")
 
-        sessions.input = refuse
+        sessions.input_run = refuse
         self.assertEqual(self.refused(wire.input, None,
                                       {"name": "pi-a", "text": "x"}),
-                         "no-session")
+                         "write-failed")
 
     def test_control_methods_are_absent_when_they_are_off(self):
         wire = self.wire()
@@ -320,8 +337,13 @@ class ControlTests(WireCase):
 class WaitTests(WireCase):
 
     def page(self, wire, params):
-        plan = wire.wait_plan(None, params)
+        plan = wire.wait_plan(None, WAIT, params)
         reply, wake = plan["probe"](False)
+        return plan, reply, wake
+
+    def observe(self, wire, params, expired=False):
+        plan = wire.wait_plan(None, OBSERVE, params)
+        reply, wake = plan["probe"](expired)
         return plan, reply, wake
 
     def held(self, state_seq):
@@ -345,7 +367,7 @@ class WaitTests(WireCase):
         self.assertEqual(self.transcripts._catalog.asked[0], ("head", FILE))
 
     def test_a_wait_with_nothing_new_looks_again_after_the_poll(self):
-        plan = self.wire().wait_plan(None, {"name": "pi-a",
+        plan = self.wire().wait_plan(None, WAIT, {"name": "pi-a",
                                            "cursor": self.held(3)})
         reply, wake = plan["probe"](False)
         self.assertIsNone(reply)
@@ -353,7 +375,7 @@ class WaitTests(WireCase):
                                config().comms_feed_poll, delta=0.2)
 
     def test_a_deadline_answers_a_page_that_found_nothing(self):
-        plan = self.wire().wait_plan(None, {"name": "pi-a",
+        plan = self.wire().wait_plan(None, WAIT, {"name": "pi-a",
                                            "cursor": self.held(3)})
         reply, wake = plan["probe"](True)
         self.assertIsNone(wake)
@@ -361,7 +383,7 @@ class WaitTests(WireCase):
         self.assertEqual(reply["events"], [])
 
     def test_a_state_change_answers_a_hold(self):
-        plan = self.wire().wait_plan(None, {"name": "pi-a",
+        plan = self.wire().wait_plan(None, WAIT, {"name": "pi-a",
                                            "cursor": self.held(2)})
         reply, wake = plan["probe"](False)
         self.assertIsNone(wake)
@@ -371,7 +393,7 @@ class WaitTests(WireCase):
     def test_a_wait_learns_the_run_ended_from_its_seal(self):
         sessions = FakeSessions()
         sessions.seals["pi-a"] = {"verdict": "exited", "cause": "exit"}
-        plan = self.wire(sessions).wait_plan(None, {"name": "pi-a",
+        plan = self.wire(sessions).wait_plan(None, WAIT, {"name": "pi-a",
                                                     "cursor": self.held(3)})
         reply, wake = plan["probe"](False)
         self.assertIsNone(wake)
@@ -387,14 +409,14 @@ class WaitTests(WireCase):
         self.transcripts._catalog.activities[FILE] = [
             {"entryId": f"m{index:02d}", "kind": "tool_call", "text": "ls"}
             for index in range(21)]
-        plan = wire.wait_plan(None, {"name": "pi-a", "cursor":
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a", "cursor":
                                      {"name": "pi-a", "activity": None,
                                       "stateSeq": 3}})
         reply, _wake = plan["probe"](False)
         self.assertEqual(reply["status"], "ok")
         self.assertTrue(reply["more"])
         self.assertNotIn("ended", [event["type"] for event in reply["events"]])
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": reply["cursor"]})
         page, _wake = plan["probe"](False)
         self.assertEqual(page["status"], "ended")
@@ -408,7 +430,7 @@ class WaitTests(WireCase):
         self.transcripts._catalog.activities[FILE] = [
             {"entryId": "m00", "kind": "tool_call", "text": "x" * 500},
             {"entryId": "m01", "kind": "tool_call", "text": "ls"}]
-        plan = wire.wait_plan(None, {"name": "pi-a", "cursor":
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a", "cursor":
                                      {"name": "pi-a", "activity": None,
                                       "stateSeq": 3}})
         reply, _wake = plan["probe"](False)
@@ -425,7 +447,7 @@ class WaitTests(WireCase):
             {"entryId": "m1", "kind": "assistant", "text": "a" * 200},
             {"entryId": "m1", "kind": "tool_call", "text": "b" * 200},
             {"entryId": "m2", "kind": "user", "text": "go"}]
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": self.held(3)})
         reply, _wake = plan["probe"](False)
         # The reply and the tool call it carried are one entry: the page
@@ -434,7 +456,7 @@ class WaitTests(WireCase):
                          ["assistant", "tool_call"])
         self.assertEqual(reply["cursor"]["activity"], "m1")
         self.assertTrue(reply["more"])
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": reply["cursor"]})
         page, _wake = plan["probe"](False)
         self.assertEqual([event["kind"] for event in page["events"]],
@@ -448,7 +470,7 @@ class WaitTests(WireCase):
             {"entryId": f"n{index:02d}", "kind": None}
             for index in range(25)] + [
             {"entryId": "n99", "kind": "user", "text": "go"}]
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": self.held(3)})
         reply, _wake = plan["probe"](False)
         # An empty page that moved the cursor is news: it answers instead
@@ -457,7 +479,7 @@ class WaitTests(WireCase):
         self.assertEqual(reply["events"], [])
         self.assertTrue(reply["more"])
         self.assertEqual(reply["cursor"]["activity"], "n19")
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": reply["cursor"]})
         page, _wake = plan["probe"](False)
         self.assertEqual([event["text"] for event in page["events"]],
@@ -468,7 +490,7 @@ class WaitTests(WireCase):
         self.transcripts._catalog.activities[FILE] = [
             {"entryId": "m1", "kind": "tool_call", "text": "ls"},
         ]
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": self.held(3)})
         reply, _wake = plan["probe"](False)
         self.assertEqual(reply["events"], [
@@ -481,7 +503,7 @@ class WaitTests(WireCase):
         self.transcripts._catalog.activities[FILE] = [
             {"entryId": "m1", "kind": "tool_call", "text": "ls"}]
         cursor = {"name": "pi-a", "activity": "gone", "stateSeq": 3}
-        plan = wire.wait_plan(None, {"name": "pi-a", "cursor": cursor})
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a", "cursor": cursor})
         reply, _wake = plan["probe"](False)
         self.assertEqual(reply["events"][0], {"type": "activity",
                                               "kind": "gap"})
@@ -491,7 +513,7 @@ class WaitTests(WireCase):
         sessions = FakeSessions()
         sessions.live["pi-z"] = {"id": "k-z", "file": None}
         wire = self.wire(sessions)
-        plan = wire.wait_plan(None, {"name": "pi-z",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-z",
                                      "cursor": {"name": "pi-z",
                                                 "stateSeq": 2}})
         reply, wake = plan["probe"](False)
@@ -506,7 +528,7 @@ class WaitTests(WireCase):
         self.transcripts._catalog.activities[FILE] = [
             {"entryId": f"m{index}", "kind": "tool_call", "text": "y" * 200}
             for index in range(10)]
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": self.held(3)})
         reply, _wake = plan["probe"](False)
         self.assertLessEqual(len(reply["events"]), 4)
@@ -515,7 +537,7 @@ class WaitTests(WireCase):
 
     def test_a_wait_on_a_session_that_left_ends_instead_of_failing(self):
         wire = self.wire(FakeSessions())
-        plan = wire.wait_plan(None, {"name": "pi-a", "cursor":
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a", "cursor":
                                      {"name": "pi-a"}})
         self.sessions.live.clear()
         reply, _wake = plan["probe"](False)
@@ -524,18 +546,18 @@ class WaitTests(WireCase):
                                            "reason": "gone"}])
 
     def test_an_unknown_session_is_refused_before_any_hold(self):
-        self.refused(self.wire().wait_plan, None, {"name": "nope"})
+        self.refused(self.wire().wait_plan, None, WAIT, {"name": "nope"})
 
     def test_a_cursor_belongs_to_one_session(self):
         wire = self.wire()
-        self.refused(wire.wait_plan, None, {
+        self.refused(wire.wait_plan, None, WAIT, {
             "name": "pi-a", "cursor": {"name": "pi-b"}})
 
     def test_a_malformed_cursor_is_refused(self):
         wire = self.wire()
-        self.refused(wire.wait_plan, None, {
+        self.refused(wire.wait_plan, None, WAIT, {
             "name": "pi-a", "cursor": {"name": "pi-a", "stateSeq": -1}})
-        self.refused(wire.wait_plan, None, {
+        self.refused(wire.wait_plan, None, WAIT, {
             "name": "pi-a", "cursor": {"name": "pi-a", "activity": 4}})
 
     def test_a_page_s_own_cursor_can_be_fed_back(self):
@@ -544,7 +566,7 @@ class WaitTests(WireCase):
             {"entryId": "m1", "kind": "tool_call", "text": "ls"}]
         _plan, page, _wake = self.page(wire, {"name": "pi-a"})
         self.assertEqual(page["cursor"]["activity"], "m1")
-        plan = wire.wait_plan(None, {"name": "pi-a",
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a",
                                      "cursor": page["cursor"]})
         reply, _wake = plan["probe"](True)
         self.assertIsNotNone(reply)
@@ -554,7 +576,7 @@ class WaitTests(WireCase):
     def test_a_hold_is_clamped_to_the_advertised_maximum(self):
         wire = self.wire(comms_wait_max=0.5)
         cursor = {"name": "pi-a"}
-        plan = wire.wait_plan(None, {"name": "pi-a", "cursor": cursor,
+        plan = wire.wait_plan(None, WAIT, {"name": "pi-a", "cursor": cursor,
                                      "timeoutMs": 600000})
         self.assertEqual(plan["timeout"], 0.5)
 
@@ -563,6 +585,164 @@ class WaitTests(WireCase):
                                 comms_frame_margin=512).feed_page_bytes,
                          1536)
         self.assertEqual(config().feed_page_bytes, 16384)
+
+
+class ObserveTests(WireCase):
+
+    def setUp(self):
+        self.subject = self.wire()
+
+    def observe(self, params, expired=False):
+        plan = self.subject.wait_plan(None, OBSERVE, params)
+        reply, wake = plan["probe"](expired)
+        return plan, reply, wake
+
+    def held(self, target=1, generation="g1", seq=3, run=1):
+        return {"name": "pi-a", "generation": generation,
+                "targetRun": target, "run": run, "seq": seq}
+
+    def test_a_peer_that_never_ran_is_held_until_it_does(self):
+        self.sessions.snapshot.update(state="idle", run=0, seq=0)
+        plan, reply, wake = self.observe({"name": "pi-a"})
+        # Nothing has happened yet: the hold is for the first run.
+        self.assertIsNone(reply)
+        self.assertIsNone(wake)
+        _plan, reply, _wake = self.observe({"name": "pi-a"},
+                                          expired=True)
+        self.assertEqual(reply["status"], "timed-out")
+        self.assertEqual(reply["reason"], "not-started")
+        self.assertFalse(reply["started"])
+
+    def test_a_run_that_already_completed_answers_settled_at_once(self):
+        self.sessions.snapshot.update(
+            state="idle", run=1, seq=5, completedRun=1,
+            completion={"run": 1, "seq": 5, "aborted": False})
+        plan, reply, wake = self.observe({"name": "pi-a"})
+        self.assertIsNone(wake)
+        self.assertEqual(plan["key"], wait_key("k-a"))
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual(reply["outcome"], "settled")
+        self.assertTrue(reply["started"])
+        self.assertEqual(reply["cursor"],
+                         {"name": "pi-a", "generation": "g1",
+                          "targetRun": 1, "run": 1, "seq": 5})
+
+    def test_an_interrupted_run_answers_aborted(self):
+        self.sessions.snapshot.update(
+            state="idle", run=2, completedRun=2,
+            completion={"run": 2, "seq": 9, "aborted": True})
+        _plan, reply, _wake = self.observe({"name": "pi-a"})
+        self.assertEqual(reply["outcome"], "aborted")
+
+    def test_a_reload_is_reported_without_fabricating_a_settlement(self):
+        self.sessions.snapshot.update(state="idle", origin="reload", run=1,
+                                      seq=6)
+        _plan, reply, _wake = self.observe({"name": "pi-a"})
+        self.assertEqual(reply["state"], "idle")
+        self.assertEqual(reply["origin"], "reload")
+        self.assertNotIn("outcome", reply)
+
+    def test_waiting_is_not_a_settlement(self):
+        self.sessions.snapshot.update(state="waiting", run=1, seq=4)
+        _plan, reply, _wake = self.observe({"name": "pi-a"})
+        self.assertEqual(reply["state"], "waiting")
+        self.assertNotIn("outcome", reply)
+
+    def test_a_cursor_holds_until_the_run_moves(self):
+        self.sessions.snapshot.update(state="busy", run=1, seq=3)
+        _plan, reply, wake = self.observe(
+                                          {"name": "pi-a",
+                                           "cursor": self.held()})
+        self.assertIsNone(reply)
+        self.assertIsNone(wake)
+        _plan, reply, _wake = self.observe(
+                                           {"name": "pi-a",
+                                            "cursor": self.held()},
+                                           expired=True)
+        self.assertEqual(reply["status"], "timed-out")
+        self.assertTrue(reply["started"])
+        self.assertEqual(reply["cursor"], self.held())
+
+    def test_a_state_move_answers_a_hold(self):
+        self.sessions.snapshot.update(state="busy", run=2, seq=8)
+        _plan, reply, _wake = self.observe(
+                                          {"name": "pi-a",
+                                           "cursor": self.held()})
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual(reply["cursor"]["seq"], 8)
+
+    def test_a_settled_target_answers_its_cursor(self):
+        self.sessions.snapshot.update(
+            state="idle", run=1, seq=5, completedRun=1,
+            completion={"run": 1, "seq": 5, "aborted": False})
+        _plan, reply, _wake = self.observe(
+                                          {"name": "pi-a",
+                                           "cursor": self.held(seq=3)})
+        self.assertEqual(reply["outcome"], "settled")
+
+    def test_a_cursor_older_than_the_retained_completion_is_refused(self):
+        self.sessions.snapshot.update(
+            state="idle", run=3, completedRun=3,
+            completion={"run": 3, "seq": 1, "aborted": False})
+        _plan, reply, _wake = self.observe(
+                                          {"name": "pi-a",
+                                           "cursor": self.held(target=1)})
+        self.assertEqual(reply["status"], "ended")
+        self.assertEqual(reply["reason"], "cursor-expired")
+
+    def test_a_sealed_run_answers_its_own_verdict(self):
+        self.sessions.snapshot.update(
+            state="busy", run=1,
+            ended={"verdict": "died-mid-run", "cause": "signal",
+                   "signal": "SIGKILL", "exit": -9})
+        _plan, reply, _wake = self.observe(
+                                          {"name": "pi-a",
+                                           "cursor": self.held()})
+        self.assertEqual(reply["status"], "ended")
+        self.assertEqual(reply["reason"], "signal")
+        self.assertEqual(reply["verdict"], "died-mid-run")
+        self.assertEqual(reply["exit"], -9)
+
+    def test_a_replacement_generation_ends_the_original_wait(self):
+        self.sessions.snapshot.update(generation="g2", run=0, state="idle")
+        _plan, reply, _wake = self.observe(
+                                          {"name": "pi-a",
+                                           "cursor": self.held()})
+        self.assertEqual(reply["status"], "ended")
+        self.assertEqual(reply["reason"], "replaced")
+
+    def test_a_session_that_left_ends_instead_of_failing(self):
+        plan = self.subject.wait_plan(None, OBSERVE,
+                                      {"name": "pi-a",
+                                       "cursor": self.held()})
+        self.sessions.live.clear()
+        reply, _wake = plan["probe"](False)
+        self.assertEqual(reply["status"], "ended")
+        self.assertEqual(reply["reason"], "gone")
+
+    def test_an_unknown_session_is_refused_before_any_hold(self):
+        self.refused(self.subject.wait_plan, None, OBSERVE, {"name": "nope"})
+
+    def test_a_cursor_belongs_to_one_session(self):
+        self.refused(self.subject.wait_plan, None, OBSERVE,
+                     {"name": "pi-a", "cursor": {"name": "pi-b"}})
+
+    def test_a_malformed_cursor_is_refused(self):
+        for cursor in ({"name": "pi-a"},
+                       {"name": "pi-a", "generation": "g1",
+                        "targetRun": 0, "run": 0, "seq": 0},
+                       {"name": "pi-a", "generation": "g1",
+                        "targetRun": 1, "run": -1, "seq": 0},
+                       {"name": "pi-a", "generation": "g1",
+                        "targetRun": 1, "run": 0, "seq": "x"}):
+            self.refused(self.subject.wait_plan, None, OBSERVE,
+                         {"name": "pi-a", "cursor": cursor})
+
+    def test_a_hold_is_clamped_to_the_advertised_maximum(self):
+        self.subject = self.wire(comms_wait_max=0.5)
+        plan = self.subject.wait_plan(None, OBSERVE,
+                                      {"name": "pi-a", "timeoutMs": 600000})
+        self.assertEqual(plan["timeout"], 0.5)
 
 
 if __name__ == "__main__":

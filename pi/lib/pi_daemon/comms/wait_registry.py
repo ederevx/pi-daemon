@@ -185,8 +185,10 @@ class WaitRegistry:
         with self._condition:
             if self._waits.get(key) is entry:
                 entry["busy"] = False
-                entry["ready"] = False
                 entry["retry_at"] = retry
+                # A signal that arrived while the probe ran stays set: the
+                # change it names has not been read yet, and clearing it here
+                # would leave the caller asleep until its deadline.
                 self._condition.notify_all()
 
     def _take(self, key, entry, refusal=False):

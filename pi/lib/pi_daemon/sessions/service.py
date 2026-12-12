@@ -237,6 +237,13 @@ class SessionService:
         written = self._runner.send(record.name, text.encode("utf-8"))
         return {"name": record.name, "bytes": written}
 
+    def input_run(self, snapshot, text):
+        """Type into the run a caller observed, never the name's heir."""
+        written = self._runner.send_run(snapshot["key"],
+                                       snapshot["generation"],
+                                       text.encode("utf-8"))
+        return {"name": snapshot["name"], "bytes": written}
+
     def open(self, file, dir_=None, cols=None, rows=None):
         """Reach a conversation by its file: its live run, or one hosting it.
 
@@ -293,6 +300,15 @@ class SessionService:
             "record": projection,
             "hosted": bool(record is not None and record.live()),
         }
+
+    def wait_snapshot(self, name):
+        """One generation's run evidence, or None when the name holds none."""
+        return self._store.wait_snapshot(name)
+
+    def set_change_listener(self, listener):
+        """Install the one callback a run-state change wakes waits through."""
+        self._store.set_change_listener(listener)
+        return self
 
     # -- conversations -----------------------------------------------------
 

@@ -31,6 +31,7 @@ class SessionStore:
         self._run_states = {}
         self._handoffs = {}
         self._displaced = {}
+        self._change_listener = None
 
     # -- loading and saving ------------------------------------------------
 
@@ -378,7 +379,8 @@ class SessionStore:
             self._handoffs.pop(name, None)
             self._open_run_state(record, previous, now)
             self._write_document()
-            return record, True
+        self._changed(record.id)
+        return record, True
 
     def replace_all(self, records, run_states):
         """Replace every name and run record.
@@ -435,18 +437,27 @@ class SessionStore:
                 turn=None, now=None, origin=None):
         """A run-state publish, accepted only for the current generation."""
         now = time.time() if now is None else now
+        key = self._publish_locked(name, state, seq, pid, aborted, turn,
+                                   origin, now)
+        if key is not None:
+            self._changed(key)
+        return key is not None
+
+    def _publish_locked(self, name, state, seq, pid, aborted, turn, origin,
+                        now):
+        """Store one publish under the lock, naming the key it landed on."""
         with self._lock:
             record = self._sessions.get(name)
             if record is None or not record.live():
-                return False
+                return None
             current = self._run_states.get(record.id)
             if current is None:
-                return False
+                return None
             if pid is not None and record.pid() and int(pid) != record.pid():
-                return False
+                return None
             if seq is not None and current.get("seq") is not None \
                     and int(seq) < int(current["seq"]):
-                return False
+                return None
             previous = current.get("state")
             if state == "busy" and previous not in ("busy", "waiting"):
                 current["run"] = int(current.get("run") or 0) + 1
@@ -477,7 +488,7 @@ class SessionStore:
             self._write_run_state(record.id, current)
             record.child["state"] = state
             self._write_document()
-            return True
+            return record.id
 
     def announce(self, name, file, argv=None):
         with self._lock:
@@ -589,7 +600,8 @@ class SessionStore:
             record.child = {"state": state.get("state"), "clients": 0}
             record.started = None
             self._write_document()
-            return verdict
+        self._changed(key)
+        return verdict
 
     def discard(self, key):
         """Drop a reservation that never became a run, and restore what it
@@ -613,7 +625,8 @@ class SessionStore:
             self._run_states.pop(key, None)
             self._remove_run_state(key)
             self._write_document()
-            return True
+        self._changed(key)
+        return True
 
     def prune_records(self, files):
         """Drop the stopped records a deletion left naming nothing.
@@ -765,6 +778,7 @@ class SessionStore:
         name is released, its run stays open as unsealed evidence.
         """
         now = time.time() if now is None else now
+        changed = []
         with self._lock:
             settled = 0
             for record in self._sessions.values():
@@ -787,9 +801,12 @@ class SessionStore:
                     state["changed"] = now
                     self._write_run_state(record.id, state)
                 settled += 1
+                changed.append(record.id)
             if settled:
                 self._write_document()
-            return settled
+        for key in changed:
+            self._changed(key)
+        return settled
 
     # -- lookups -----------------------------------------------------------
 
@@ -807,6 +824,50 @@ class SessionStore:
             projection = dict(state)
             projection["name"] = record.name
             return projection
+
+    def wait_snapshot(self, name):
+        """One generation and its run evidence, under the store lock."""
+        with self._lock:
+            canonical = self._resolve_locked(name)
+            if canonical is None:
+                return None
+            record = self._sessions[canonical]
+            state = self._run_states.get(record.id) \
+                or self._run_state_for(record.id)
+            if state is None:
+                return None
+            return {
+                "key": record.id,
+                "name": record.name,
+                "generation": record.generation,
+                "hosted": record.live(),
+                "announced": bool(state.get("announced")),
+                "state": state.get("state"),
+                "origin": state.get("origin"),
+                "run": int(state.get("run") or 0),
+                "seq": int(state.get("seq") or 0),
+                "completedRun": int(state.get("completedRun") or 0),
+                "completion": dict(state["completion"])
+                if state.get("completion") else None,
+                "ended": dict(state["ended"])
+                if state.get("ended") else None,
+            }
+
+    def set_change_listener(self, listener):
+        """One callback for every change a waiter can wake on."""
+        self._change_listener = listener
+
+    def _changed(self, key):
+        """Tell the listener a key moved, never under the store's own lock."""
+        listener = self._change_listener
+        if listener is None or key is None:
+            return
+        try:
+            listener(key)
+        except Exception:
+            # The wait bookkeeping is the listener's business; a publish
+            # that reached the disk stays published.
+            pass
 
     def name_of(self, key):
         with self._lock:

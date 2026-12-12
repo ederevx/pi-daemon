@@ -20,6 +20,7 @@ from .peer_operations import PeerOperations
 from .peer_link_error import PeerLinkError
 from .peer_session import PeerSession
 from .session import CommsSession
+from .session_wire import wait_key
 from .spawn_ledger import (ENV_AGENT_ID, ENV_HOST, ENV_NODE_ID,
                            ENV_PARENT_AGENT_ID, ENV_PARENT_NODE_ID, ENV_PORT,
                            ENV_SPAWN_ID, SPAWNED)
@@ -98,17 +99,21 @@ class CommsService:
         return self._sessions_wire.handlers(
             self._config.comms_session_control)
 
-    def wait_plan(self, sender, params):
+    def wait_plan(self, sender, method, params):
         """One validated held session wait, ready for the wait registry."""
         if self._sessions_wire is None:
             raise CommsError(METHOD_UNAVAILABLE)
-        return self._sessions_wire.wait_plan(sender, params)
+        return self._sessions_wire.wait_plan(sender, method, params)
+
+    def session_changed(self, key):
+        """A hosted run moved: wake the waits looking at that generation."""
+        self._waits.signal({wait_key(key)})
 
     def capabilities(self):
         """The additive capability names a greeting may carry."""
         if self._sessions_wire is None:
             return []
-        return ["session.reach.v1", "session.wait.v1"]
+        return ["session.reach.v1", "session.wait.v1", "session.wait.v2"]
 
     def begin_shutdown(self):
         """No new wait is registered while the pending ones are answered."""

@@ -15,6 +15,10 @@ from ..transcripts.catalog import CatalogError
 from ..transport.rpc_codec import INVALID_PARAMS, RpcError
 
 PATH_LIMIT = 4096
+OBSERVE = "comms.session.observe"
+GONE = "gone"
+REPLACED = "replaced"
+CURSOR_EXPIRED = "cursor-expired"
 
 
 def _by_entry(events):
@@ -39,6 +43,30 @@ def seal_reason(seal):
     if not isinstance(seal, dict):
         return None
     return seal.get("cause") or seal.get("verdict")
+
+
+def observation_decision(snapshot, cursor):
+    """What one stored snapshot says about the run being waited for.
+
+    Returns the status, the reason a run ended, the run the wait follows,
+    and the outcome that completes it. A cursor names one generation and
+    one run, so a replacement generation or a run past the retained
+    completion ends the wait instead of being attributed to the caller's.
+    """
+    target = max(1, int(snapshot["run"])) if cursor is None \
+        else int(cursor["targetRun"])
+    if cursor is not None and snapshot["generation"] != cursor["generation"]:
+        return "ended", REPLACED, target, None
+    seal = snapshot["ended"]
+    if seal:
+        return "ended", seal_reason(seal) or "ended", target, None
+    completion = snapshot["completion"]
+    if completion and int(completion["run"]) == target:
+        outcome = "aborted" if completion["aborted"] else "settled"
+        return "ok", None, target, outcome
+    if int(snapshot["completedRun"]) > target:
+        return "ended", CURSOR_EXPIRED, target, None
+    return "ok", None, target, None
 
 
 class SessionWire:
@@ -99,11 +127,15 @@ class SessionWire:
         text = self._text(params.get("text"), "text")
         if text is None:
             raise RpcError(INVALID_PARAMS, "text is required")
-        # Taken before the text is typed, so a wait from it sees the turn
-        # this input starts however soon the run answers.
-        cursor = self._start(name)
-        answer = self._call(self._sessions.input, name, text)
-        return dict(answer, status="ok", nodeId=self._node_id, cursor=cursor)
+        # One snapshot taken before the text is typed: the generation it
+        # names is the one that receives the bytes, and the run it counts
+        # is the one the returned cursor follows however soon it answers.
+        snapshot = self._sessions.wait_snapshot(name)
+        if snapshot is None:
+            raise RpcError(INVALID_PARAMS, "no-session")
+        answer = self._call(self._sessions.input_run, snapshot, text)
+        return dict(answer, status="ok", nodeId=self._node_id,
+                    cursor=self._input_cursor(snapshot))
 
     def stop(self, _sender, params):
         name = self._name(params)
@@ -112,8 +144,10 @@ class SessionWire:
 
     # -- waiting on one ----------------------------------------------------
 
-    def wait_plan(self, _sender, params):
+    def wait_plan(self, _sender, method, params):
         """One validated session wait, as the held registry needs it."""
+        if method == OBSERVE:
+            return self._observe_plan(params)
         plan = self._wait_params(params)
         key = self._sessions.key(plan["name"])
         if key is None:
@@ -211,6 +245,115 @@ class SessionWire:
                 "events": [{"type": "ended", "reason": "gone"}],
                 "cursor": dict(plan["cursor"] or {}, name=plan["name"]),
                 "more": False}
+
+    # -- observing one run -------------------------------------------------
+
+    def _observe_plan(self, params):
+        """One state observation, held by the registry until it changes."""
+        name = self._name(params)
+        cursor = self._observe_cursor(params.get("cursor"), name)
+        key = self._sessions.key(name)
+        if key is None:
+            raise RpcError(INVALID_PARAMS, "no-session")
+        timeout = self._millis(params.get("timeoutMs"))
+        if timeout is None:
+            timeout = self._config.comms_wait_max
+        plan = {"name": name, "cursor": cursor}
+
+        def probe(expired):
+            return self._observe_probe(plan, expired)
+
+        return {"key": wait_key(key), "probe": probe,
+                "timeout": min(timeout, self._config.comms_wait_max)}
+
+    def _observe_probe(self, plan, expired):
+        """One look at the run record, answered when it says something new.
+
+        A first request answers with what it found unless nothing has
+        happened yet: a peer that never ran is still owed its first run,
+        which is exactly what the hold waits for.
+        """
+        snapshot = self._sessions.wait_snapshot(plan["name"])
+        page = self._observation(plan["name"], snapshot, plan["cursor"])
+        if page["status"] == "ended" or page.get("outcome"):
+            return page, None
+        cursor = plan["cursor"]
+        if cursor is None:
+            if page["started"] or page["state"] in ("busy", "waiting"):
+                return page, None
+        elif page["cursor"]["seq"] != cursor["seq"]:
+            return page, None
+        if expired:
+            page["status"] = "timed-out"
+            if not page["started"]:
+                page["reason"] = "not-started"
+            return page, None
+        return None, None
+
+    def _observation(self, name, snapshot, cursor):
+        """The one shape a state observation is answered in."""
+        if snapshot is None:
+            return {"status": "ended", "name": name,
+                    "nodeId": self._node_id,
+                    "started": cursor is not None, "reason": GONE,
+                    "cursor": dict(cursor or {}, name=name),
+                    "maxWaitMs": self._max_wait_ms()}
+        status, reason, target, outcome = observation_decision(snapshot,
+                                                              cursor)
+        page = {"status": status, "name": snapshot["name"],
+                "nodeId": self._node_id, "state": snapshot["state"],
+                "origin": snapshot["origin"],
+                "started": snapshot["run"] >= target,
+                "cursor": {"name": snapshot["name"],
+                           "generation": snapshot["generation"],
+                           "targetRun": target,
+                           "run": snapshot["run"],
+                           "seq": snapshot["seq"]},
+                "maxWaitMs": self._max_wait_ms()}
+        if outcome:
+            page["outcome"] = outcome
+        if reason:
+            page["reason"] = reason
+        seal = snapshot["ended"]
+        if seal:
+            page["verdict"] = seal.get("verdict")
+            page["signal"] = seal.get("signal")
+            page["exit"] = seal.get("exit")
+        return page
+
+    def _input_cursor(self, snapshot):
+        """The run a caller's text starts, from the state it was typed in."""
+        running = snapshot["state"] in ("busy", "waiting")
+        return {"name": snapshot["name"],
+                "generation": snapshot["generation"],
+                "targetRun": max(1, snapshot["run"] + (0 if running else 1)),
+                "run": snapshot["run"],
+                "seq": snapshot["seq"]}
+
+    def _max_wait_ms(self):
+        return int(self._config.comms_wait_max * 1000)
+
+    def _observe_cursor(self, value, name):
+        if value is None:
+            return None
+        if not isinstance(value, dict) or value.get("name") != name:
+            raise RpcError(INVALID_PARAMS, "a cursor belongs to one session")
+        cursor = {"name": name,
+                  "generation": value.get("generation")}
+        if not isinstance(cursor["generation"], str) or \
+                not cursor["generation"]:
+            raise RpcError(INVALID_PARAMS,
+                           "cursor.generation must be a generation")
+        for field in ("targetRun", "run", "seq"):
+            number = value.get(field)
+            if isinstance(number, bool) or not isinstance(number, int) or \
+                    number < 0:
+                raise RpcError(INVALID_PARAMS,
+                               f"cursor.{field} must be a number")
+            cursor[field] = number
+        if cursor["targetRun"] < 1:
+            raise RpcError(INVALID_PARAMS, "cursor.targetRun must be a run")
+        return cursor
 
     # -- validation --------------------------------------------------------
 

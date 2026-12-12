@@ -1335,6 +1335,51 @@ class WaitRegistryTests(StoreCase):
         self.assertTrue(self._until(lambda: self.session.completed))
         self.assertEqual(self.session.completed[0][1]["status"], "ok")
 
+    def test_a_session_signal_reaches_only_its_own_wait(self):
+        looks = {"a": 0, "b": 0}
+
+        def probe(name):
+            def look(_expired):
+                looks[name] += 1
+                return None, None
+            return look
+
+        registry = self._registry()
+        other = RecordingSession()
+        registry.begin(self.session, "w1", ("session", "a"),
+                       probe("a"), 5.0)
+        registry.begin(other, "w2", ("session", "b"),
+                       probe("b"), 5.0)
+        self.assertTrue(self._until(lambda: looks == {"a": 1, "b": 1}))
+        registry.signal({("session", "a")})
+        self.assertTrue(self._until(lambda: looks["a"] == 2))
+        time.sleep(0.05)
+        self.assertEqual(looks["b"], 1)
+
+    def test_a_signal_arriving_during_a_probe_is_not_lost(self):
+        entered = threading.Event()
+        release = threading.Event()
+        looks = []
+
+        def probe(_expired):
+            looks.append(1)
+            if len(looks) == 1:
+                entered.set()
+                release.wait(2.0)
+                return None, None
+            return {"status": "ok", "messages": [], "cursor": 1,
+                    "more": False}, None
+
+        registry = self._registry()
+        registry.begin(self.session, "w1", ("session", "a"), probe, 5.0)
+        self.assertTrue(entered.wait(2.0))
+        registry.signal({("session", "a")})
+        release.set()
+        # The change the signal named had not been read when the probe
+        # finished; clearing the flag there would leave the caller asleep.
+        self.assertTrue(self._until(lambda: self.session.completed))
+        self.assertEqual(len(looks), 2)
+
     def test_a_retry_instant_is_looked_at_without_a_signal(self):
         looks = []
 

@@ -68,8 +68,8 @@ class CommsSession:
                                                   False)}
         if method == "comms.wait":
             return self._wait(request)
-        if method == "comms.session.wait":
-            return self._session_wait(request)
+        if method in ("comms.session.wait", "comms.session.observe"):
+            return self._session_wait(request, method)
         handler = self._handlers.get(method)
         if handler is None:
             raise LookupError(method)
@@ -147,10 +147,10 @@ class CommsSession:
                            str(exc.code)) from None
         return None
 
-    def _session_wait(self, request):
+    def _session_wait(self, request, method):
         """Register a held session wait. A request without a cursor answers
         at once."""
-        plan = self._operations.wait_plan(self._agent,
+        plan = self._operations.wait_plan(self._agent, method,
                                           self._params(request))
         try:
             self._waits.begin(self, request.get("id"), plan["key"],
