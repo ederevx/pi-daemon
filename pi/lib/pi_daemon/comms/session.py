@@ -68,8 +68,8 @@ class CommsSession:
                                                   False)}
         if method == "comms.wait":
             return self._wait(request)
-        if method in ("comms.session.wait", "comms.session.observe"):
-            return self._session_wait(request, method)
+        if method == "comms.session.observe":
+            return self._session_wait(request)
         handler = self._handlers.get(method)
         if handler is None:
             raise LookupError(method)
@@ -147,11 +147,11 @@ class CommsSession:
                            str(exc.code)) from None
         return None
 
-    def _session_wait(self, request, method):
+    def _session_wait(self, request):
         """Register a held session wait. A first observation answers at
         once unless the peer has nothing to report yet, and a continuation
         holds until its run moves."""
-        plan = self._operations.wait_plan(self._agent, method,
+        plan = self._operations.wait_plan(self._agent,
                                           self._params(request))
         try:
             self._waits.begin(self, request.get("id"), plan["key"],

@@ -5,12 +5,11 @@ import type {
 	CommsInputParams,
 	CommsPeersParams,
 	CommsReachParams,
-	CommsReplayParams,
+	CommsReceiveParams,
 	CommsSendParams,
 	CommsSessionWaitParams,
 	CommsSessionsParams,
 	CommsSpawnParams,
-	CommsWaitParams,
 } from "./protocol.ts";
 
 /** The argv for each command, without the global `--format json` prefix. */
@@ -36,22 +35,13 @@ export class CommsArgv {
 		return argv;
 	}
 
-	static wait(params: CommsWaitParams): string[] {
-		const argv = [...CommsArgv.at(params.node), "wait"];
-		if (params.after !== undefined) argv.push(`--after=${params.after}`);
-		if (params.limit !== undefined) argv.push(`--limit=${params.limit}`);
-		if (params.timeoutMs !== undefined) {
-			argv.push(`--timeout-ms=${params.timeoutMs}`);
-		}
-		return argv;
-	}
-
-	static replay(params: CommsReplayParams): string[] {
-		const argv = [...CommsArgv.at(params.node), "replay"];
-		if (params.after !== undefined) argv.push(`--after=${params.after}`);
-		if (params.limit !== undefined) argv.push(`--limit=${params.limit}`);
-		if (params.all) argv.push("--all");
-		return argv;
+	/** The mailbox hold the receiver owns: one page, from its cursor. */
+	static receive(params: CommsReceiveParams): string[] {
+		return [
+			"wait",
+			`--after=${params.after}`,
+			`--timeout-ms=${params.timeoutMs}`,
+		];
 	}
 
 	static ack(params: CommsAckParams): string[] {

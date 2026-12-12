@@ -126,8 +126,9 @@ export class CommsAckTool {
 				`recorded locally: ${report.released.join(", ")}`);
 		}
 		if (report.unknown.length) {
-			lines.push(`Not received here — replay first, then acknowledge: ` +
-				report.unknown.join(", "));
+			lines.push(
+				"These ids were not delivered to this session and cannot " +
+				"be acknowledged here: " + report.unknown.join(", "));
 		}
 		if (report.replyFailed.length) {
 			lines.push(`The acknowledgement reply was not accepted for: ` +

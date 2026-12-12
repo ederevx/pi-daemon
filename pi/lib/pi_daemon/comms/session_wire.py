@@ -7,31 +7,15 @@ and the transcripts domain owns the conversations, and this module only
 shapes what a caller asked for into what those two answer.
 """
 
-import json
-import time
-
 from ..sessions.error import SessionError
 from ..sessions.model import alternate_name
-from ..transcripts.catalog import CatalogError
+from ..transcripts.error import CatalogError
 from ..transport.rpc_codec import INVALID_PARAMS, RpcError
 
 PATH_LIMIT = 4096
-OBSERVE = "comms.session.observe"
 GONE = "gone"
 REPLACED = "replaced"
 CURSOR_EXPIRED = "cursor-expired"
-
-
-def _by_entry(events):
-    """Activity events grouped by the entry they came from, in order."""
-    grouped = []
-    for event in events:
-        candidate = dict(event, type="activity")
-        if grouped and grouped[-1][0] == event["entryId"]:
-            grouped[-1][1].append(candidate)
-        else:
-            grouped.append((event["entryId"], [candidate]))
-    return grouped
 
 
 def wait_key(key):
@@ -125,21 +109,16 @@ class SessionWire:
         text = self._text(params.get("text"), "text")
         if text is None:
             raise RpcError(INVALID_PARAMS, "text is required")
-        version = params.get("cursorVersion", 1)
-        if isinstance(version, bool) or version not in (1, 2):
-            raise RpcError(INVALID_PARAMS, "unsupported input cursor")
         # One snapshot taken before the text is typed: the generation it
         # names is the one that receives the bytes, and the run it counts
         # is the one the returned cursor follows however soon it answers.
-        legacy = self._start(name) if version == 1 else None
         snapshot = self._sessions.wait_snapshot(name)
         if snapshot is None:
             raise RpcError(INVALID_PARAMS, "no-session")
         answer = self._call(self._sessions.input_run, snapshot, text)
-        cursor = legacy if version == 1 else self._run_cursor(
-            snapshot, self._input_target(snapshot))
         return dict(answer, status="ok", nodeId=self._node_id,
-                    cursor=cursor)
+                    cursor=self._run_cursor(
+                        snapshot, self._input_target(snapshot)))
 
     def stop(self, _sender, params):
         name = self._name(params)
@@ -148,107 +127,9 @@ class SessionWire:
 
     # -- waiting on one ----------------------------------------------------
 
-    def wait_plan(self, _sender, method, params):
-        """One validated session wait, as the held registry needs it."""
-        if method == OBSERVE:
-            return self._observe_plan(params)
-        plan = self._wait_params(params)
-        key = self._sessions.key(plan["name"])
-        if key is None:
-            raise RpcError(INVALID_PARAMS, "no-session")
-
-        def probe(expired):
-            return self._wait_probe(plan, expired)
-
-        return {"key": wait_key(key), "probe": probe,
-                "timeout": 0.0 if plan["cursor"] is None else plan["timeout"]}
-
-    def _wait_probe(self, plan, expired):
-        try:
-            page = self._wait_page(plan)
-        except SessionError:
-            return self._gone(plan), None
-        if page["events"] or page["more"] or page["status"] == "ended" or \
-                plan["cursor"] is None:
-            return page, None
-        if expired:
-            page["status"] = "timed-out"
-            return page, None
-        return None, time.monotonic() + self._config.comms_feed_poll
-
-    def _wait_page(self, plan):
-        name = plan["name"]
-        # The state is read first, so activity is at least as fresh as it.
-        record = self._sessions.run_state(name)["record"]
-        cursor = plan["cursor"]
-        events, more = [], False
-        if cursor is None:
-            # A wait starts now: what the run did before it is not news.
-            since = self._start(name)["activity"]
-        else:
-            if cursor["stateSeq"] != record.get("seq"):
-                events.append({"type": "state", "state": record.get("state"),
-                               "seq": record.get("seq")})
-            since, more = self._activity(name, cursor["activity"], events)
-        # A page with activity still to read never declares the run over: a
-        # waiter that stops on `ended` would lose the rest. The next page
-        # says it.
-        ended = None if more else seal_reason(record.get("ended"))
-        if ended:
-            events.append({"type": "ended", "reason": ended})
-        return {"status": "ended" if ended else "ok",
-                "nodeId": self._node_id, "name": name,
-                "state": record.get("state"), "events": events,
-                "cursor": {"name": name, "activity": since,
-                           "stateSeq": record.get("seq")},
-                "more": more,
-                "maxWaitMs": int(self._config.comms_wait_max * 1000)}
-
-    def _start(self, name):
-        """A cursor at the newest entry: a wait from it sees only news."""
-        file = self._sessions.recorded_file(name)
-        catalog = self._transcripts.catalog()
-        return {"name": name, "stateSeq": None,
-                "activity": catalog.head(file) if file and catalog else None}
-
-    def _activity(self, name, since, events):
-        """Activity events that fit the page; returns its cursor and `more`."""
-        file = self._sessions.recorded_file(name)
-        if not file:
-            return since, False
-        budget = self._config.feed_page_bytes
-        chars = self._config.comms_feed_text_chars
-        try:
-            page = self._catalog().activity(file, since, chars)
-        except CatalogError:
-            events.append({"type": "activity", "kind": "gap"})
-            page = self._catalog().activity(file, None, chars)
-        cursor = since
-        entries = _by_entry(page["events"])
-        for index, (entry_id, group) in enumerate(entries):
-            if len(json.dumps(events + group)) > budget:
-                # An entry moves whole: the cursor names entries, so a part
-                # left behind could never be read again.
-                if index or len(json.dumps(group)) <= budget:
-                    return cursor, True
-                # Not even an empty page could carry it. Name it without
-                # its text, so the cursor always moves: an entry no page
-                # can carry must never hold a sealed run's ending back.
-                group = [{"type": "activity", "kind": group[0].get("kind"),
-                          "entryId": entry_id, "elided": True}]
-            events.extend(group)
-            cursor = entry_id
-            if len(json.dumps(events)) >= budget:
-                return cursor, index + 1 < len(entries) or page["hasMore"]
-        return page["next"] or cursor, page["hasMore"]
-
-    def _gone(self, plan):
-        """A session that left nothing behind is over, not an error."""
-        return {"status": "ended", "nodeId": self._node_id,
-                "name": plan["name"], "state": None,
-                "events": [{"type": "ended", "reason": "gone"}],
-                "cursor": dict(plan["cursor"] or {}, name=plan["name"]),
-                "more": False}
+    def wait_plan(self, _sender, params):
+        """One validated observation, as the held registry needs it."""
+        return self._observe_plan(params)
 
     # -- observing one run -------------------------------------------------
 
@@ -415,36 +296,6 @@ class SessionWire:
                 cursor["run"] > int(snapshot.get("run") or 0) or
                 cursor["seq"] > int(snapshot.get("seq") or 0)):
             raise RpcError(INVALID_PARAMS, "cursor is ahead of the run")
-        return cursor
-
-    # -- validation --------------------------------------------------------
-
-    def _wait_params(self, params):
-        name = self._name(params)
-        timeout = self._millis(params.get("timeoutMs"))
-        return {"name": name,
-                "cursor": self._cursor(params.get("cursor"), name),
-                "timeout": self._config.comms_wait_max if timeout is None
-                else min(timeout, self._config.comms_wait_max)}
-
-    def _cursor(self, value, name):
-        if value is None:
-            return None
-        if not isinstance(value, dict) or value.get("name") != name:
-            raise RpcError(INVALID_PARAMS, "a cursor belongs to one session")
-        cursor = {"name": name}
-        entry = value.get("stateSeq")
-        if entry is None:
-            cursor["stateSeq"] = None
-        elif isinstance(entry, bool) or not isinstance(entry, int) or \
-                entry < 0:
-            raise RpcError(INVALID_PARAMS, "cursor.stateSeq must be a number")
-        else:
-            cursor["stateSeq"] = entry
-        activity = value.get("activity")
-        if activity is not None and not isinstance(activity, str):
-            raise RpcError(INVALID_PARAMS, "cursor.activity must be an id")
-        cursor["activity"] = activity
         return cursor
 
     def _target(self, params):

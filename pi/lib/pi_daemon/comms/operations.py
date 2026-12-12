@@ -75,12 +75,12 @@ class CommsOperations:
             # A session observation is held like a mailbox wait, so the wire
             # always lists it here and the connection answers it through the
             # registry.
-            methods.update({"comms.session.wait", "comms.session.observe"})
+            methods.add("comms.session.observe")
         return sorted(methods)
 
-    def wait_plan(self, sender, method, params):
-        """The held session wait one request names, validated by its owner."""
-        return self._service.wait_plan(sender, method, params)
+    def wait_plan(self, sender, params):
+        """The held observation one request names, validated by its owner."""
+        return self._service.wait_plan(sender, params)
 
     def capabilities(self):
         """The additive capability names a greeting may carry."""

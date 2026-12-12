@@ -52,16 +52,6 @@ export class CommsCursors {
 		return this.positions.get(key);
 	}
 
-	/** The position a foreground hold should continue from. */
-	hint(): number | undefined {
-		return this.cli.identity() ? this.at(this.localKey()) : undefined;
-	}
-
-	/** Record the cursor a foreground page read from. */
-	accept(sequence: number, node?: string): void {
-		this.advance(this.key(node), sequence);
-	}
-
 	/** The receive cursor is durable per mailbox: one append per advance.
 	 *  An advance whose append is refused keeps the in-memory value only,
 	 *  and the equal advance retries it because the durable position
@@ -89,10 +79,5 @@ export class CommsCursors {
 			// The in-memory cursor still guides the next hold; the restart
 			// entry is rewritten by a later advance.
 		}
-	}
-
-	private key(node?: string): string {
-		const identity = this.cli.identity();
-		return node && identity ? `${node}/@${identity}` : this.localKey();
 	}
 }

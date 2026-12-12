@@ -47,22 +47,11 @@ export interface CommsSendParams {
 	requestId?: string;
 }
 
-/** `comms_wait`: hold for mail, bounded by the service's own timeout. */
-export interface CommsWaitParams {
-	after?: number;
-	limit?: number;
-	timeoutMs?: number;
-	/** Wait on the mailbox kept for this agent there, not here. */
-	node?: string;
-}
-
-/** `comms_replay`: read the mailbox from a cursor, or every page. */
-export interface CommsReplayParams {
-	after?: number;
-	limit?: number;
-	all?: boolean;
-	/** Read the mailbox kept for this agent there, not here. */
-	node?: string;
+/** The receiver's own hold on this session's mailbox: the one consumer of
+ *  the receive path, bounded by the service's own timeout. */
+export interface CommsReceiveParams {
+	after: number;
+	timeoutMs: number;
 }
 
 /** `comms_ack`: acknowledge delivered mail. */
@@ -155,6 +144,7 @@ export type SessionWaitStatus =
 	| "settled"
 	| "aborted"
 	| "ended"
+	| "cursor-expired"
 	| "timed-out"
 	| "detached";
 

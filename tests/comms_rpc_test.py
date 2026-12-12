@@ -282,8 +282,8 @@ class StubSessionWire:
     def handlers(self, control=True):
         return {"comms.session.list": lambda _sender, _params: {}}
 
-    def wait_plan(self, _sender, method, params):
-        self.seen.append((method, dict(params)))
+    def wait_plan(self, _sender, params):
+        self.seen.append(("comms.session.observe", dict(params)))
         name = params["name"]
         cursor = params.get("cursor")
         timeout = min(5.0, float(params.get("timeoutMs", 1000)) / 1000.0)
@@ -700,6 +700,8 @@ class SessionObserveTests(SocketCase):
         greeting = client.greeting["result"]
         self.assertIn("comms.session.observe", greeting["methods"])
         self.assertIn("session.wait.v2", greeting["capabilities"])
+        self.assertNotIn("comms.session.wait", greeting["methods"])
+        self.assertNotIn("session.wait.v1", greeting["capabilities"])
 
     def test_a_first_observation_answers_at_once(self):
         client = self.harness.client("a")

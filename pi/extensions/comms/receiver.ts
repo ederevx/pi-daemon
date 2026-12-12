@@ -3,10 +3,9 @@
  *
  * One long-running loop of ordinary CLI waits holds the session's
  * mailbox so mail arrives while the agent works instead of sitting
- * unread behind it. Every envelope flows through one ingestion path, the
+ * unread behind it. Every envelope flows through one ingestion path, and the
  * receive cursor advances only once the page's envelopes are durably
- * recorded, and a foreground `comms_wait` parks the receiver before its
- * own hold, so the two never race one mailbox.
+ * recorded. This loop is the mailbox's only consumer.
  */
 
 import { CommsArgv } from "./argv.ts";
@@ -15,7 +14,6 @@ import type { CommsCli, CommsOutcome } from "./client.ts";
 import type { CommsCursors } from "./cursors.ts";
 import { CommsExit } from "./exit.ts";
 import type { CommsIngest } from "./ingest.ts";
-import type { CommsMailbox, CommsMailboxHolder } from "./mailbox.ts";
 import type { CommsNotices } from "./notices.ts";
 
 /** Tuning the receiver reads from the comms policy. */
@@ -26,7 +24,7 @@ export interface DeliveryPolicy {
 	retryMaxMs: number;
 }
 
-export class CommsReceiver implements CommsMailboxHolder {
+export class CommsReceiver {
 	/** The loop's identity token; late outcomes of a stopped loop are
 	 *  discarded the moment their await returns. */
 	private generation = 0;
@@ -42,7 +40,6 @@ export class CommsReceiver implements CommsMailboxHolder {
 		private readonly cli: CommsCli,
 		private readonly cursors: CommsCursors,
 		private readonly ingest: CommsIngest,
-		private readonly mailbox: CommsMailbox,
 		private readonly notices: CommsNotices,
 		private readonly policy: DeliveryPolicy,
 	) {
@@ -52,16 +49,6 @@ export class CommsReceiver implements CommsMailboxHolder {
 	/** Whether the receiver holds this session's mailbox. */
 	active(): boolean {
 		return this.running;
-	}
-
-	/** Cut the hold and the sleep short, so the loop reaches its safe point. */
-	interrupt(): void {
-		this.controller?.abort();
-		this.backoff.wake();
-	}
-
-	resume(): void {
-		this.backoff.wake();
 	}
 
 	/** Start the receiver for this session's identity; a session the
@@ -84,7 +71,6 @@ export class CommsReceiver implements CommsMailboxHolder {
 	async stop(): Promise<void> {
 		this.running = false;
 		++this.generation;
-		this.mailbox.reset();
 		this.backoff.wake();
 		if (this.controller) this.controller.abort();
 		await this.task;
@@ -94,12 +80,6 @@ export class CommsReceiver implements CommsMailboxHolder {
 
 	private async loop(generation: number): Promise<void> {
 		while (this.running && generation === this.generation) {
-			// The safe point a foreground owner waits for: no hold active.
-			if (this.mailbox.claimed()) {
-				this.mailbox.standAside();
-				await this.backoff.sleep();
-				continue;
-			}
 			const identity = this.cli.identity();
 			if (!identity) return;
 			const key = this.cursors.localKey();
@@ -110,7 +90,7 @@ export class CommsReceiver implements CommsMailboxHolder {
 			try {
 				outcome = await this.cli.run(
 					"wait",
-					CommsArgv.wait({ after, timeoutMs: this.policy.holdMs }),
+					CommsArgv.receive({ after, timeoutMs: this.policy.holdMs }),
 					{ signal: controller.signal },
 				);
 			} catch {
@@ -119,9 +99,6 @@ export class CommsReceiver implements CommsMailboxHolder {
 			}
 			this.controller = null;
 			if (generation !== this.generation) return;
-			// A foreground owner has the mailbox: the safe point is next,
-			// without any retry delay.
-			if (this.mailbox.claimed()) continue;
 			if (outcome && outcome.exitCode === CommsExit.OK) {
 				this.backoff.reset();
 				const report = await this.ingest.ingest(outcome.answer, {
@@ -161,7 +138,6 @@ export class CommsReceiver implements CommsMailboxHolder {
 			// code, is an unexpected failure: bounded backoff, no spin.
 			await this.backoff.retry();
 		}
-		this.mailbox.standAside();
 	}
 
 	/** Cursor-expired: the mailbox lost the retained history this

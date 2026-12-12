@@ -16,6 +16,7 @@ import {
 } from "./harness.ts";
 import { ProcessRunner } from "../../pi/extensions/daemon.ts";
 import { CommsCli } from "../../pi/extensions/comms/client.ts";
+import { CommsTools } from "../../pi/extensions/comms/tools.ts";
 import {
 	ACK_KIND,
 	ACK_TYPE,
@@ -265,6 +266,27 @@ test("delivery: a progress line reaches the wait watching it, and nobody else", 
 	});
 });
 
+test("delivery: a repeated page repeats no progress line", async () => {
+	const spec = scripted({});
+	await withEnv(spec.env, async () => {
+		const pi = new FakePi();
+		const { delivery } = harness(pi);
+		const seen: Array<{ text: string }> = [];
+		delivery.subscribeProgress((notice) => seen.push(notice));
+		const progress = envelope("mp", 4, {
+			type: "pi-agent-comms-progress", version: 1,
+			text: "the migration checks passed",
+		}, "progress");
+		const page = {
+			status: "ok", messages: [progress], cursor: { sequence: 4 },
+		};
+		await delivery.ingest(page, { steer: true });
+		// A page whose other envelopes failed to record arrives again.
+		await delivery.ingest(page, { steer: true });
+		assertEq(seen.length, 1, "one delivery, one line");
+	});
+});
+
 test("delivery: a progress claim without the reserved payload is ordinary mail", async () => {
 	const spec = scripted({ ack: [{ stdout: { status: "ok", acknowledged: 1 } }] });
 	await withEnv(spec.env, async () => {
@@ -402,8 +424,10 @@ test("delivery: a permanent failure stops the receiver once, with the reason", a
 			message.customType === COMMS_DELIVERY &&
 			String(message.content).includes("reception stopped"));
 		assertEq(stopped.length, 1, "said once");
-		assert(String(stopped[0].content).includes("comms_wait still works"),
-			"the reason says what still works");
+		assert(String(stopped[0].content).includes("/comms-release"),
+			"the reason says how to recover");
+		assert(String(stopped[0].content).includes("comms_send"),
+			"the reason says which tool still reports it");
 		await sleep(200);
 		assertEq(pi.messages.length, 1, "no repeat after the stop");
 	});
@@ -446,10 +470,12 @@ test("acknowledgements: the armed gate admits only live valid escapes", async ()
 	assert(blocked?.reason?.includes("comms_ack { messageIds: [\"m1\"] }"),
 		"the denial names the exact call");
 	assertEq(await answer("comms_ack"), undefined, "the ack itself runs");
-	assertEq(await answer("comms_replay"), undefined,
-		"the replay its report names runs");
+	assertEq((await answer("comms_replay"))?.block, true,
+		"a retired page tool is refused like any other");
 	assertEq((await answer("comms_wait"))?.block, true,
-		"the foreground hold stays blocked");
+		"the retired foreground hold is refused like any other");
+	assertEq((await answer("comms_session_wait"))?.block, true,
+		"the acknowledgement gate covers the run wait too");
 	assertEq(await answer("pre_daemon"), undefined,
 		"the daemon's own calls run");
 
@@ -1021,74 +1047,6 @@ test("acknowledgements: the pending set is rebuilt from the session's own entrie
 		"the reply's request id survives, so a retry reclaims its receipt");
 });
 
-// -- the alignment, end to end --------------------------------------------
-
-import { CommsTools } from "../../pi/extensions/comms/tools.ts";
-
-test("delivery: the foreground wait parks the receiver and delivers through it", async () => {
-	const spec = scripted({
-		wait: [
-			{ stdout: { status: "timed-out", messages: [], cursor: { sequence: 1 } } },
-			{
-				stdout: {
-					status: "ok",
-					messages: [envelope("mw", 2, "held")],
-					cursor: { sequence: 2 },
-				},
-			},
-			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
-		],
-	});
-	const env = { ...spec.env, STUB_DELAY: "0.3" };
-	await withEnv(env, async () => {
-		writeFileSync(env.STUB_STATE, JSON.stringify({}));
-		const pi = new FakePi();
-		const { delivery, ledger } = harness(pi);
-		delivery.start();
-		// The receiver's first hold ends; the next one is mid-flight — its
-		// stub invocation has not consumed its script entry — when the
-		// foreground wait parks it.
-		await sleep(450);
-		assertEq(delivery.active(), true, "the receiver is holding");
-		new CommsTools(
-			new CommsCli(new ProcessRunner(execProcess)),
-			new CommsMessageLog(pi as never),
-			{ delivery, waitUpdateMs: 100 } as never,
-		).register(pi as never);
-		const tool = pi.tools.get("comms_wait");
-		const result = await tool.execute("call1", { timeoutMs: 5000 },
-			undefined, undefined, {
-				cwd: scratchDir(),
-				sessionManager: pi.session,
-				hasPendingMessages: () => false,
-			});
-		assertEq(result.details.stoppedBy, "message", "the hold delivered");
-		assertEq(ledger.owing(), true, "the delivered mail owes its ack");
-		const states = pi.session.entries.filter((entry) =>
-			entry.customType === COMMS_ACK_STATE)
-			.map((entry) => entry.data as Record<string, unknown>);
-		assertEq(new Set(states.map((data) =>
-			data.messageId)).size, 1, "armed once");
-		assertEq(states.length, 2, "the arm and its presentation are recorded");
-		assert(states[0].presented !== true,
-			"the arm precedes the presentation");
-		assert(states[1].presented === true,
-			"the foreground delivery recorded the durable presentation");
-		const received = pi.session.entries.filter((entry) =>
-			entry.customType === COMMS_LOG).map((entry) =>
-			(entry.data as Record<string, unknown>).messageId);
-		sameJson(received, ["mw"], "recorded through the receiver");
-		assertEq(pi.messages.filter((message) =>
-			message.customType === COMMS_DELIVERY).length, 0,
-			"the tool result was the presentation, so nothing was steered");
-		// The receiver resumes after the foreground hold and stops for
-		// good on the scripted failure.
-		await sleep(700);
-		assertEq(delivery.active(), false,
-			"the following hold failed, so the receiver stopped itself");
-	});
-});
-
 // -- the regressions: durability, reload, cursors, cancellation ------------
 
 test("acknowledgements: a completed obligation survives reload without re-arming, and a new session starts empty", async () => {
@@ -1175,27 +1133,6 @@ test("acknowledgements: appends the branch refuses keep the gate, and the retrie
 /** The cursor entries one branch holds, in order. */
 const cursorEntries = (pi: FakePi) =>
 	pi.session.entries.filter((entry) => entry.customType === COMMS_CURSOR);
-
-test("delivery: equal cursor advances are written once, and a refused advance retries", async () => {
-	const pi = new FakePi();
-	const { delivery } = harness(pi);
-	delivery.acceptCursor(3);
-	delivery.acceptCursor(3);
-	assertEq(cursorEntries(pi).length, 1,
-		"the equal advance is not recorded twice");
-	// A refused advance writes nothing; the equal value retries it.
-	pi.failOn.add(COMMS_CURSOR);
-	delivery.acceptCursor(4);
-	assertEq(cursorEntries(pi).length, 1, "a refused advance writes nothing");
-	pi.failOn.delete(COMMS_CURSOR);
-	delivery.acceptCursor(4);
-	assertEq(cursorEntries(pi).length, 2,
-		"the equal advance retries after its refusal");
-	delivery.acceptCursor(4);
-	assertEq(cursorEntries(pi).length, 2,
-		"and it is not recorded twice once durable");
-	await delivery.stop();
-});
 
 test("delivery: the latest cursor record stands, including a restart to a lower sequence", async () => {
 	const spec = scripted({
@@ -1441,218 +1378,6 @@ test("acknowledgements: an envelope recorded without its obligation re-arms from
 	});
 });
 
-test("delivery: a cancelled queued acquire does not pass the turn to its successor", async () => {
-	const spec = scripted({
-		wait: [
-			{ stdout: { status: "timed-out", messages: [], cursor: { sequence: 1 } } },
-			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
-		],
-	});
-	const env = { ...spec.env, STUB_DELAY: "0.4" };
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		const { delivery } = harness(pi);
-		delivery.start();
-		await sleep(600);
-		const first = await delivery.acquireMailbox();
-		// A caller that cancels while queued stands aside: the successor
-		// behind it still waits for the owner's release.
-		const controller = new AbortController();
-		const b = delivery.acquireMailbox(controller.signal);
-		await sleep(30);
-		controller.abort();
-		await b.catch(() => {});
-		let turnedC = false;
-		const c = delivery.acquireMailbox().then((release) => {
-			turnedC = true;
-			return release;
-		});
-		await sleep(50);
-		assertEq(turnedC, false, "the successor waits behind the queue");
-		first();
-		const cRelease = await c;
-		assert(turnedC, "the turn reaches the successor only after the release");
-		cRelease();
-		await waitFor(() => !delivery.active(),
-			"the resumed receiver stopped itself", 10000);
-	});
-});
-
-test("delivery: an acquire without a signal waits out the receiver's safe point", async () => {
-	// A CLI whose holds never settle on their own: the receiver's park
-	// cannot finish until the hold's outcome is produced by hand.
-	class HoldCli {
-		private resolvers: Array<(outcome: never) => void> = [];
-		identity(): string {
-			return "pi-test";
-		}
-		run(): Promise<never> {
-			return new Promise((resolve) => { this.resolvers.push(resolve); });
-		}
-		settle(outcome: never): void {
-			const resolve = this.resolvers.shift();
-			if (resolve) resolve(outcome);
-		}
-	}
-	const timedOut = {
-		command: "wait", argv: [], exitCode: CommsExit.TIMED_OUT,
-		stdout: "", stderr: "", answer: null,
-	};
-	const usage = {
-		command: "wait", argv: [], exitCode: CommsExit.USAGE,
-		stdout: "", stderr: "pi-comms: usage", answer: null,
-	};
-	await withEnv({}, async () => {
-		const pi = new FakePi();
-		const cli = new HoldCli();
-		const log = new CommsMessageLog(pi as never);
-		const ledger = new CommsAcknowledgements(cli as never, log, pi as never);
-		const delivery = new CommsDelivery(
-			cli as never, log, pi as never, ledger, policy);
-		const ctx = pi.ctx();
-		log.attach(ctx);
-		ledger.attach(ctx);
-		delivery.attach(ctx);
-		delivery.start();
-		await sleep(50);
-		assertEq(delivery.active(), true, "the receiver holds");
-		// The acquire parks the receiver, but the killed hold may still be
-		// exiting: the grant cannot happen before the loop tops out.
-		let granted: (() => void) | undefined;
-		const acquire = delivery.acquireMailbox().then((release) => {
-			granted = release;
-			return release;
-		});
-		await sleep(50);
-		assertEq(granted, undefined, "the acquire does not return over a live hold");
-		cli.settle(timedOut as never);
-		await acquire;
-		assert(granted, "the acquire resolves at the safe point");
-		granted();
-		// The resumed hold stops the receiver on the scripted usage failure.
-		await sleep(50);
-		cli.settle(usage as never);
-		await sleep(100);
-		assertEq(delivery.active(), false, "the resumed receiver stopped itself");
-	});
-});
-
-test("delivery: consecutive foreground waits continue from the committed cursor and hand it to the resumed receiver", async () => {
-	const spec = scripted({
-		wait: [
-			// The receiver's first hold: an empty page, cursor 5.
-			{ stdout: { status: "timed-out", messages: [], cursor: { sequence: 5 } } },
-			// The receiver's next hold is aborted mid-delay — its invocation
-			// never consumed this entry — so foreground wait one reads it.
-			{ stdout: { status: "ok", messages: [envelope("mw", 6, "one")], cursor: { sequence: 6 } } },
-			// Foreground wait two is empty.
-			{ stdout: { status: "timed-out", messages: [], cursor: { sequence: 6 } } },
-			// The resumed receiver stops for good on the scripted failure.
-			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
-		],
-	});
-	const env = { ...spec.env, STUB_DELAY: "0.4" };
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		const { delivery, ledger } = harness(pi);
-		delivery.start();
-		await sleep(600);
-		assertEq(delivery.active(), true, "the receiver is holding");
-		new CommsTools(
-			new CommsCli(new ProcessRunner(execProcess)),
-			new CommsMessageLog(pi as never),
-			{ delivery, waitUpdateMs: 100 } as never,
-		).register(pi as never);
-		const tool = pi.tools.get("comms_wait");
-		const ctx = () => ({
-			cwd: scratchDir(),
-			sessionManager: pi.session,
-			hasPendingMessages: () => false,
-		});
-		const first = await tool.execute("w1", { timeoutMs: 5000 },
-			undefined, undefined, ctx());
-		assertEq(first.details.stoppedBy, "message", "the first wait delivered");
-		sameJson(first.details.presented, ["mw"], "the mail was presented");
-		assertEq(ledger.owing(), true, "the delivered mail owes its ack");
-		const second = await tool.execute("w2", { timeoutMs: 5000 },
-			undefined, undefined, ctx());
-		assertEq(second.details.stoppedBy, "timeout",
-			"the second wait was empty, not a replay");
-		// The foreground holds continued from the committed cursor; the
-		// resumed receiver's line needs its own hold, so it waits.
-		const waits = recorded(spec.env.STUB_LOG).filter((line) =>
-			line[4] === "wait");
-		assert(waits[1].includes("--after=5"),
-			"the first foreground hold continued from the restored cursor");
-		assert(waits[2].includes("--after=6"),
-			"the second foreground hold continued from the first's committed cursor");
-		// The resumed receiver takes the same position.
-		await sleep(800);
-		assertEq(delivery.active(), false, "the receiver stopped itself");
-		const resumed = recorded(spec.env.STUB_LOG).filter((line) =>
-			line[4] === "wait");
-		assert(resumed.length >= 4 && resumed[3].includes("--after=6"),
-			"the resumed receiver held from the committed cursor too");
-		const cursor = pi.session.entries.filter((entry) =>
-			entry.customType === COMMS_CURSOR);
-		sameJson(cursor.at(-1)?.data,
-			{ mailbox: "@pi-test", sequence: 6 },
-			"the committed cursor is durable");
-	});
-});
-
-test("delivery: concurrent mailbox leases serialize, and a cancel frees only its own turn", async () => {
-	const spec = scripted({
-		wait: [
-			{ stdout: { status: "timed-out", messages: [], cursor: { sequence: 1 } } },
-			// The hold in flight when the first lease parks the receiver;
-			// its slot is re-read by the resumed hold, which stops on it.
-			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
-		],
-	});
-	const env = { ...spec.env, STUB_DELAY: "0.4" };
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		const { delivery } = harness(pi);
-		delivery.start();
-		await sleep(600);
-		// The first lease parks the receiver at its safe point; the
-		// second waits behind it, because the mailbox serves one hold.
-		const first = await delivery.acquireMailbox();
-		assertEq(delivery.active(), true, "the receiver stays parked for the owner");
-		let secondTurn = false;
-		let secondRelease: (() => void) | undefined;
-		const second = delivery.acquireMailbox().then((release) => {
-			secondTurn = true;
-			secondRelease = release;
-		});
-		await sleep(50);
-		assertEq(secondTurn, false, "the second lease waits behind the first");
-		// A cancel that never took the turn leaves the queue free: its
-		// refusal is immediate, and the next caller is not stranded.
-		const controller = new AbortController();
-		controller.abort();
-		const t0 = Date.now();
-		let refused: unknown;
-		try {
-			await delivery.acquireMailbox(controller.signal);
-		} catch (error) {
-			refused = error;
-		}
-		assert(refused instanceof Error, "a cancelled caller is refused, not granted");
-		assert(Date.now() - t0 < 100, "a cancelled caller does not wait out a turn");
-		first();
-		await second;
-		assert(secondTurn, "a release hands the mailbox to the next caller");
-		// The owner's release stands the receiver up: the resumed hold
-		// re-reads the unconsumed slot and stops on the scripted failure.
-		(secondRelease ?? (() => {}))();
-		await waitFor(() => !delivery.active(),
-			"the resumed receiver stopped itself", 10000);
-		await delivery.stop();
-	});
-});
-
 test("acknowledgements: the tool reports a lapsed settlement as settled", async () => {
 	const spec = scripted({
 		send: [{ stdout: { status: "accepted" } }],
@@ -1758,23 +1483,4 @@ test("acknowledgements: a mailbox that forgot the id after a release is not a fa
 			await inFlight;
 		}
 	});
-});
-
-test("delivery: a lease awaiting its safe point aborts when the receiver stops", async () => {
-	const { CommsMailbox } = await import(
-		"../../pi/extensions/comms/mailbox.ts");
-	let active = true;
-	const mailbox = new CommsMailbox();
-	const holder = {
-		active: () => active,
-		interrupt: () => {},
-		resume: () => {},
-	};
-	const lease = mailbox.acquire(holder);
-	await waitFor(() => mailbox.claimed(), "the acquire parked the mailbox");
-	active = false;
-	mailbox.reset();
-	const outcome = await lease.then(() => "resolved", (error) => error);
-	assert(outcome instanceof DOMException && outcome.name === "AbortError",
-		"the parked lease rejects once its holder is gone");
 });

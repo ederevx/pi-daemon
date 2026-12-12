@@ -80,7 +80,7 @@ field against the installed clients:
 ```
 client → {"cmd": "hello", "token": "<from descriptor>"}
 server → {"ok": true, "srv": "pi-daemon", "proto": 1,
-          "caps": ["transcript.v1"], "index": 1}
+          "caps": [], "index": 1}
 client → {"cmd": "<command>", ...}
 server → {"ok": true, ...} | {"ok": false, "error": "<name>"}
 ```
@@ -91,8 +91,9 @@ that is not `cmd: hello` with the descriptor's token is answered
 `bad-handshake`, `bad-request`, `no-ticket`, `running`, `too-busy`,
 `spawn-failed`, and every failure reply is built by `error_reply` in
 `wire.py`, the single owner of the shape. The greeting advertises only
-capability this build serves: `transcript.v1` since the transcript
-commands answer, and `index` stays at the published `1`.
+capability this build serves: the transcript commands were retired with
+the positional index, so `caps` is empty, and `index` stays at the
+published `1` (the protocol index, not the retired conversation index).
 
 Request coercion matches the published server, because the installed
 clients rely on it: `timeout` and `offset` accept numbers and their
@@ -112,17 +113,17 @@ it answers raw bytes as base64 `data` plus `offset`, `next` and `size`,
 so a page boundary never splits or rescales a character. `env` is
 transient per submission and is never stored in a record.
 
-The transcript reads answer the published fields. `transcript-open`
-returns the conversation's metadata plus `transcriptId` (a handle) and
-`index` (the `{"state": ...}` the refresh produced); every other verb
-accepts that handle, else a `file`, else a `session` name whose announced
-conversation is resolved through the session store. `transcript-stat`
-drops `file`. The rejections are `no-such-transcript`, `bad-transcript`,
-`no-index`, `bad-cursor` and `bad-request`, and a reply echoes the
-request's `id`. The daemon never serves a path outside the conversation
-store, and the sweep skips every conversation a live session backs: its
-announced file and any `--session` argument, for as long as its record is
-live. The `session` form also resolves a name whose record is no longer
+The seven transcript reads are retired: `transcript-open`, `-stat`,
+`-path`, `-entries`, `-tree`, `-range`, `-rebuild` and the index refresh
+answer `bad-request` like any unknown command, and no positional index is
+kept. `transcript-gc-preview` and `transcript-gc-apply` remain.
+Reach, resume and retention are served instead by conversation discovery
+over the conversation store: a conversation is found by name, by file or
+by session id from its header, ownership is a per-file lock, and the
+sweep skips every conversation a live session backs - its announced file
+and any `--session` argument - for as long as its record is live. The
+daemon never serves a path outside the conversation store. A name whose
+record is no longer
 live, where the legacy daemon answered only for a hosted session; that is
 additive, and the file it names is still checked against the store.
 
@@ -363,9 +364,7 @@ not provided either: the settings surface no longer offers `extWatch*`,
 those legacy keys and the `PI_PTYD_EXT_WATCH*` variables are ignored,
 and a reload is explicit - `/reload` in a session, or
 `pi-rc extensions-reload` for eligible idle hosted sessions, with a busy
-session skipped rather than owed. The conversation index is configured by
-`session_store_root`, `transcript_index`, `transcript_index_interval`,
-`transcript_index_max_bytes` and `transcript_index_max_line`. An empty
+session skipped rather than owed. The conversation store is located by `session_store_root` alone. An empty
 `session_store_root` means the `sessions` directory of the agent home in
 the environment this application was given (`PI_CODING_AGENT_DIR`), never
 the process's own.
@@ -381,7 +380,7 @@ the reply margin must be at least the agent-id limit plus 256 bytes.
 | Domain | Owns | Never |
 |---|---|---|
 | tasks | tickets, IDs, output logs, child execution | session, comms or peer state |
-| transcripts | the conversation index, read handles, the sweep | session records, the relay |
+| transcripts | conversation discovery, per-file ownership, the sweep | session records, the relay |
 | transport | framing, descriptor, accepted connections | domain records |
 | lifecycle | instance lock and generation | readiness decisions |
 | application | composition and start/stop order | domain dictionaries or locks |
@@ -466,10 +465,14 @@ its first consumer - `node`, `peer list`, `send`, `broadcast`, `wait`,
 the profile: 1 usage, 2 declined, 3 empty wait, 4 no service, 5 remote
 method, 6 authorization, 7 no answer after a request was written.
 
-The pi extension exposes the same surface to the model as `comms_send`,
-`comms_wait`, `comms_replay`, `comms_ack`, `comms_spawn` and `peers`,
-registered from `daemon.ts` and shelling out to
-`pi/bin/pi-comms --format json` (`PI_COMMS_BIN` overrides the binary).
+The pi extension exposes `comms_send`, `comms_ack`, `comms_spawn` and
+`peers` to the model, registered from `daemon.ts` and shelling out to
+`pi/bin/pi-comms --format json` (`PI_COMMS_BIN` overrides the binary);
+the session verbs `comms_sessions`, `comms_reach`, `comms_input` and
+`comms_session_wait` are registered beside them over the same CLI. The
+CLI keeps `wait` as the receiver's own mailbox hold. A foreground page
+tool is gone: following another agent's work is the run wait, not a read
+of its conversation.
 Each tool returns the service's JSON as its structured result, and a
 non-zero exit becomes a tool error carrying the CLI's stderr and exit
 code; there is no second RPC client in TypeScript.
@@ -947,8 +950,9 @@ share a runtime directory.
 
 ## Open work
 
-* `carry` and `handover` are served, as are transcripts: the seven
-  `transcript-*` verbs, the `transcript.v1` capability and the sweep.
+* `carry` and `handover` are served, and the conversation sweep is served
+  without the positional index; the seven `transcript-*` verbs and the
+  `transcript.v1` capability are retired.
 * The relay uses `select()`, so a descriptor numbered 1024 or higher
   would stall it; move to `selectors` before that is reachable.
 * Shutdown terminates children serially, one `cancel_grace` per child

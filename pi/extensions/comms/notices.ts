@@ -69,7 +69,9 @@ export class CommsNotices {
 			content:
 				"agent-comms reception stopped: " + reason +
 				". Incoming mail is no longer received while the agent works; " +
-				"comms_wait still works, and comms_send reports the same reason.",
+				"`/comms-release` opens the acknowledgement gate for what " +
+				"arrived, and comms_send reports the same reason. Restart or " +
+				"reload the session to receive again.",
 			display: true,
 		});
 	}

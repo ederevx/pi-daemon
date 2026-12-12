@@ -55,7 +55,7 @@ class DaemonApplication:
 
     def __init__(self, layout, config, services_root=None,
                  session_store_root=None, environment=None):
-        # An empty root is not "no store": pi_transcript reads it as no
+        # An empty root is not "no store": the catalog reads it as no
         # containment at all, so an unresolvable root is refused here
         # rather than served from anywhere on the disk.
         root = session_store_root or config.session_store_root
@@ -192,8 +192,8 @@ class DaemonApplication:
                               handover, reload, reaper)
 
     def _compose_transcripts(self, sessions):
-        """The conversation index reads pi's own store; the root was
-        resolved once, from the environment this application was given."""
+        """Conversations come from pi's own store; the root was resolved
+        once, from the environment this application was given."""
         service = TranscriptService(self._config, self._session_store_root,
                                     sessions.live_files,
                                     sessions.recorded_file,

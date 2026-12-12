@@ -4,15 +4,24 @@
     "env": {},
     "stored": {},
     "expect": {
-      "sessionReapIdleHours": { "value": 1 },
-      "gcIdleHours": { "value": 168 },
-      "reloadSignalGraceSeconds": { "value": 2 },
-      "transcriptIndex": { "value": true },
-      "transcriptIndexIntervalSeconds": { "value": 3 },
-      "transcriptIndexMaxMb": { "value": 4 },
-      "transcriptIndexMaxLineMb": { "value": 16 },
-      "transcriptGcAutomatic": { "value": false },
-      "transcriptGcExclusive": { "value": false }
+      "sessionReapIdleHours": {
+        "value": 1
+      },
+      "gcIdleHours": {
+        "value": 168
+      },
+      "reloadSignalGraceSeconds": {
+        "value": 2
+      },
+      "transcriptGcAutomatic": {
+        "value": false
+      },
+      "transcriptGcExclusive": {
+        "value": false
+      },
+      "comms.previewChars": {
+        "value": 96
+      }
     }
   },
   {
@@ -20,15 +29,25 @@
     "env": {},
     "stored": {
       "gcIdleHours": 12,
-      "transcriptIndexMaxMb": 8,
       "reloadSignalGraceSeconds": 7,
-      "transcriptIndex": false
+      "transcriptGcAutomatic": true,
+      "comms": {
+        "previewChars": 64
+      }
     },
     "expect": {
-      "gcIdleHours": { "value": 12 },
-      "transcriptIndexMaxMb": { "value": 8 },
-      "reloadSignalGraceSeconds": { "value": 7 },
-      "transcriptIndex": { "value": false }
+      "gcIdleHours": {
+        "value": 12
+      },
+      "comms.previewChars": {
+        "value": 64
+      },
+      "reloadSignalGraceSeconds": {
+        "value": 7
+      },
+      "transcriptGcAutomatic": {
+        "value": true
+      }
     }
   },
   {
@@ -37,17 +56,27 @@
       "PI_DAEMON_RELOAD_GRACE": "5",
       "PI_PTYD_RELOAD_SIGNAL_GRACE": "4"
     },
-    "stored": { "reloadSignalGraceSeconds": 7 },
+    "stored": {
+      "reloadSignalGraceSeconds": 7
+    },
     "expect": {
-      "reloadSignalGraceSeconds": { "value": 5, "pinnedBy": "PI_DAEMON_RELOAD_GRACE" }
+      "reloadSignalGraceSeconds": {
+        "value": 5,
+        "pinnedBy": "PI_DAEMON_RELOAD_GRACE"
+      }
     }
   },
   {
     "name": "alias variable",
-    "env": { "PI_PTYD_RELOAD_SIGNAL_GRACE": "4" },
+    "env": {
+      "PI_PTYD_RELOAD_SIGNAL_GRACE": "4"
+    },
     "stored": {},
     "expect": {
-      "reloadSignalGraceSeconds": { "value": 4, "pinnedBy": "PI_PTYD_RELOAD_SIGNAL_GRACE" }
+      "reloadSignalGraceSeconds": {
+        "value": 4,
+        "pinnedBy": "PI_PTYD_RELOAD_SIGNAL_GRACE"
+      }
     }
   },
   {
@@ -58,26 +87,51 @@
     },
     "stored": {},
     "expect": {
-      "reloadSignalGraceSeconds": { "value": 4, "pinnedBy": "PI_PTYD_RELOAD_SIGNAL_GRACE" }
+      "reloadSignalGraceSeconds": {
+        "value": 4,
+        "pinnedBy": "PI_PTYD_RELOAD_SIGNAL_GRACE"
+      }
     }
   },
   {
     "name": "empty variable falls to stored",
-    "env": { "PI_DAEMON_GC_IDLE_HOURS": "" },
-    "stored": { "gcIdleHours": 24 },
-    "expect": { "gcIdleHours": { "value": 24 } }
+    "env": {
+      "PI_DAEMON_GC_IDLE_HOURS": ""
+    },
+    "stored": {
+      "gcIdleHours": 24
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 24
+      }
+    }
   },
   {
     "name": "over the ceiling falls to stored",
-    "env": { "PI_DAEMON_GC_IDLE_HOURS": "336" },
-    "stored": { "gcIdleHours": 24 },
-    "expect": { "gcIdleHours": { "value": 24 } }
+    "env": {
+      "PI_DAEMON_GC_IDLE_HOURS": "336"
+    },
+    "stored": {
+      "gcIdleHours": 24
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 24
+      }
+    }
   },
   {
     "name": "stored over the ceiling falls to the default",
     "env": {},
-    "stored": { "gcIdleHours": 200 },
-    "expect": { "gcIdleHours": { "value": 168 } }
+    "stored": {
+      "gcIdleHours": 200
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 168
+      }
+    }
   },
   {
     "name": "zero disables both windows",
@@ -87,28 +141,50 @@
     },
     "stored": {},
     "expect": {
-      "gcIdleHours": { "value": 0, "pinnedBy": "PI_DAEMON_GC_IDLE_HOURS" },
-      "sessionReapIdleHours": { "value": 0, "pinnedBy": "PI_DAEMON_SESSION_REAP_IDLE_HOURS" }
+      "gcIdleHours": {
+        "value": 0,
+        "pinnedBy": "PI_DAEMON_GC_IDLE_HOURS"
+      },
+      "sessionReapIdleHours": {
+        "value": 0,
+        "pinnedBy": "PI_DAEMON_SESSION_REAP_IDLE_HOURS"
+      }
     }
   },
   {
     "name": "negative falls to stored",
-    "env": { "PI_DAEMON_GC_IDLE_HOURS": "-1" },
-    "stored": { "gcIdleHours": 24 },
-    "expect": { "gcIdleHours": { "value": 24 } }
+    "env": {
+      "PI_DAEMON_GC_IDLE_HOURS": "-1"
+    },
+    "stored": {
+      "gcIdleHours": 24
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 24
+      }
+    }
   },
   {
-    "name": "stored zero is refused on the min-1 rows",
+    "name": "stored zero clamps to each row's floor",
     "env": {},
     "stored": {
       "reloadSignalGraceSeconds": 0,
-      "transcriptIndexIntervalSeconds": 0,
-      "transcriptIndexMaxMb": 0
+      "gcIdleHours": 0,
+      "comms": {
+        "previewChars": 0
+      }
     },
     "expect": {
-      "reloadSignalGraceSeconds": { "value": 2 },
-      "transcriptIndexIntervalSeconds": { "value": 3 },
-      "transcriptIndexMaxMb": { "value": 4 }
+      "reloadSignalGraceSeconds": {
+        "value": 2
+      },
+      "comms.previewChars": {
+        "value": 12
+      },
+      "gcIdleHours": {
+        "value": 0
+      }
     }
   },
   {
@@ -117,143 +193,228 @@
     "stored": {
       "sessionReapIdleHours": 0.5,
       "reloadSignalGraceSeconds": 1.5,
-      "transcriptIndexMaxMb": 4.5
+      "comms": {
+        "previewChars": 4.5
+      }
     },
     "expect": {
-      "sessionReapIdleHours": { "value": 1 },
-      "reloadSignalGraceSeconds": { "value": 2 },
-      "transcriptIndexMaxMb": { "value": 4 }
-    }
-  },
-  {
-    "name": "alias megabyte variable",
-    "env": { "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB": "8" },
-    "stored": {},
-    "expect": {
-      "transcriptIndexMaxMb": { "value": 8, "pinnedBy": "PI_PTYD_TRANSCRIPT_INDEX_MAX_MB" }
-    }
-  },
-  {
-    "name": "byte variable divides to row units",
-    "env": { "PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES": "5000000" },
-    "stored": {},
-    "expect": {
-      "transcriptIndexMaxMb": {
-        "value": 4.76837158203125,
-        "pinnedBy": "PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES"
+      "sessionReapIdleHours": {
+        "value": 1
+      },
+      "reloadSignalGraceSeconds": {
+        "value": 2
+      },
+      "comms.previewChars": {
+        "value": 96
       }
     }
   },
   {
-    "name": "byte variable below one row unit is refused",
-    "env": { "PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES": "500000" },
-    "stored": {},
-    "expect": { "transcriptIndexMaxMb": { "value": 4 } }
-  },
-  {
     "name": "stored flag spellings",
     "env": {},
-    "stored": { "transcriptIndex": "off" },
-    "expect": { "transcriptIndex": { "value": false } }
+    "stored": {
+      "transcriptGcAutomatic": "off"
+    },
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": false
+      }
+    }
   },
   {
     "name": "stored no",
     "env": {},
-    "stored": { "transcriptIndex": "no" },
-    "expect": { "transcriptIndex": { "value": false } }
+    "stored": {
+      "transcriptGcAutomatic": "no"
+    },
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": false
+      }
+    }
   },
   {
     "name": "stored zero string",
     "env": {},
-    "stored": { "transcriptIndex": "0" },
-    "expect": { "transcriptIndex": { "value": false } }
+    "stored": {
+      "transcriptGcAutomatic": "0"
+    },
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": false
+      }
+    }
   },
   {
     "name": "stored false with spaces",
     "env": {},
-    "stored": { "transcriptIndex": " FALSE " },
-    "expect": { "transcriptIndex": { "value": false } }
+    "stored": {
+      "transcriptGcAutomatic": " FALSE "
+    },
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": false
+      }
+    }
   },
   {
     "name": "stored on",
     "env": {},
-    "stored": { "transcriptIndex": "on" },
-    "expect": { "transcriptIndex": { "value": true } }
+    "stored": {
+      "transcriptGcAutomatic": "on"
+    },
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": true
+      }
+    }
   },
   {
-    "name": "a stored number is not a flag",
+    "name": "a stored number for a flag falls to the default",
     "env": {},
-    "stored": { "transcriptIndex": 1 },
-    "expect": { "transcriptIndex": { "value": true } }
+    "stored": {
+      "transcriptGcAutomatic": 1
+    },
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": false
+      }
+    }
   },
   {
     "name": "a stored misspelling is not a flag",
     "env": {},
-    "stored": { "transcriptIndex": "banana" },
-    "expect": { "transcriptIndex": { "value": true } }
-  },
-  {
-    "name": "canonical no",
-    "env": { "PI_DAEMON_TRANSCRIPT_INDEX": "no" },
-    "stored": {},
+    "stored": {
+      "transcriptGcAutomatic": "banana"
+    },
     "expect": {
-      "transcriptIndex": { "value": false, "pinnedBy": "PI_DAEMON_TRANSCRIPT_INDEX" }
+      "transcriptGcAutomatic": {
+        "value": false
+      }
     }
   },
   {
-    "name": "alias yes",
-    "env": { "PI_PTYD_TRANSCRIPT_INDEX": "yes" },
+    "name": "canonical no",
+    "env": {
+      "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC": "no"
+    },
     "stored": {},
     "expect": {
-      "transcriptIndex": { "value": true, "pinnedBy": "PI_PTYD_TRANSCRIPT_INDEX" }
+      "transcriptGcAutomatic": {
+        "value": false,
+        "pinnedBy": "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC"
+      }
+    }
+  },
+  {
+    "name": "canonical yes",
+    "env": {
+      "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC": "yes"
+    },
+    "stored": {},
+    "expect": {
+      "transcriptGcAutomatic": {
+        "value": true,
+        "pinnedBy": "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC"
+      }
     }
   },
   {
     "name": "stored twelve as text",
     "env": {},
-    "stored": { "gcIdleHours": "12" },
-    "expect": { "gcIdleHours": { "value": 12 } }
+    "stored": {
+      "gcIdleHours": "12"
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 12
+      }
+    }
   },
   {
     "name": "stored padded twelve",
     "env": {},
-    "stored": { "gcIdleHours": " 12 " },
-    "expect": { "gcIdleHours": { "value": 12 } }
+    "stored": {
+      "gcIdleHours": " 12 "
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 12
+      }
+    }
   },
   {
     "name": "stored exponent",
     "env": {},
-    "stored": { "gcIdleHours": "1e1" },
-    "expect": { "gcIdleHours": { "value": 10 } }
+    "stored": {
+      "gcIdleHours": "1e1"
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 10
+      }
+    }
   },
   {
     "name": "stored hexadecimal is refused",
     "env": {},
-    "stored": { "gcIdleHours": "0x10" },
-    "expect": { "gcIdleHours": { "value": 168 } }
+    "stored": {
+      "gcIdleHours": "0x10"
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 168
+      }
+    }
   },
   {
     "name": "stored separator is refused",
     "env": {},
-    "stored": { "gcIdleHours": "1_000" },
-    "expect": { "gcIdleHours": { "value": 168 } }
+    "stored": {
+      "gcIdleHours": "1_000"
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 168
+      }
+    }
   },
   {
     "name": "stored empty string is refused",
     "env": {},
-    "stored": { "gcIdleHours": "" },
-    "expect": { "gcIdleHours": { "value": 168 } }
+    "stored": {
+      "gcIdleHours": ""
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 168
+      }
+    }
   },
   {
     "name": "stored list is refused",
     "env": {},
-    "stored": { "gcIdleHours": [12] },
-    "expect": { "gcIdleHours": { "value": 168 } }
+    "stored": {
+      "gcIdleHours": [
+        12
+      ]
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 168
+      }
+    }
   },
   {
     "name": "stored boolean is refused on a number row",
     "env": {},
-    "stored": { "gcIdleHours": true },
-    "expect": { "gcIdleHours": { "value": 168 } }
+    "stored": {
+      "gcIdleHours": true
+    },
+    "expect": {
+      "gcIdleHours": {
+        "value": 168
+      }
+    }
   }
 ]

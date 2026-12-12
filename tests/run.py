@@ -316,10 +316,6 @@ def steps():
              suite=True),
         Step("gate report tests", [python, "tests/gate_report_test.py", "-v"],
              suite=True),
-        Step("conversation index tests",
-             [python, "tests/transcript_index_test.py", "-v"], suite=True),
-        Step("transcript wire test",
-             [python, "tests/transcript_wire_test.py", "-v"], suite=True),
         # Its own harness: it reports integration outcomes, not test counts.
         Step("daemon integration test",
              [python, "tests/daemon_integration_test.py"]),

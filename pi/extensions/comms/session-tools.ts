@@ -18,7 +18,8 @@ import { CommsSessionListTool } from "./session-list.ts";
 import { CommsSessionReachTool } from "./session-reach.ts";
 import { CommsSessionWaitTool } from "./session-wait.ts";
 
-/** What the composition may wire in; all of it is optional. */
+/** What the composition wires in: the hold's options, the progress feed
+ *  it subscribes to, and the width one streamed line keeps. */
 export interface CommsSessionOptions extends CommsHoldOptions {
 	/** Hand every progress line the receiver ingests to one listener. */
 	subscribeProgress?: (listener: ProgressListener) => () => void;
@@ -36,7 +37,7 @@ export class CommsSessionTools {
 
 	constructor(
 		cli: CommsCli,
-		options: CommsSessionOptions = {},
+		options: CommsSessionOptions,
 	) {
 		this.tools = [
 			new CommsSessionListTool(cli),

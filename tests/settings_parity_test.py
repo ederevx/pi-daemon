@@ -103,18 +103,19 @@ class ServiceFileTests(unittest.TestCase):
         directory = tempfile.mkdtemp(dir=ISOLATION.path("temp"))
         settings = os.path.join(directory, "settings.json")
         with open(settings, "w", encoding="utf-8") as handle:
-            json.dump({"daemon": {"transcript_index": False,
+            json.dump({"daemon": {"transcript_gc_automatic": True,
                                   "record_cap": 9}}, handle)
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             loaded = ServiceConfig.load(settings, environ={
                 "PI_CODING_AGENT_DIR": directory})
-        self.assertIs(loaded.transcript_index,
-                      ServiceConfig().transcript_index)
+        self.assertIs(loaded.transcript_gc_automatic,
+                      ServiceConfig().transcript_gc_automatic)
         self.assertEqual(loaded.record_cap, 9)
         self.assertIn(
-            "pi-daemon: settings.json daemon.transcript_index is ignored; "
-            "set piDaemon.transcriptIndex in the agent settings",
+            "pi-daemon: settings.json daemon.transcript_gc_automatic is "
+            "ignored; set piDaemon.transcriptGcAutomatic in the agent "
+            "settings",
             errors.getvalue())
 
 

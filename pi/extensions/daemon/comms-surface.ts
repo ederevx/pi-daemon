@@ -35,15 +35,8 @@ export class CommsSurface {
 					retryInitialMs: commsPolicy.retryInitialMs,
 					retryMaxMs: commsPolicy.retryMaxMs,
 				});
-			new CommsTools(commsCli, commsLog, {
-				delivery: commsDelivery,
-				acks: commsAcks,
-				setWaitState: (waiting) => {
-					void this.app.setState(waiting ? "waiting" : "busy");
-				},
-				// setInterval measures its delay in milliseconds.
-				waitUpdateMs: commsPolicy.waitUpdateSeconds * 1000,
-			}).register(this.pi);
+			new CommsTools(commsCli, commsLog, { acks: commsAcks })
+				.register(this.pi);
 			new CommsSessionTools(commsCli, {
 				setWaitState: (waiting) => {
 					void this.app.setState(waiting ? "waiting" : "busy");

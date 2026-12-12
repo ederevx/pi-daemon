@@ -29,12 +29,11 @@ import isolation
 ISOLATION = isolation.ScratchEnvironment()
 ISOLATION.apply()
 
-import pi_transcript  # noqa: E402
-
 from pi_daemon.config import ServiceConfig
 from pi_daemon.sessions.error import SessionError
 from pi_daemon.sessions.store import SessionStore
 from pi_daemon.transcripts.operations import TranscriptOperations
+from pi_daemon.transcripts.files import ConversationFiles
 from pi_daemon.transcripts.retention import TranscriptRetention
 from pi_daemon.transcripts.service import TranscriptService
 
@@ -61,7 +60,7 @@ def tearDownModule():
 
 
 def root_for():
-    """One conversation store per test, so no sidecar is shared."""
+    """One conversation store per test, so no file is shared."""
     root = tempfile.mkdtemp(dir=SCRATCH)
     os.makedirs(os.path.join(root, "--home-wire--"))
     return root
@@ -76,8 +75,7 @@ def conversation(root, name="wire"):
 
 
 def config():
-    return ServiceConfig(transcript_index=True, transcript_index_interval=0.0,
-                         session_store_root="")
+    return ServiceConfig(session_store_root="")
 
 
 def service_for(root, recorded=None, live=None):
@@ -87,142 +85,94 @@ def service_for(root, recorded=None, live=None):
     return service
 
 
-class TranscriptsTest(unittest.TestCase):
+class CatalogTest(unittest.TestCase):
+    """A listing reads each conversation's header, never its entries."""
+
     def setUp(self):
         self.root = root_for()
         self.file = conversation(self.root)
         self.announced = {"pi-a": self.file}
         self.service = service_for(self.root,
                                    recorded=self.announced.get)
-        self.ops = TranscriptOperations(self.service)
+        self.catalog = self.service.catalog()
 
     def tearDown(self):
         self.service.stop()
 
-    def call(self, cmd, **request):
-        request["cmd"] = cmd
-        return self.ops.handlers()[cmd](request)
+    def test_a_listing_names_the_session_the_directory_and_the_age(self):
+        page = self.catalog.conversations()
+        self.assertEqual(len(page["conversations"]), 1)
+        entry = page["conversations"][0]
+        self.assertEqual(entry["sessionId"], "wire-sess")
+        self.assertEqual(entry["cwd"], "/home/wire")
+        self.assertEqual(entry["file"], self.file)
+        self.assertIsNone(entry["entryCount"],
+                          "a listing never counts entries it did not read")
 
-    def open_handle(self):
-        reply = self.call("transcript-open", **{"file": self.file})
-        self.assertTrue(reply.get("ok"), reply)
-        return reply["transcriptId"]
+    def test_a_listing_narrows_to_one_directory(self):
+        self.assertEqual(
+            len(self.catalog.conversations(dir_="/home/wire")["conversations"]),
+            1)
+        self.assertEqual(
+            self.catalog.conversations(dir_="/elsewhere")["conversations"], [])
 
-    # -- reads -------------------------------------------------------------
+    def test_a_session_resolves_by_full_id_and_unique_prefix(self):
+        self.assertEqual(self.catalog.resolve("wire-sess")["file"], self.file)
+        self.assertEqual(self.catalog.resolve("wire-")["file"], self.file)
 
-    def test_open_reports_meta_and_a_handle(self):
-        reply = self.call("transcript-open", **{"file": self.file})
-        self.assertTrue(reply["ok"], reply)
-        self.assertTrue(reply["transcriptId"])
-        self.assertEqual(reply["index"]["state"], "ok")
-        self.assertEqual(reply["sessionId"], "wire-sess")
+    def test_an_unknown_session_resolves_to_nothing(self):
+        with self.assertRaises(Exception):
+            self.catalog.resolve("absent")
 
-    def test_path_follows_the_handle_leaf_to_root(self):
-        handle = self.open_handle()
-        reply = self.call("transcript-path", transcriptId=handle)
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual(reply["leafId"], "m3")
-        self.assertEqual([entry["id"] for entry in reply["entries"]],
-                         ["m3", "m2", "m1"])
 
-    def test_entries_page_then_the_since_cursor(self):
-        handle = self.open_handle()
-        page = self.call("transcript-entries", transcriptId=handle, limit=2)
-        self.assertTrue(page["ok"], page)
-        self.assertEqual([entry["id"] for entry in page["entries"]],
-                         ["m1", "m2"])
-        self.assertTrue(page["hasMore"])
-        rest = self.call("transcript-entries", transcriptId=handle,
-                         since=page["next"])
-        self.assertEqual([entry["id"] for entry in rest["entries"]],
-                         ["m3"])
-        self.assertFalse(rest["hasMore"])
+class FilesTest(unittest.TestCase):
+    """Containment and one lock per conversation: all the store asks of it."""
 
-    def test_head_names_the_newest_entry(self):
-        self.assertEqual(self.service.catalog().head(self.file), "m3")
+    def setUp(self):
+        self.root = root_for()
+        self.file = conversation(self.root)
+        self.files = ConversationFiles(self.root)
 
-    def test_a_cursor_that_names_no_entry_is_a_bad_cursor(self):
-        handle = self.open_handle()
-        reply = self.call("transcript-entries", transcriptId=handle,
-                          since="nope")
-        self.assertEqual(reply, {"ok": False, "error": "bad-cursor"})
-
-    def test_an_entry_aligned_range_round_trips_a_real_line(self):
-        handle = self.open_handle()
-        entries = self.call("transcript-entries", transcriptId=handle,
-                            ids=["m2"])["entries"]
-        record = entries[0]
-        reply = self.call("transcript-range", transcriptId=handle,
-                          offset=record["o"], length=record["l"],
-                          align="entry")
-        self.assertTrue(reply["ok"], reply)
-        line = base64.b64decode(reply["bytes"])
-        self.assertEqual(json.loads(line)["id"], "m2")
-
-    def test_the_tree_names_nodes_and_roots(self):
-        handle = self.open_handle()
-        reply = self.call("transcript-tree", transcriptId=handle)
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual([node["id"] for node in reply["nodes"]],
-                         ["m1", "m2", "m3"])
-        self.assertEqual(reply["roots"], ["m1"])
-
-    def test_stat_never_names_the_file(self):
-        handle = self.open_handle()
-        reply = self.call("transcript-stat", transcriptId=handle)
-        self.assertTrue(reply["ok"], reply)
-        self.assertNotIn("file", reply)
-        self.assertEqual(reply["sessionId"], "wire-sess")
-
-    def test_a_session_name_resolves_to_its_announced_file(self):
-        reply = self.call("transcript-path", session="pi-a")
-        self.assertTrue(reply.get("ok"), reply)
-        self.assertEqual(reply["leafId"], "m3")
-
-    def test_a_handle_outranks_the_file_and_the_session(self):
-        other = conversation(self.root, "other")
-        handle = self.open_handle()
-        reply = self.call("transcript-stat", transcriptId=handle,
-                          file=other, session="pi-a")
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual(reply["sessionId"], "wire-sess")
-
-    def test_an_id_echoes_on_every_reply(self):
-        reply = self.call("transcript-stat", file=self.file, id="r-1")
-        self.assertEqual(reply["id"], "r-1")
-        failure = self.call("transcript-stat", file="/nope", id="r-2")
-        self.assertEqual(failure["id"], "r-2")
-        self.assertFalse(failure["ok"])
-
-    # -- rebuild -----------------------------------------------------------
-
-    def test_rebuild_replaces_the_sidecar(self):
-        handle = self.open_handle()
-        sidecar = self.service.reader(self.file).index.index_path(self.file)
-        self.assertTrue(os.path.isfile(sidecar))
-        os.remove(sidecar)
-        reply = self.call("transcript-rebuild", transcriptId=handle)
-        self.assertTrue(reply["ok"], reply)
-        self.assertTrue(os.path.isfile(sidecar))
-
-    # -- rejections --------------------------------------------------------
-
-    def test_an_unknown_handle_is_no_such_transcript(self):
-        reply = self.call("transcript-stat", transcriptId="t-nope")
-        self.assertEqual(reply, {"ok": False, "error": "no-such-transcript"})
-
-    def test_a_file_outside_the_store_is_a_bad_transcript(self):
-        outside = os.path.join(SCRATCH, "outside.jsonl")
+    def test_the_store_serves_only_files_inside_it(self):
+        self.assertTrue(self.files.owns(self.file))
+        outside = os.path.join(SCRATCH, "outside-%s.jsonl" % os.getpid())
         with open(outside, "w", encoding="utf-8") as handle:
             handle.write(HEADER)
-        reply = self.call("transcript-open", **{"file": outside})
-        self.assertEqual(reply, {"ok": False, "error": "bad-transcript"})
+        self.assertFalse(self.files.owns(outside))
+        self.assertFalse(self.files.owns("relative.jsonl"))
+        self.assertFalse(self.files.owns(os.path.join(self.root, "absent")))
 
-    def test_a_directory_that_is_not_a_conversation_is_no_index(self):
-        empty = os.path.join(self.root, "--home-wire--", "empty.jsonl")
-        open(empty, "w", encoding="utf-8").close()
-        reply = self.call("transcript-stat", **{"file": empty})
-        self.assertEqual(reply, {"ok": False, "error": "no-index"})
+    def test_a_conversation_is_contained_by_its_canonical_path(self):
+        # Containment is decided on the canonical path, never on the
+        # spelling the request carried into the store.
+        outside = os.path.join(SCRATCH, "escape-%s.jsonl" % os.getpid())
+        with open(outside, "w", encoding="utf-8") as handle:
+            handle.write(HEADER)
+        candidate = os.path.join(self.root, "--home-wire--", "link.jsonl")
+        with open(candidate, "w", encoding="utf-8") as handle:
+            handle.write(HEADER)
+        self.assertTrue(self.files.owns(candidate))
+        real = os.path.realpath
+
+        def resolve(path):
+            if os.path.abspath(path) == candidate:
+                return outside
+            return real(path)
+
+        with mock.patch("pi_daemon.transcripts.files.os.path.realpath",
+                        side_effect=resolve):
+            self.assertFalse(self.files.owns(candidate))
+
+    def test_one_conversation_holds_one_lock(self):
+        self.assertIs(self.files.hold(self.file), self.files.hold(self.file))
+
+    def test_forget_removes_only_the_legacy_sidecar(self):
+        sidecar = self.file + ".idx"
+        with open(sidecar, "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        self.files.forget(self.file)
+        self.assertFalse(os.path.exists(sidecar))
+        self.assertTrue(os.path.isfile(self.file))
 
 
 class LiveSetTest(unittest.TestCase):
@@ -259,49 +209,12 @@ class LiveSetTest(unittest.TestCase):
         self.store.finish(record.id, "exit", 0)
         self.assertNotIn(self.file, self.store.live_files())
 
-    def test_the_sweep_skips_the_live_set_and_indexes_the_rest(self):
-        cold = conversation(self.root, "cold")
-        self.reserve(argv=["pi", "--session", self.file])
-        service = service_for(self.root, live=self.store.live_files)
-        watch = service._watch
-        watch.sweep()
-        sidecar = service.reader(self.file).index.index_path
-        self.assertFalse(os.path.isfile(sidecar(self.file)))
-        self.assertTrue(os.path.isfile(sidecar(cold)))
-        service.stop()
-
     def test_an_explicit_root_still_refuses_a_file_outside_it(self):
         outside = os.path.join(self.root, "..", "outside.jsonl")
         with open(outside, "w", encoding="utf-8") as handle:
             handle.write(HEADER)
         service = service_for(self.root)
         self.assertFalse(service.owns(os.path.abspath(outside)))
-        service.stop()
-
-    def test_a_transcript_canonicalized_outside_the_store_is_refused(self):
-        # Containment is decided on the canonical path, never on the
-        # spelling the request carried into the store.
-        outside = os.path.join(SCRATCH, "escape-%s.jsonl" % os.getpid())
-        with open(outside, "w", encoding="utf-8") as handle:
-            handle.write(HEADER)
-        candidate = os.path.join(self.root, "--home-wire--", "link.jsonl")
-        with open(candidate, "w", encoding="utf-8") as handle:
-            handle.write(HEADER)
-        service = service_for(self.root)
-        self.assertTrue(service.owns(candidate))
-        real = os.path.realpath
-
-        def resolve(path):
-            if os.path.abspath(path) == candidate:
-                return outside
-            return real(path)
-
-        with mock.patch.object(pi_transcript.os.path, "realpath",
-                               side_effect=resolve):
-            self.assertFalse(service.owns(candidate))
-            reply = TranscriptOperations(service).handlers()[
-                "transcript-open"]({"file": candidate})
-        self.assertEqual(reply, {"ok": False, "error": "bad-transcript"})
         service.stop()
 
 
@@ -314,7 +227,7 @@ class RetentionTest(unittest.TestCase):
     def setUp(self):
         self.root = root_for()
         self.file = conversation(self.root)
-        self.settings = ServiceConfig(transcript_index_interval=0.0)
+        self.settings = ServiceConfig()
         self.store = SessionStore(os.path.join(self.root, "registry.json"),
                                   os.path.join(self.root, "runs"),
                                   self.settings).load()
@@ -327,7 +240,7 @@ class RetentionTest(unittest.TestCase):
 
     def serve(self, **overrides):
         service = TranscriptService(
-            ServiceConfig(transcript_index_interval=0.0, **overrides),
+            ServiceConfig(**overrides),
             self.root, self.store.live_files, lambda name: None, None,
             self.store.stopped_holder, self.store.collect_unheld,
             self.store.prune_records, self.store.held_files)
@@ -421,8 +334,7 @@ class RetentionTest(unittest.TestCase):
                              os.path.join(self.root, "empty-runs"),
                              self.settings).load()
         service = TranscriptService(
-            ServiceConfig(transcript_index_interval=0.0,
-                          transcript_gc_automatic=True,
+            ServiceConfig(transcript_gc_automatic=True,
                           transcript_gc_exclusive=True),
             self.root, store.live_files, lambda name: None, None,
             store.stopped_holder, store.collect_unheld, store.prune_records)
@@ -438,8 +350,7 @@ class RetentionTest(unittest.TestCase):
         self.aged(1000)
         held = {self.file}
         service = TranscriptService(
-            ServiceConfig(transcript_index_interval=0.0,
-                          transcript_gc_exclusive=True),
+            ServiceConfig(transcript_gc_exclusive=True),
             self.root, lambda: held, lambda name: None, None,
             self.store.stopped_holder, self.store.collect_unheld,
             self.store.prune_records)
@@ -466,9 +377,9 @@ class RetentionTest(unittest.TestCase):
     def test_preview_keeps_everything_and_apply_takes_file_sidecar_and_record(self):
         self.require_removal()
         self.aged(168)
-        sidecar = pi_transcript.TranscriptIndex.index_path(self.file)
-        self.service.reader(self.file).refresh()
-        self.assertTrue(os.path.isfile(sidecar))
+        sidecar = self.file + ".idx"
+        with open(sidecar, "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
         review = self.review()
         self.assertTrue(os.path.isfile(self.file))
         self.assertEqual(self.retention.apply(review, self.NOW)["deleted"],
@@ -597,7 +508,7 @@ class RetentionTest(unittest.TestCase):
         self.require_removal()
         # Armed here, never by the fixture: one interval, one thread.
         retention = TranscriptRetention(
-            self.service._index, self.service.catalog(), self.root,
+            self.service._files, self.service.catalog(), self.root,
             self.store.held_files, self.store.collect_unheld,
             self.store.prune_records, self.store.stopped_holder,
             self.settings.gc_idle_hours, interval=0.01)

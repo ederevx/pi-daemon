@@ -40,7 +40,8 @@ export class CommsSpawnTool {
 				"launches, and a caller-chosen request id so a lost answer " +
 				"retries instead of launching twice. Use it to run the " +
 				"parallel units of one large task in separate sessions, " +
-				"coordinated by comms_send, comms_wait and comms_replay. It is " +
+				"coordinated by comms_send, comms_ack and comms_session_wait. It " +
+				"is " +
 				"the stand-in " +
 				"for the in-session child-agent tool, and the more independent " +
 				"one: a spawned session keeps its own conversation and can be " +

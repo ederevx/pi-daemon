@@ -47,8 +47,8 @@ export class CommsAckGate {
 
 	private decide(event: ToolCallEvent): ToolCallEventResult | undefined {
 		const name = String(event.toolName ?? "");
-		const admitted = name === "comms_ack" || name === "comms_replay"
-			|| name === "pre_daemon" || ToolGateEscapes.admits(this.pi, name);
+		const admitted = name === "comms_ack" || name === "pre_daemon"
+			|| ToolGateEscapes.admits(this.pi, name);
 		if (!this.ledger.owing()) {
 			return this.ledger.unreadable() && !admitted
 				? { block: true, reason: CommsAckGate.UNREADABLE }

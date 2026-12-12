@@ -46,7 +46,6 @@ if (missing.length > 0) {
   // The four gates composed: every handler order, both full walk orders.
   await import("./gate-composition.test.ts");
   await import("./settings-reconciler.test.ts");
-  await import("./transcript.test.ts");
   await import("./control.test.ts");
   await import("./shared-text.test.ts");
   await import("./tickets.test.ts");

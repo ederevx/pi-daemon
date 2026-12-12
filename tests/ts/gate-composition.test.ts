@@ -249,13 +249,14 @@ const DAEMON_OWNED = [
 	"bash",
 	"daemon_tasks",
 	"daemon_gc_reap",
-	"transcript_read",
 	"comms_send",
-	"comms_wait",
-	"comms_replay",
 	"comms_ack",
 	"comms_spawn",
 	"peers",
+	"comms_sessions",
+	"comms_reach",
+	"comms_input",
+	"comms_session_wait",
 ];
 
 function denies(owner: OwnerName, tool: string): boolean {

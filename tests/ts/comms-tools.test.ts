@@ -95,14 +95,14 @@ function sameJson(actual: unknown, expected: unknown, message: string): void {
 	assertEq(JSON.stringify(actual), JSON.stringify(expected), message);
 }
 
-/** The wait's streamed tool-window update. */
+/** The streamed tool-window update. */
 type ToolUpdate = (update: {
 	content: Array<{ type: "text"; text: string }>;
 	details: Record<string, unknown>;
 }) => void;
 
 /** Run one tool handler with the tool's own options and a shaped
- *  invocation: the wait's alignment is only visible through them. */
+ *  invocation: the tool's own options are only visible through them. */
 async function callWith(
 	name: string,
 	params: Record<string, unknown>,
@@ -179,121 +179,6 @@ test("comms_send: a non-string payload travels as positional JSON", async () => 
 	});
 });
 
-test("comms_wait: returns the page and cursor", async () => {
-	const answer = {
-		status: "ok",
-		messages: [{ sequence: 5 }],
-		cursor: { sequence: 5 },
-		more: false,
-	};
-	const env = invocation(answer);
-	await withEnv(env, async () => {
-		const result = await call("comms_wait", {
-			after: 4, limit: 2, timeoutMs: 1000,
-		});
-		assert(!result.isError, "not an error");
-		sameJson(result.structuredContent, answer, "structured answer");
-		sameJson(result.details.answer.cursor, { sequence: 5 }, "cursor kept");
-		assertEq(
-			recorded(env.STUB_LOG)[0].join(" "),
-			"--format json --agent pi-test wait --after=4 --limit=2 --timeout-ms=1000",
-			"argv");
-	});
-});
-
-test("comms_wait: an empty wait is a page, not an error", async () => {
-	const answer = {
-		status: "timed-out",
-		messages: [],
-		cursor: { sequence: 7 },
-		more: false,
-	};
-	const env = invocation(answer, 3);
-	await withEnv(env, async () => {
-		const result = await call("comms_wait", { timeoutMs: 100 });
-		assert(!result.isError, "empty wait is accepted");
-		assertEq(result.details.stoppedBy, "timeout", "the hold ended empty");
-		sameJson(result.structuredContent, answer, "empty page returned");
-	});
-});
-
-test("comms_replay: after a cursor and with all", async () => {
-	const answer = { status: "ok", messages: [], cursor: { sequence: 9 } };
-	const env = invocation(answer);
-	await withEnv(env, async () => {
-		const after = await call("comms_replay", { after: 8, limit: 1 });
-		assert(!after.isError, "replay after is not an error");
-		const all = await call("comms_replay", { all: true });
-		assert(!all.isError, "replay all is not an error");
-		const lines = recorded(env.STUB_LOG);
-		assertEq(lines[0].join(" "),
-			"--format json --agent pi-test replay --after=8 --limit=1", "after argv");
-		assertEq(lines[1].join(" "), "--format json --agent pi-test replay --all", "all argv");
-	});
-});
-
-test("comms_wait: a received page is recorded whole and once on the branch", async () => {
-	const page = {
-		status: "ok",
-		messages: [
-			{
-				messageId: "m1", from: { agentId: "ann" },
-				to: { agentId: "bob" }, sequence: 1, kind: "message",
-				payload: "the verdict", acceptedAt: 10, expiresAt: 20,
-			},
-			{ messageId: "m2", sequence: 2, payload: { n: 1 } },
-		],
-		cursor: { sequence: 2 },
-		more: false,
-	};
-	const env = invocation(page);
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		await call("comms_wait", { timeoutMs: 100 }, pi);
-		assertEq(pi.session.entries.length, 2, "both envelopes recorded");
-		const first = pi.session.entries[0];
-		assertEq(first.customType, COMMS_LOG, "the log's own type");
-		// Every field the service put on the envelope is still there, so a
-		// reader that quotes the verdict quotes the envelope itself.
-		sameJson(first.data, {
-			...page.messages[0], direction: "received",
-			preview: "the verdict",
-		}, "the envelope is recorded whole, with its preview");
-		// A reload reads the branch back, so the same delivery records once.
-		await call("comms_wait", { timeoutMs: 100 }, pi);
-		assertEq(pi.session.entries.length, 2, "one delivery records once");
-	});
-});
-
-test("comms_replay: every page of a replay-all is recorded, and repeats once", async () => {
-	const pages = [
-		{
-			status: "ok", cursor: { sequence: 2 }, more: true,
-			messages: [
-				{ messageId: "m1", sequence: 1, payload: "one" },
-				{ messageId: "m2", sequence: 2, payload: "two" },
-			],
-		},
-		{
-			status: "ok", cursor: { sequence: 3 }, more: false,
-			// The first message repeats across a page boundary: one delivery.
-			messages: [
-				{ messageId: "m2", sequence: 2, payload: "two" },
-				{ messageId: "m3", sequence: 3, payload: "three" },
-			],
-		},
-	];
-	const env = invocation(pages);
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		await call("comms_replay", { all: true }, pi);
-		assertEq(pi.session.entries.length, 3, "each message records once");
-		assertEq(
-			pi.session.entries.map((entry: any) => entry.data.messageId).join(","),
-			"m1,m2,m3", "in the order the pages carried them");
-	});
-});
-
 test("message log: one logger records on each branch that lacks the message, once each", async () => {
 	const page = { status: "ok", messages: [{ messageId: "m1" }] };
 	const pi = new FakePi();
@@ -341,8 +226,7 @@ test("comms_ack: positional ids, no mail recorded, and only the ack's own escape
 		assertEq(declaration?.version, 1, "the escape declaration is versioned");
 		assertEq(JSON.stringify(declaration?.admits), JSON.stringify(["comms_ack"]),
 			"every extension publishes only its own tools");
-		for (const name of [CommsTools.SEND, CommsTools.WAIT, CommsTools.REPLAY,
-			CommsTools.SPAWN, CommsTools.PEERS]) {
+		for (const name of [CommsTools.SEND, CommsTools.SPAWN, CommsTools.PEERS]) {
 			assertEq(pi.tools.get(name).annotations.piGateEscape, undefined,
 				`${name} declares no escape`);
 		}
@@ -560,7 +444,9 @@ test("failure: a usage error (exit 1) is a tool error", async () => {
 	const env = invocation(undefined, 1,
 		"pi-comms: an agent id is required: --agent or PI_COMMS_AGENT_ID");
 	await withEnv(env, async () => {
-		const result = await call("comms_wait", {});
+		const result = await call("comms_send", {
+			to: "bob", payload: "hi", requestId: "r11",
+		});
 		assertEq(result.isError, true, "is an error");
 		assertEq(result.details.exitCode, 1, "exit code kept");
 		assert(result.content[0].text.includes("agent id is required"),
@@ -584,10 +470,6 @@ test("argv: send omits absent options and keeps a string payload plain", () => {
 });
 
 test("argv: --at precedes the command, so the whole one runs there", () => {
-	assertEq(CommsArgv.wait({ node: "peer" }).join(" "), "--at=peer wait",
-		"a wait runs where that peer is");
-	assertEq(CommsArgv.replay({ node: "peer", all: true }).join(" "),
-		"--at=peer replay --all", "a replay runs there");
 	assertEq(CommsArgv.ack({ node: "peer", messageIds: ["m1"] }).join(" "),
 		"--at=peer ack m1", "an ack runs there");
 	assertEq(CommsArgv.spawn({
@@ -641,178 +523,6 @@ test("peers: an oversized answer ends with the mail truncation notice", async ()
 		assert(text.endsWith(
 			`\n… truncated (${JSON.stringify(answer).length} chars)`),
 			"the notice names the full JSON length");
-	});
-});
-
-// -- the wait among pi's blocking tools -----------------------------------
-
-/** The receiver stand-in the foreground hold coordinates with: active
- *  by default, a cursor to continue from, and one ingest of record. */
-function fakeDelivery(presented: string[] = []): Record<string, unknown> {
-	return {
-		active: () => true,
-		cursorHint: () => 12,
-		acquireMailbox: () => Promise.resolve(() => {}),
-		clearLatch: () => {},
-		latched: () => false,
-		ingest: (_answer: unknown, _options: unknown) =>
-			Promise.resolve({ presented: [...presented] }),
-	};
-}
-
-test("comms_wait: the waiting state publishes and is restored, also on failure", async () => {
-	const states: string[] = [];
-	const state = (waiting: boolean) => states.push(waiting ? "on" : "off");
-	const empty = invocation({ status: "timed-out", messages: [] }, 3);
-	const failing = invocation(undefined, 1, "pi-comms: usage: bad flag");
-	await withEnv(empty, async () => {
-		await callWith("comms_wait", { timeoutMs: 20 }, { setWaitState: state });
-		await withEnv(failing, async () => {
-			await callWith("comms_wait", { timeoutMs: 20 }, { setWaitState: state });
-		});
-		assertEq(states.join(","), "on,off,on,off",
-			"published at the hold, restored in every ending");
-	});
-});
-
-test("comms_wait: the tool window streams elapsed time while the hold lasts", async () => {
-	const env = invocation({ status: "timed-out", messages: [] }, 3);
-	env.STUB_DELAY = "0.35";
-	const updates: Array<Record<string, unknown>> = [];
-	await withEnv(env, async () => {
-		await callWith("comms_wait", { timeoutMs: 2000 }, { waitUpdateMs: 50 }, {
-			onUpdate: (update: { details: Record<string, unknown> }) =>
-				updates.push(update.details),
-		});
-		assert(updates.length >= 2, "more than one update streamed");
-		for (const details of updates.slice(0, -1)) {
-			assert(typeof details.waitedMs === "number" && details.waitedMs > 0,
-				"each carries the elapsed time");
-		}
-	});
-});
-
-test("comms_wait: mail already queued yields before any CLI runs", async () => {
-	const env = invocation({ status: "ok", messages: [] });
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		const result = await callWith("comms_wait", { timeoutMs: 100 }, {}, {
-			ctx: { hasPendingMessages: () => true },
-		}, pi);
-		assertEq(result.details.stoppedBy, "yield", "yielded at once");
-		sameJson(result.structuredContent, { status: "yielded", stoppedBy: "yield" },
-			"the yield is an answered page of nothing");
-		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
-		assertEq(pi.session.entries.length, 0, "no mail was taken");
-	});
-});
-
-test("comms_wait: mail arriving mid-hold yields instead of answering", async () => {
-	const env = invocation({ status: "timed-out", messages: [] }, 3);
-	env.STUB_DELAY = "1";
-	let queued = false;
-	await withEnv(env, async () => {
-		// The tick raises it just after the hold is under way.
-		const timer = setTimeout(() => { queued = true; }, 200);
-		const result = await callWith("comms_wait", { timeoutMs: 5000 }, {
-			waitUpdateMs: 40,
-		}, {
-			ctx: { hasPendingMessages: () => queued },
-		});
-		clearTimeout(timer);
-		assertEq(result.details.stoppedBy, "yield", "yielded mid-hold");
-		assertEq(result.details.waitedMs >= 100, true, "it did hold first");
-	});
-});
-
-test("comms_wait: a caller abort before the hold answers with no CLI run", async () => {
-	const env = invocation({ status: "ok", messages: [] });
-	await withEnv(env, async () => {
-		const pi = new FakePi();
-		const controller = new AbortController();
-		controller.abort();
-		const result = await callWith("comms_wait", { timeoutMs: 100 }, {}, {
-			signal: controller.signal,
-		}, pi);
-		assertEq(result.details.stoppedBy, "abort", "aborted before the hold");
-		assert(result.content[0].text.includes("aborted"), "the text says so");
-		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
-		assertEq(pi.session.entries.length, 0, "no mail was taken");
-	});
-});
-
-test("comms_wait: a caller abort mid-hold cancels the CLI child", async () => {
-	const env = invocation({ status: "timed-out", messages: [] }, 3);
-	env.STUB_DELAY = "1";
-	await withEnv(env, async () => {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 150);
-		const result = await callWith("comms_wait", { timeoutMs: 5000 }, {}, {
-			signal: controller.signal,
-		});
-		clearTimeout(timer);
-		assertEq(result.details.stoppedBy, "abort", "aborted mid-hold");
-		assertEq(result.details.waitedMs >= 100, true, "it did hold first");
-	});
-});
-
-test("comms_wait: a hold continues from the receiver's cursor, and never replays", async () => {
-	const env = invocation({ status: "timed-out", messages: [] }, 3);
-	await withEnv(env, async () => {
-		const delivery = fakeDelivery();
-		await callWith("comms_wait", { timeoutMs: 100 }, { delivery });
-		assert(recorded(env.STUB_LOG)[0].includes("--after=12"),
-			"an unnamed hold continues from the receiver's cursor");
-		await callWith("comms_wait", { after: 4, timeoutMs: 100 }, { delivery });
-		assert(recorded(env.STUB_LOG)[1].includes("--after=4"),
-			"a named cursor is kept");
-		await callWith(
-			"comms_wait", { node: "peer", timeoutMs: 100 }, { delivery });
-		assertEq(recorded(env.STUB_LOG)[2].filter((part: string) =>
-			part.startsWith("--after=")).length, 0,
-			"another mailbox has no cursor to continue from");
-	});
-});
-
-test("comms_wait: a hold on this mailbox leases the mailbox; another mailbox does not", async () => {
-	const env = invocation({ status: "timed-out", messages: [] }, 3);
-	await withEnv(env, async () => {
-		const events: string[] = [];
-		const delivery = fakeDelivery();
-		delivery.acquireMailbox = () => {
-			events.push("acquire");
-			return Promise.resolve(() => events.push("release"));
-		};
-		await callWith("comms_wait", { timeoutMs: 100 }, { delivery });
-		await callWith("comms_wait", { node: "peer", timeoutMs: 100 }, { delivery });
-		assertEq(events.join(","), "acquire,release",
-			"one lease around the local hold only");
-	});
-});
-
-test("comms_wait: a wired receiver ingests the page once, and the tool logs nothing itself", async () => {
-	const page = {
-		status: "ok",
-		messages: [{ messageId: "m9", sequence: 9, payload: "hi" }],
-		cursor: { sequence: 9 },
-	};
-	const env = invocation(page);
-	await withEnv(env, async () => {
-		const ingested: Array<unknown> = [];
-		const delivery = fakeDelivery();
-		delivery.ingest = (answer: unknown) => {
-			ingested.push(answer);
-			return Promise.resolve({ presented: ["m9"] });
-		};
-		const pi = new FakePi();
-		const result = await callWith("comms_wait", { timeoutMs: 100 },
-			{ delivery }, {}, pi);
-		assertEq(ingested.length, 1, "one ingest of the answer");
-		sameJson(ingested[0], page, "the whole page went to the receiver");
-		assertEq(pi.session.entries.length, 0,
-			"the tool does not log the page itself");
-		assertEq(result.details.stoppedBy, "message", "mail arrived");
-		sameJson(result.details.presented, ["m9"], "presented ids surface");
 	});
 });
 

@@ -1,35 +1,26 @@
-"""The conversation catalog: what /resume lists, and what one is doing.
+"""The conversation catalog: which conversations exist, and which file one
+is.
 
-It owns no state and runs no sweep: a listing is a walk over the session
-store plus the sidecar headers the index already keeps, and an activity page
-is the indexed entries after a cursor. A conversation the index has not
-reached yet is still listable; only its name is missing until it is.
+It owns no state and runs no sweep, and it never parses a conversation: a
+listing is a walk over the session store plus each file's first line.
+`holders` names the live run of a conversation and `revivable` the stopped
+name it can be hosted under; both are the sessions domain's answers, asked
+here rather than guessed.
 """
 
 import hashlib
 import json
 import os
 
-import pi_transcript
-
 from .error import CatalogError
 
 HEADER_BYTES = 1 << 16
-# What an activity event keeps of a long text or argument list.
-TEXT_FIELDS = ("text",)
-SKIPPED_KINDS = frozenset({"system", "thinking"})
 
 
 class ConversationCatalog:
-    """It answers which conversations exist and what one did since a cursor.
+    """It answers which conversations exist and which file a name is."""
 
-    `holders` names the live run of a conversation and `revivable` the
-    stopped name it can be hosted under; both are the sessions domain's
-    answers, asked here rather than guessed.
-    """
-
-    def __init__(self, index, root, holders, revivable, page=50):
-        self._index = index
+    def __init__(self, root, holders, revivable, page=50):
         self._root = root
         self._holders = holders
         self._revivable = revivable
@@ -77,31 +68,6 @@ class ConversationCatalog:
         return next((entry for entry in found
                      if entry["sessionId"] == wanted), found[0])
 
-    # -- activity ----------------------------------------------------------
-
-    def head(self, file):
-        """The newest entry's id: where a reader that wants only news starts."""
-        reader = pi_transcript.TranscriptReader(self._index, file)
-        reader.refresh()
-        entries = reader.conversation()
-        return entries[-1]["id"] if entries else None
-
-    def activity(self, file, since=None, chars=2000, limit=None):
-        """The events after `since`, one page, in append order."""
-        reader = pi_transcript.TranscriptReader(self._index, file)
-        reader.refresh()
-        try:
-            page = reader.entries(since=since or None,
-                                  limit=limit or self._page, fields="full")
-        except KeyError:
-            raise CatalogError("bad-cursor") from None
-        events = []
-        for entry in page["entries"]:
-            events.extend(_events(entry, chars))
-        return {"events": events,
-                "next": page["entries"][-1]["id"] if page["entries"] else None,
-                "hasMore": page["hasMore"]}
-
     # -- internals ---------------------------------------------------------
 
     def _files(self):
@@ -128,7 +94,7 @@ class ConversationCatalog:
     # -- files -------------------------------------------------------------
 
     def files(self):
-        """Every conversation file the store holds, indexed or not."""
+        """Every conversation file the store holds."""
         return self._files()
 
     def header(self, file):
@@ -136,29 +102,26 @@ class ConversationCatalog:
         return _header(file)
 
     def entry(self, file):
-        """One conversation's listing record, or None when it is gone."""
+        """One conversation's listing record, or None when it is gone.
+
+        Everything here comes from the file itself: its header carries the
+        session id and the working directory, and its stamp carries the
+        age. A conversation's entry count is nobody's business any more:
+        reading one would mean parsing it.
+        """
         try:
             stamp = os.stat(file)
         except OSError:
             return None
         header = _header(file)
-        loaded = pi_transcript.TranscriptIndexFile(
-            self._index.index_path(file), self._index.max_bytes).load()
-        indexed = loaded[0] if loaded else {}
-        records = loaded[1] if loaded else []
-        name = None
-        for record in records:
-            if record.get("name"):
-                name = record["name"]
         holders = list(self._holders(file) or ())
         return {"file": file,
-                "sessionId": indexed.get("sessionId") or header.get("id"),
+                "sessionId": header.get("id"),
                 "cwd": header.get("cwd"),
-                "name": name,
+                "name": header.get("name"),
                 "mtimeMs": int(stamp.st_mtime * 1000),
                 "size": stamp.st_size,
-                "entryCount": len([record for record in records
-                                   if record.get("t") != "session"]),
+                "entryCount": None,
                 "holder": ({"name": holders[0][0], "state": holders[0][1]}
                            if holders else None),
                 "revivable": self._revivable(file)}
@@ -191,67 +154,3 @@ def _cursor(after):
 def _position(item):
     mtime, digest, _entry = item
     return "%d:%s" % (mtime, digest)
-
-
-def _events(entry, chars):
-    """One entry as the events a reader sees, none for what it cannot use."""
-    kind = entry.get("type")
-    entry_id = entry.get("id")
-    if kind == "message":
-        return _message_events(entry_id, entry.get("message") or {}, chars)
-    if kind == "compaction":
-        return [{"entryId": entry_id, "kind": "compaction"}]
-    if kind == "session_info":
-        return [{"entryId": entry_id, "kind": "renamed",
-                 "text": _clip(entry.get("name") or "", chars)}]
-    return []
-
-
-def _message_events(entry_id, message, chars):
-    role = message.get("role")
-    if role in SKIPPED_KINDS:
-        return []
-    if role == "user":
-        return [{"entryId": entry_id, "kind": "user",
-                 "text": _text(message.get("content"), chars)}]
-    if role == "toolResult":
-        return [{"entryId": entry_id, "kind": "tool_result",
-                 "tool": message.get("toolName"),
-                 "isError": bool(message.get("isError")),
-                 "text": _text(message.get("content"), chars)}]
-    if role != "assistant":
-        return []
-    events = [{"entryId": entry_id, "kind": "assistant",
-               "text": _text(message.get("content"), chars)}]
-    for part in _parts(message.get("content")):
-        if part.get("type") != "toolCall":
-            continue
-        events.append({"entryId": entry_id, "kind": "tool_call",
-                       "tool": part.get("name"),
-                       "args": _clip(json.dumps(part.get("arguments") or {},
-                                                separators=(",", ":")),
-                                     chars)})
-    return [event for event in events
-            if event["kind"] != "assistant" or event["text"]]
-
-
-def _parts(content):
-    return [part for part in content if isinstance(part, dict)] \
-        if isinstance(content, list) else []
-
-
-def _text(content, chars):
-    """The readable text of a message's content, clipped for a page."""
-    if isinstance(content, str):
-        return _clip(content, chars)
-    return _clip("\n".join(part.get("text") or ""
-                           for part in _parts(content)
-                           if part.get("type") in TEXT_FIELDS), chars)
-
-
-def _clip(text, chars):
-    text = (text or "").strip()
-    limit = int(chars)
-    if limit > 0 and len(text) > limit:
-        return text[:limit] + "…"
-    return text

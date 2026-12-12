@@ -5,7 +5,7 @@
  * the progress it sends, until that run settles, ends, or the bound passes.
  * The daemon owns the settlement decision and the cursor; this tool only
  * renders what each observation reports and decides when to ask again. It is
- * read-only, so it never takes the mailbox lease the receiver owns.
+ * read-only: it reads another session's run, never its mailbox.
  */
 
 import type {
@@ -135,6 +135,7 @@ export class CommsSessionWaitTool {
 			params.agentId ?? params.name,
 			hold.startedAt,
 			this.options.previewChars,
+			params.cursor?.nodeId,
 		);
 		const unsubscribe = this.options.subscribeProgress?.((notice) => {
 			if (!feed.accepts(notice)) return;
@@ -170,32 +171,32 @@ export class CommsSessionWaitTool {
 	): Promise<WaitEnd> {
 		let cursor = params.cursor;
 		let nodeId: string | undefined;
-		let deadline = params.timeoutMs === undefined ? undefined
+		// Zero is one observation, not a deadline that would cut it short.
+		const once = params.timeoutMs === 0;
+		let deadline = params.timeoutMs === undefined || once ? undefined
 			: hold.startedAt + params.timeoutMs;
 		if (deadline !== undefined) hold.setDeadline(deadline);
 		for (;;) {
-			const timeoutMs = deadline === undefined ? undefined
-				: Math.max(0, Math.round(deadline - performance.now()));
+			const timeoutMs = once ? 0
+				: deadline === undefined ? undefined
+					: Math.max(0, Math.round(deadline - performance.now()));
 			const outcome = await this.cli.run(CommsSessionWaitTool.NAME,
 				CommsArgv.sessionWait({ ...params, cursor, timeoutMs }),
 				{ signal });
 			if (hold.expired()) return { status: "timed-out", cursor, nodeId };
 			if (signal.aborted) return { status: "detached", cursor, nodeId };
 			const page = outcome.answer as SessionObservation | undefined;
-			if (page?.status === "cursor-expired") {
-				// A target older than the retained evidence is never
-				// attributed to a newer run's completion.
-				return { status: "ended", cursor, nodeId,
-					reason: "cursor-expired" };
-			}
-			if (!page || (outcome.exitCode !== CommsExit.OK &&
+			// Expired evidence is a declined observation, not a failure: it
+			// still carries the page's node and cursor.
+			const declined = page?.status === "cursor-expired";
+			if (!page || (!declined && outcome.exitCode !== CommsExit.OK &&
 					outcome.exitCode !== CommsExit.TIMED_OUT)) {
 				return { status: "failed", cursor, nodeId, failed: outcome };
 			}
 			cursor = page.cursor ?? cursor;
 			nodeId = page.nodeId ?? nodeId;
 			// The serving node's own limit bounds a wait that named none.
-			if (deadline === undefined && page.maxWaitMs) {
+			if (!once && deadline === undefined && page.maxWaitMs) {
 				deadline = hold.startedAt + page.maxWaitMs;
 				hold.setDeadline(deadline);
 			}
@@ -203,6 +204,12 @@ export class CommsSessionWaitTool {
 			feed.publish();
 			const ended = CommsSessionWaitTool.ended(page, cursor, nodeId);
 			if (ended) return ended;
+			if (once) {
+				return {
+					status: "timed-out", cursor, nodeId,
+					reason: page.started ? undefined : "not-started",
+				};
+			}
 			if (deadline !== undefined && performance.now() >= deadline) {
 				return {
 					status: "timed-out", cursor, nodeId,
@@ -223,8 +230,10 @@ export class CommsSessionWaitTool {
 				verdict: page.verdict };
 		}
 		if (page.status === "cursor-expired") {
-			return { status: "ended", cursor, nodeId,
-				reason: "cursor-expired" };
+			// Evidence older than the peer retains proves nothing about the
+			// run, so it is an ending of its own rather than a settlement.
+			return { status: "cursor-expired", cursor: page.cursor ?? cursor,
+				nodeId: page.nodeId ?? nodeId, reason: "cursor-expired" };
 		}
 		if (page.outcome) return { status: page.outcome, cursor, nodeId };
 		if (page.status === "timed-out") {

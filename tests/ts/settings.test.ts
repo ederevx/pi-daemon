@@ -54,10 +54,6 @@ const ROW_IDS = [
 	"reloadSignalGraceSeconds",
 	"offload.enabled",
 	"remoteGuard.enabled",
-	"transcriptIndex",
-	"transcriptIndexIntervalSeconds",
-	"transcriptIndexMaxMb",
-	"transcriptIndexMaxLineMb",
 	"transcriptGcAutomatic",
 	"transcriptGcExclusive",
 	"comms.enabled",
@@ -79,10 +75,6 @@ const DEFAULT_LISTING = [
 	"  Reload signal grace (seconds): Wait for an in-session reload signal before typing /reload — current: 2",
 	"  Offload enabled: Enable bash offloading — current: true",
 	"  Remote work guard: Refuse remote shells and remote work; file transfers remain allowed — current: true",
-	"  Conversation index: Keep a .jsonl.idx sidecar so a reader avoids a full parse — current: true",
-	"  Index interval (seconds): Index poll cadence — current: 3",
-	"  Index cap (MiB): Skip or rebuild an index larger than this — current: 4",
-	"  Index line cap (MiB): Longest conversation line to cover — current: 16",
 	"  Automatic conversation cleanup: Run the transcript cleanup pass on the daemon's schedule — current: false",
 	"  Allow unattended deletion: Permit cleanup to delete conversations with no owner present; it neither schedules cleanup nor makes a conversation eligible on its own — current: false",
 	"  Communications enabled: Off disables the receiver, delivery and the acknowledgement gate — current: true",
@@ -193,10 +185,6 @@ test("settings: every row and the full listing are pinned", async () => {
 		["reloadSignalGraceSeconds", "Reload signal grace (seconds)", "Wait for an in-session reload signal before typing /reload", "2", null],
 		["offload.enabled", "Offload enabled", "Enable bash offloading", "true", ["true", "false"]],
 		["remoteGuard.enabled", "Remote work guard", "Refuse remote shells and remote work; file transfers remain allowed", "true", ["true", "false"]],
-		["transcriptIndex", "Conversation index", "Keep a .jsonl.idx sidecar so a reader avoids a full parse", "true", ["true", "false"]],
-		["transcriptIndexIntervalSeconds", "Index interval (seconds)", "Index poll cadence", "3", null],
-		["transcriptIndexMaxMb", "Index cap (MiB)", "Skip or rebuild an index larger than this", "4", null],
-		["transcriptIndexMaxLineMb", "Index line cap (MiB)", "Longest conversation line to cover", "16", null],
 		["transcriptGcAutomatic", "Automatic conversation cleanup", "Run the transcript cleanup pass on the daemon's schedule", "false", ["true", "false"]],
 		["transcriptGcExclusive", "Allow unattended deletion", "Permit cleanup to delete conversations with no owner present; it neither schedules cleanup nor makes a conversation eligible on its own", "false", ["true", "false"]],
 		["comms.enabled", "Communications enabled", "Off disables the receiver, delivery and the acknowledgement gate", "true", ["true", "false"]],
@@ -710,22 +698,24 @@ test("settings: a row that throws on input is reported, not thrown",
 test("settings: the resolver reads environment, stored, default in order",
 	async () => {
 	const spec = {
-		...DAEMON_SETTINGS.find((c) => c.id === "transcriptIndex")!,
+		...DAEMON_SETTINGS.find((c) => c.id === "transcriptGcAutomatic")!,
 		env: [{ name: "PI_SETTINGS_SOURCE_TEST" }],
 	};
 	const resolver = new SettingResolver([spec]);
 	await withEnv({ PI_SETTINGS_SOURCE_TEST: undefined }, () => {
-		assertEq(resolver.resolve(spec.id, () => ({ transcriptIndex: false }))
-			.value, false, "stored value");
-		assertEq(resolver.resolve(spec.id, () => ({})).value, true,
+		assertEq(resolver.resolve(spec.id,
+			() => ({ transcriptGcAutomatic: true }))
+			.value, true, "stored value");
+		assertEq(resolver.resolve(spec.id, () => ({})).value, false,
 			"default value");
-		assertEq(resolver.resolve(spec.id, () => ({ transcriptIndex: "bad" }))
+		assertEq(resolver.resolve(spec.id,
+			() => ({ transcriptGcAutomatic: "bad" }))
 			.pinned, false, "invalid stored falls back");
 	});
 	await withEnv({ PI_SETTINGS_SOURCE_TEST: "" }, () => {
 		const resolved = resolver.resolve(spec.id,
-			() => ({ transcriptIndex: false }));
-		assertEq(resolved.value, false, "an empty environment falls through");
+			() => ({ transcriptGcAutomatic: true }));
+		assertEq(resolved.value, true, "an empty environment falls through");
 		assertEq(resolved.pinned, false, "an empty environment is not pinned");
 	});
 	await withEnv({ PI_SETTINGS_SOURCE_TEST: "false" }, () => {
@@ -735,7 +725,7 @@ test("settings: the resolver reads environment, stored, default in order",
 	});
 	await withEnv({ PI_SETTINGS_SOURCE_TEST: "not-a-boolean" }, () => {
 		assertEq(resolver.resolve(spec.id,
-			() => ({ transcriptIndex: false })).value, false,
+			() => ({ transcriptGcAutomatic: true })).value, true,
 			"invalid environment falls through to stored");
 	});
 });

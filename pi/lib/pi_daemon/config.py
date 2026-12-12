@@ -61,8 +61,6 @@ RANGES = {
     "comms_peer_outbox_records": 0,
     "comms_peer_inbound_records": 0,
     "comms_peer_stderr_bytes": 0,
-    "comms_feed_page_bytes": 0,
-    "comms_feed_text_chars": 0,
     "comms_session_page": 0,
     "session_maintenance_interval": 0.0,
     "transcript_gc_batch": 0,
@@ -114,10 +112,6 @@ class ServiceConfig:
     reload_poll: float = 0.05
     history_limit: int = 4
     session_store_root: str = ""
-    transcript_index: bool = _declared_bool("transcript_index")
-    transcript_index_interval: float = _declared_float("transcript_index_interval")
-    transcript_index_max_bytes: int = _declared_int("transcript_index_max_bytes")
-    transcript_index_max_line: int = _declared_int("transcript_index_max_line")
     # A detached, model-idle session is asked to reap itself after this
     # long; a zero window disables the request, never the session.
     session_reap_idle_hours: float = _declared_float("session_reap_idle_hours")
@@ -153,9 +147,6 @@ class ServiceConfig:
     comms_wait_cap: int = 256
     comms_waits_per_connection: int = 1
     comms_spawn_records: int = 1024
-    comms_feed_page_bytes: int = 16384
-    comms_feed_poll: float = 1.0
-    comms_feed_text_chars: int = 2000
     comms_session_page: int = 50
     comms_session_control: bool = True
     comms_port: int = 0
@@ -207,12 +198,6 @@ class ServiceConfig:
         config = cls(**values)
         _relationships(config)
         return config
-
-    @property
-    def feed_page_bytes(self):
-        """A feed page never outgrows the reply frame it must fit inside."""
-        return min(self.comms_feed_page_bytes,
-                   max(0, self.frame_bytes - self.comms_frame_margin))
 
     def items(self):
         for name in self.__dataclass_fields__:

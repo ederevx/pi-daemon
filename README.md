@@ -1,7 +1,8 @@
 # pi-daemon
 
 Keeps Pi sessions running when terminals disconnect, with automatic
-reattachment, background command tickets, and transcript retrieval.
+reattachment, background command tickets, and a run wait that follows
+another session to its own settlement.
 
 ## What it provides
 
@@ -19,8 +20,11 @@ reattachment, background command tickets, and transcript retrieval.
   roots on its own.
 - **Command offloading** - `bash` becomes a daemon-owned ticket, with
   `daemon_tasks` for result, watch, status, cancel, and remove.
-- **Transcript retrieval** - `transcript_read` serves indexed
-  conversation reads without parsing the whole file.
+- **Run following** - `comms_session_wait` follows a hosted or peer
+  session's own run record until that run settles; a worker posts its
+  progress as reserved-payload mail, which streams into the waiting call
+  without steering it, and its report as ordinary mail, which does steer
+  it; nothing polls or watches a conversation file.
 - **Agent comms** - `pi-comms` and the `comms_*` tools mail another
   agent identity on this node or over a peer link, wait for mail, and
   launch another agent as a hosted session.
@@ -135,10 +139,12 @@ the program, so it precedes the command. Exit codes: 0 ok, 1 usage,
 2 the service declined, 3 the wait timed out, 4 no service
 (nothing was sent), 5 a JSON-RPC error, 6 the token was refused, 7 the
 request may have been acted on (retry with the same `--request-id`). The
-extension exposes the same surface as
-`comms_send`, `comms_wait`, `comms_replay`, `comms_ack`, `comms_spawn`
-and `peers`, behind the `pre_daemon` gate, and shells out to
-`pi-comms --format json` (`PI_COMMS_BIN` overrides the binary).
+extension exposes `comms_send`, `comms_ack`, `comms_spawn` and `peers`,
+behind the `pre_daemon` gate, and shells out to
+`pi-comms --format json` (`PI_COMMS_BIN` overrides the binary). The
+session verbs - `comms_sessions`, `comms_reach`, `comms_input` and
+`comms_session_wait` - are registered by the daemon's own surface over the
+same CLI.
 
 The client finds the service by capability, not by path: it reads the
 `agent-comms` descriptor from the services root (`PI_SERVICES_DIR`,
@@ -171,8 +177,6 @@ pi/
   extensions/pre-delegation.ts # pre_delegation: delegation contract + gate
   extensions/delegation/ # assessment tool, receipt ledger, size band, gate, session registry, reuse gate
   extensions/provision.ts # session-start provisioning reconciliation
-  extensions/transcript.ts # transcript_read: index-backed conversation reads
-  extensions/transcript/ # transcript_read implementation
   extensions/control/    # shared authenticated control client
   extensions/shared/     # text bounds the extensions share
   extensions/sessions.ts # sessions and session_stop registration
@@ -192,7 +196,6 @@ pi/
   lib/pi_rpc_client.py   # pi-rpc/1 socket client: discover, greet, call
   lib/pi_conpty.py       # Windows ConPTY backend
   lib/pi_settings.py     # the piDaemon settings reader
-  lib/pi_transcript.py   # conversation index + read-only body serving
   systemd/pi-daemon.service
 scripts/
   install.sh             # generation install: build, translate, publish
@@ -210,15 +213,11 @@ with the built-in default as the fallback.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it, together with its index sidecar and those records; a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
+| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it, together with those records; a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
 | `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
 | `transcriptGcAutomatic` | `false` | With `transcriptGcExclusive`, sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`; alone it does nothing. |
 | `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates: one no stopped record backs is left to its owner. |
 | `reloadSignalGraceSeconds` | `2` | Wait for an in-session reload signal before typing `/reload`. |
-| `transcriptIndex` | `true` | Keep a positional `.jsonl.idx` sidecar beside each cold conversation so a reader can resolve entry metadata without a full parse. |
-| `transcriptIndexIntervalSeconds` | `3` | Conversation-index poll cadence. |
-| `transcriptIndexMaxMb` | `4` | Reject and rebuild an index larger than this. |
-| `transcriptIndexMaxLineMb` | `16` | Longest conversation line the index will cover. |
 | `comms.enabled` | `true` | The agent-comms receiver, delivery and acknowledgement gate. |
 | `comms.previewChars` | `96` | Length of the collapsed one-line message preview; at least `12`. |
 | `comms.waitUpdateSeconds` | `1` | How often a foreground wait refreshes its tool window. |
@@ -240,10 +239,6 @@ source applies.
 | `sessionReapIdleHours` | `PI_DAEMON_SESSION_REAP_IDLE_HOURS` |
 | `gcIdleHours` | `PI_DAEMON_GC_IDLE_HOURS` |
 | `reloadSignalGraceSeconds` | `PI_DAEMON_RELOAD_GRACE`, `PI_PTYD_RELOAD_SIGNAL_GRACE` |
-| `transcriptIndex` | `PI_DAEMON_TRANSCRIPT_INDEX`, `PI_PTYD_TRANSCRIPT_INDEX` |
-| `transcriptIndexIntervalSeconds` | `PI_DAEMON_TRANSCRIPT_INDEX_INTERVAL`, `PI_PTYD_TRANSCRIPT_INDEX_INTERVAL` |
-| `transcriptIndexMaxMb` | `PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES` (bytes), `PI_PTYD_TRANSCRIPT_INDEX_MAX_MB` |
-| `transcriptIndexMaxLineMb` | `PI_DAEMON_TRANSCRIPT_INDEX_MAX_LINE` (bytes), `PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB` |
 | `transcriptGcAutomatic` | `PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC` |
 | `transcriptGcExclusive` | `PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE` |
 | `offload.enabled` | `PI_OFFLOAD` (any value but `off` enables) |
@@ -363,9 +358,21 @@ sessions are never purged. Deleting a conversation is the GC's job.
   user unit where it exists, stop and start the daemon on Windows, and on a
   POSIX host without the unit restart it yourself. The registry is kept
   throughout and a hosted session resumes when it is attached again.
-- **`transcript_read`** - read the current or a named conversation
-  through the daemon's positional index (`stat`, `path`, `entries`,
-  `tree`, `range`); read-only, nothing appended.
+- **`comms_session_wait`** - follow one hosted or peer session until its
+  run settles: the tool holds on that session's run record (not on a
+  conversation file) and answers `settled`, `aborted`, `ended` or
+  `cursor-expired` with the latest state, the elapsed time and a cursor
+  another call continues from. `cursor-expired` says the requested run's
+  completion is no longer retained, so its outcome is unknown - the peer
+  may still be running. `timeoutMs` bounds the whole call and answers
+  `timed-out` with what it last saw; `0` takes exactly one observation.
+  A caller abort or a queued message answers `detached` and takes nothing
+  from the run, which keeps going either way.
+- **Progress mail** - a worker reports progress with the reserved payload
+  `{"type": "pi-agent-comms-progress", "version": 1, "text": "..."}` under
+  `kind: progress`, sent with `comms_send`. It streams into any wait
+  watching that peer and never steers, so a followed session needs no file
+  watcher; anything else under `kind: progress` is ordinary mail.
 - **Reload** - `pi-rc extensions-reload` reloads every eligible idle
   hosted session in place, once; a busy session is skipped and stays
   owed nothing, so run it again when the session is idle, and a session

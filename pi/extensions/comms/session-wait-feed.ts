@@ -39,6 +39,7 @@ export class SessionWaitFeed {
 		private readonly peer: string,
 		private readonly started = performance.now(),
 		private readonly lineChars = 200,
+		private readonly initialNodeId?: string,
 	) {}
 
 	/** Add one observation: its state, when it is news. The first one
@@ -57,25 +58,28 @@ export class SessionWaitFeed {
 		this.push(`${page.state}${page.origin ? ` (${page.origin})` : ""}`);
 	}
 
-	/** Whether one progress line names the peer this wait follows. A node
-	 *  is checked only once the first observation named it, so a remote
-	 *  alias is filtered by its canonical node rather than the alias. */
+	/** Whether one progress line names the peer this wait follows. The node
+	 *  comes from the first observation, or from the cursor a continuation
+	 *  was given, so a remote alias is filtered by its canonical node rather
+	 *  than the alias. */
 	accepts(notice: CommsProgressNotice): boolean {
 		if (notice.from.agentId !== this.peer) return false;
-		const node = this.latest?.nodeId;
+		const node = this.nodeId;
 		return !notice.from.nodeId || !node || notice.from.nodeId === node;
 	}
 
-	/** Add one progress line the peer sent. Until the first observation
-	 *  names the serving node, the line waits as one of a bounded set of
-	 *  candidates. */
+	/** Add one progress line the peer sent. Without a node to check it
+	 *  against, the line waits as one of a bounded set of candidates: an
+	 *  unverified line is never shown. */
 	notice(notice: CommsProgressNotice): void {
-		if (this.latest === undefined &&
-				this.candidates.length < SessionWaitFeed.CANDIDATE_LINES) {
+		if (!this.nodeId) {
 			this.candidates.push(notice);
+			if (this.candidates.length > SessionWaitFeed.CANDIDATE_LINES) {
+				this.candidates.shift();
+			}
 			return;
 		}
-		this.push(notice.text);
+		if (this.accepts(notice)) this.push(notice.text);
 	}
 
 	/** The state the run last published, as the result names it. */
@@ -95,7 +99,7 @@ export class SessionWaitFeed {
 
 	/** The node that answered, as the remote-node filter needs it. */
 	get nodeId(): string | undefined {
-		return this.latest?.nodeId;
+		return this.latest?.nodeId ?? this.initialNodeId;
 	}
 
 	/** Deliver the newest lines, once, when they changed. */
@@ -120,7 +124,7 @@ export class SessionWaitFeed {
 	result(result: SessionWaitResult, maxChars: number): string {
 		const head = `${result.name} ${result.status} after ` +
 			`${Math.round(result.waitedMs / 1000)}s.`;
-		const tail = SessionWaitFeed.sentence(result, this.lines.length);
+		const tail = SessionWaitFeed.sentence(result);
 		const body = this.lines.slice(-SessionWaitFeed.LIVE_LINES);
 		const trailer = result.cursor
 			? [`cursor: ${JSON.stringify(result.cursor)}`] : [];
@@ -145,7 +149,7 @@ export class SessionWaitFeed {
 	}
 
 	/** What the result line says about the state the run ended in. */
-	private static sentence(result: SessionWaitResult, read: number): string {
+	private static sentence(result: SessionWaitResult): string {
 		if (result.status === "timed-out") {
 			return result.reason === "not-started"
 				? "The run had not started; the peer is still idle."
@@ -162,11 +166,14 @@ export class SessionWaitFeed {
 			return `The run ended: ${result.reason ?? "unknown"}` +
 				(result.verdict ? ` (${result.verdict})` : "") + ".";
 		}
-		if (result.status === "aborted") {
-			return "The run aborted before it ended; the peer is idle.";
+		if (result.status === "cursor-expired") {
+			return "The requested run's completion is no longer retained. " +
+				"Its outcome is unknown.";
 		}
-		return `The peer is idle after reading ${read} line` +
-			`${read === 1 ? "" : "s"}. No worker report is implied; its own ` +
-			"message is the report.";
+		if (result.status === "aborted") {
+			return "The observed run was aborted.";
+		}
+		return "The observed run settled. No worker report is implied; " +
+			"its own message is the report.";
 	}
 }

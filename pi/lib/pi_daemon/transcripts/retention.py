@@ -2,9 +2,9 @@
 
 A conversation is a file and nothing else here: one that a stopped record
 backs, whose window has passed, and that no run holds is deleted, together
-with the sidecar the index kept for it and the records it backed. Age is the
-file's own modification time, the one clock a stopped conversation still
-moves.
+with the legacy sidecar an older release kept for it and the records it
+backed. Age is the file's own modification time, the one clock a stopped
+conversation still moves.
 """
 
 import os
@@ -27,9 +27,9 @@ class TranscriptRetention:
     daemon never hosted is left for its owner to account for.
     """
 
-    def __init__(self, index, catalog, root, live_files, collect, prune_records,
-                 owns, hours, batch=32, interval=0.0):
-        self._index = index
+    def __init__(self, files, catalog, root, live_files, collect,
+                 prune_records, owns, hours, batch=32, interval=0.0):
+        self._files = files
         self._catalog = catalog
         self._root = root
         self._live_files = live_files
@@ -156,10 +156,10 @@ class TranscriptRetention:
     def _remove(self, entry, now_ns):
         """Delete one reviewed conversation, or keep what no longer matches.
 
-        The conversation's own index lock is the outer one and the session
-        store's is the inner: a sidecar rebuild cannot interleave with the
-        removal, and the store's last holder check covers the unlink, so a
-        reservation published meanwhile keeps its conversation.
+        The conversation's own lock is the outer one and the session
+        store's is the inner: two removals cannot interleave, and the
+        store's last holder check covers the unlink, so a reservation
+        published meanwhile keeps its conversation.
         """
         path = entry.get("path")
         names = _split(path)
@@ -168,7 +168,7 @@ class TranscriptRetention:
         slug, name = names
         file = os.path.join(self._root, slug, name)
         try:
-            with self._index.hold(file):
+            with self._files.hold(file):
                 taken = self._collect([file],
                                       lambda files: self._take(slug, name,
                                                                entry, now_ns)
@@ -212,7 +212,7 @@ class TranscriptRetention:
                 return []
         finally:
             os.close(directory)
-        self._index.forget(file)
+        self._files.forget(file)
         return [file]
 
     def _window_ns(self):
@@ -223,7 +223,7 @@ class TranscriptRetention:
         a regular file in the store, reached without a symlink."""
         if os.path.islink(file) or os.path.islink(os.path.dirname(file)):
             return False
-        return self._index.owns(file) and self._relative(file) is not None
+        return self._files.owns(file) and self._relative(file) is not None
 
     def _relative(self, file):
         if not self._root:

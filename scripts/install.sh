@@ -128,7 +128,7 @@ fi
 # sources and `--sources` (which the provisioner compares) all read it, so a
 # module added to the package can never go unnoticed.
 
-seam_modules=(pi_platform.py pi_conpty.py pi_settings.py pi_transcript.py
+seam_modules=(pi_platform.py pi_conpty.py pi_settings.py
               pi_services.py pi_rpc_client.py)
 
 # A tree this repo installs whole: the files it tracks, so a scratch file is

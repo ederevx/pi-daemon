@@ -91,25 +91,25 @@ class ConfigTests(unittest.TestCase):
                                    ("true", True), ("1", True),
                                    (" FALSE ", False)):
             loaded = ServiceConfig.load(environ={
-                "PI_DAEMON_TRANSCRIPT_INDEX": spelling})
-            self.assertIs(loaded.transcript_index, expected, spelling)
+                "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC": spelling})
+            self.assertIs(loaded.transcript_gc_automatic, expected, spelling)
         misspelled = ServiceConfig.load(environ={
-            "PI_DAEMON_TRANSCRIPT_INDEX": "banana"})
-        self.assertIs(misspelled.transcript_index, True)
+            "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC": "banana"})
+        self.assertIs(misspelled.transcript_gc_automatic,
+                      ServiceConfig().transcript_gc_automatic)
 
     def test_a_json_boolean_is_a_flag_value(self):
         directory = tempfile.mkdtemp(dir=SCRATCH)
         settings = os.path.join(directory, "settings.json")
         with open(settings, "w", encoding="utf-8") as handle:
-            json.dump({"piDaemon": {"transcriptIndex": False},
-                       "daemon": {"transcript_index": True}}, handle)
+            json.dump({"piDaemon": {"transcriptGcAutomatic": True}}, handle)
         environ = {"PI_CODING_AGENT_DIR": directory}
-        self.assertIs(ServiceConfig.load(settings, environ=environ)
-                      .transcript_index, False)
+        self.assertTrue(ServiceConfig.load(settings, environ=environ)
+                        .transcript_gc_automatic)
         beaten = ServiceConfig.load(settings, environ={
             "PI_CODING_AGENT_DIR": directory,
-            "PI_DAEMON_TRANSCRIPT_INDEX": "true"})
-        self.assertIs(beaten.transcript_index, True)
+            "PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC": "false"})
+        self.assertFalse(beaten.transcript_gc_automatic)
 
     def test_a_root_that_names_nothing_is_refused_before_startup(self):
         base = tempfile.mkdtemp(dir=SCRATCH)
@@ -144,14 +144,12 @@ class ConfigTests(unittest.TestCase):
         with open(os.path.join(agent, "settings.json"), "w",
                   encoding="utf-8") as handle:
             json.dump({"piDaemon": {"gcIdleHours": 12,
-                                    "transcriptIndexMaxMb": 8,
                                     "reloadSignalGraceSeconds": 7,
-                                    "transcriptIndex": False}}, handle)
+                                    "transcriptGcExclusive": True}}, handle)
         loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
         self.assertEqual(loaded.gc_idle_hours, 12.0)
-        self.assertEqual(loaded.transcript_index_max_bytes, 8 * 1048576)
         self.assertEqual(loaded.reload_grace, 7.0)
-        self.assertIs(loaded.transcript_index, False)
+        self.assertIs(loaded.transcript_gc_exclusive, True)
         pinned = ServiceConfig.load(environ={
             "PI_CODING_AGENT_DIR": agent,
             "PI_DAEMON_GC_IDLE_HOURS": "3",
@@ -199,8 +197,7 @@ class ConfigTests(unittest.TestCase):
         ).session_maintenance_interval,
             ServiceConfig().session_maintenance_interval)
 
-    def test_an_unwritten_size_row_keeps_its_byte_default(self) -> None:
-        """The default is already bytes; a missing row must not scale it."""
+    def test_an_unwritten_row_keeps_its_default(self) -> None:
         base = tempfile.mkdtemp(dir=SCRATCH)
         agent = os.path.join(base, "agent")
         os.makedirs(agent)
@@ -209,27 +206,9 @@ class ConfigTests(unittest.TestCase):
             json.dump({"piDaemon": {}}, handle)
         loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
         default = ServiceConfig()
-        self.assertEqual(loaded.transcript_index_max_bytes,
-                         default.transcript_index_max_bytes)
-        self.assertEqual(loaded.transcript_index_max_line,
-                         default.transcript_index_max_line)
-        self.assertEqual(loaded.transcript_index, default.transcript_index)
+        self.assertEqual(loaded.transcript_gc_automatic,
+                         default.transcript_gc_automatic)
         self.assertEqual(loaded.reload_grace, default.reload_grace)
-
-    def test_a_fractional_megabyte_row_is_refused(self) -> None:
-        base = tempfile.mkdtemp(dir=SCRATCH)
-        agent = os.path.join(base, "agent")
-        os.makedirs(agent)
-        with open(os.path.join(agent, "settings.json"), "w",
-                  encoding="utf-8") as handle:
-            json.dump({"piDaemon": {"transcriptIndexMaxMb": 1.5}}, handle)
-        loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
-        self.assertEqual(loaded.transcript_index_max_bytes,
-                         ServiceConfig().transcript_index_max_bytes)
-        exact = ServiceConfig.load(environ={
-            "PI_CODING_AGENT_DIR": agent,
-            "PI_DAEMON_TRANSCRIPT_INDEX_MAX_BYTES": "1572864"})
-        self.assertEqual(exact.transcript_index_max_bytes, 1572864)
 
     def test_a_rejected_alias_falls_through_to_the_settings_value(self) -> None:
         base = tempfile.mkdtemp(dir=SCRATCH)
@@ -254,13 +233,10 @@ class ConfigTests(unittest.TestCase):
         os.makedirs(agent)
         with open(os.path.join(agent, "settings.json"), "w",
                   encoding="utf-8") as handle:
-            json.dump({"piDaemon": {"gcIdleHours": True,
-                                    "transcriptIndexMaxMb": True}}, handle)
+            json.dump({"piDaemon": {"gcIdleHours": True}}, handle)
         loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
         default = ServiceConfig()
         self.assertEqual(loaded.gc_idle_hours, default.gc_idle_hours)
-        self.assertEqual(loaded.transcript_index_max_bytes,
-                         default.transcript_index_max_bytes)
 
     def test_invalid_values_fall_through_and_zero_is_kept(self):
         loaded = ServiceConfig.load(environ={
@@ -873,17 +849,11 @@ class EndpointTests(unittest.TestCase):
                          '"message":{"role":"user","content":"hi"}}\n')
         return path
 
-    def test_a_transcript_verb_answers_over_the_wire(self):
+    def test_a_retired_transcript_verb_is_bad_request(self):
         path = self.conversation()
-        opened = self.talk({"cmd": "transcript-open", "file": path})
-        self.assertTrue(opened.get("ok"), opened)
-        stat = self.talk({"cmd": "transcript-stat",
-                          "transcriptId": opened["transcriptId"]})
-        self.assertTrue(stat.get("ok"), stat)
-        self.assertEqual(stat["sessionId"], "e2e-sess")
-        missing = self.talk({"cmd": "transcript-stat",
-                             "transcriptId": "t-nope"})
-        self.assertEqual(missing["error"], "no-such-transcript")
+        reply = self.talk({"cmd": "transcript-open", "file": path})
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"], "bad-request")
 
     def test_a_held_handover_keeps_serving_until_its_client_leaves(self):
         directory = tempfile.mkdtemp(dir=SCRATCH)
@@ -949,8 +919,7 @@ class EndpointTests(unittest.TestCase):
         self.assertTrue(self.greeting["ok"])
         self.assertEqual(self.greeting["srv"], "pi-daemon")
         self.assertEqual(self.greeting["proto"], 1)
-        self.assertEqual(self.greeting["index"], 1)
-        self.assertEqual(self.greeting["caps"], ["transcript.v1"])
+        self.assertEqual(self.greeting["caps"], [])
 
     def test_a_malformed_hello_is_bad_handshake(self):
         connection = socket.create_connection(

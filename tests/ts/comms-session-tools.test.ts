@@ -262,7 +262,8 @@ test("comms_session_wait: the run's completion settles the wait", async () => {
 		const text = result.content[0].text as string;
 		assert(text.includes("pi-a settled"), "the status line");
 		assert(text.includes("busy"), "the state it held in");
-		assert(text.includes("The peer is idle"), "what idle proves");
+		assert(text.includes("The observed run settled"),
+			"the requested run is what settled");
 		assert(text.includes("No worker report is implied"),
 			"silence is not a report");
 		assertEq(result.structuredContent.state, "idle", "the last state");
@@ -331,10 +332,105 @@ test("comms_session_wait: a stale cursor is reported, not attributed", async () 
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait",
 			{ name: "pi-a", cursor: cursorAt(1, 1, 1) });
-		assertEq(result.structuredContent.status, "ended", "ended");
+		assertEq(result.structuredContent.status, "cursor-expired",
+			"its own ending, never a settlement");
 		assertEq(result.structuredContent.reason, "cursor-expired",
 			"named as a stale cursor");
 	});
+});
+
+test("comms_session_wait: a continuation streams progress before its first answer", async () => {
+	const busy = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 5),
+		maxWaitMs: 60000 };
+	const idle = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "settled",
+		cursor: cursorAt(1, 6) };
+	const env = invocation(undefined, 0, {
+		...scripted({ page: busy }, { page: idle }), STUB_DELAY: "0.4" });
+	const seen: string[] = [];
+	const progress = new CommsProgressFeed();
+	await withEnv(env, async () => {
+		const waited = call("comms_session_wait",
+			{ name: "pi-a", cursor: cursorAt(1, 4) },
+			{ waitUpdateMs: 20, previewChars: 80,
+				subscribeProgress: (listener: unknown) =>
+					progress.subscribe(listener as never) },
+			{ onUpdate: (update) => seen.push(update.content[0].text) });
+		setTimeout(() => progress.publish({ messageId: "m1",
+			from: { agentId: "pi-a", nodeId: "node-a" },
+			text: "the migration checks passed" }), 120);
+		await waited;
+		assert(seen.some((text) =>
+			text.includes("the migration checks passed")),
+			"the line reached the window while the first hold was out");
+	});
+});
+
+test("comms_session_wait: early notices never bypass the node filter", async () => {
+	const busy = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 5),
+		maxWaitMs: 60000 };
+	const idle = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "idle", origin: "settled", started: true, outcome: "settled",
+		cursor: cursorAt(1, 6) };
+	const env = invocation(undefined, 0, {
+		...scripted({ page: busy }, { page: idle }), STUB_DELAY: "0.3" });
+	const seen: string[] = [];
+	const progress = new CommsProgressFeed();
+	await withEnv(env, async () => {
+		const waited = call("comms_session_wait", { name: "pi-a" },
+			{ waitUpdateMs: 20, previewChars: 80,
+				subscribeProgress: (listener: unknown) =>
+					progress.subscribe(listener as never) },
+			{ onUpdate: (update) => seen.push(update.content[0].text) });
+		setTimeout(() => {
+			for (let index = 0; index < 12; index++) {
+				progress.publish({ messageId: `m${index}`,
+					from: { agentId: "pi-a", nodeId: "node-b" },
+					text: `stranger ${index}` });
+			}
+		}, 100);
+		await waited;
+		assert(!seen.some((text) => text.includes("stranger")),
+			"a line no serving node vouches for is never shown");
+	});
+});
+
+test("comms_session_wait: zero takes exactly one observation", async () => {
+	const busy = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 5),
+		maxWaitMs: 60000 };
+	const env = invocation(undefined, 0,
+		{ ...scripted({ page: busy }), STUB_DELAY: "0.1" });
+	await withEnv(env, async () => {
+		const result = await call("comms_session_wait",
+			{ name: "pi-a", timeoutMs: 0 });
+		assertEq(recorded(env.STUB_LOG).length, 1, "one request, not a loop");
+		assertEq(result.structuredContent.status, "timed-out",
+			"a one-shot look is a timeout, never a settlement");
+		assertEq(JSON.stringify(result.structuredContent.cursor),
+			JSON.stringify(cursorAt(1, 5)), "its cursor continues the wait");
+	});
+});
+
+test("SessionWaitFeed: the result names the run, not the peer's idleness", () => {
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, 200,
+		"node-a");
+	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true });
+	const settled = feed.result({
+		status: "settled", name: "pi-a", started: true, waitedMs: 3000,
+	}, 2000);
+	assert(settled.includes("The observed run settled."),
+		"the requested run is the subject");
+	assert(!settled.includes("peer is idle"),
+		"a later busy publication is not reported as idleness");
+	const aborted = feed.result({
+		status: "aborted", name: "pi-a", started: true, waitedMs: 3000,
+	}, 2000);
+	assert(aborted.includes("The observed run was aborted."),
+		"an abort is the run's own verdict");
 });
 
 test("comms_session_wait: state and progress stream to the window while it holds", async () => {
@@ -472,7 +568,8 @@ test("comms_session_wait: a refusal is one tool error naming the exit", async ()
 test("SessionWaitFeed: the streamed snapshot keeps the newest lines", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", performance.now(), 40);
+		(text) => delivered.push(text), "pi-a", performance.now(), 40,
+		"node-a");
 	for (let index = 0; index < 60; index++) {
 		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
 			text: `line ${index}` });
@@ -502,7 +599,8 @@ test("SessionWaitFeed: one line is clipped, not kept whole", () => {
 });
 
 test("SessionWaitFeed: the result fits the bound it is given", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, 200);
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, 200,
+		"node-a");
 	for (let index = 0; index < 20; index++) {
 		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
 			text: `line ${index} ${"y".repeat(120)}` });

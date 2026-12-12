@@ -14,7 +14,7 @@
  * id this session cannot show it received. An operator's `/comms-release`
  * settles every remaining id as released, which opens the gate without
  * claiming a service acknowledgement. Until then, one `tool_call` gate
- * blocks every tool except `comms_ack` and `comms_replay` — the call the
+ * blocks every tool except `comms_ack` — the call the
  * ack's own report names for an id this session never received —
  * `pre_daemon`, and any tool another extension declares as its own
  * prerequisite's escape (see guards/tool-gate-escapes.ts) — the
