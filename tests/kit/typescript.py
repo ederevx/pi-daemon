@@ -37,6 +37,10 @@ class TypeScriptSuite:
                  worker=None):
         self.root = os.path.abspath(root)
         self.harness = os.path.abspath(harness)
+        # The files live beside their harness, which is not the working
+        # directory a case may read: a suite in tests/ts runs from the
+        # repository root, as it always has.
+        self.directory = os.path.dirname(self.harness)
         self.timeout_seconds = timeout_seconds
         self.executable = executable or shutil.which("node")
         self.worker = os.path.abspath(
@@ -61,7 +65,8 @@ class TypeScriptSuite:
             jobs.append(result.Job(
                 index=start + offset, name=name,
                 command=(self.executable,) + FLAGS + (
-                    self.worker, self.harness, os.path.join(self.root, name)),
+                    self.worker, self.harness,
+                    os.path.join(self.directory, name)),
                 cwd=self.root, timeout_seconds=self.timeout_seconds,
                 kind=result.TYPESCRIPT))
         return tuple(jobs)

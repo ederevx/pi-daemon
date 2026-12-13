@@ -30,6 +30,10 @@ SKIP_KINDS = (BLOCKED, UNSUPPORTED)
 # The one name through which a worker learns where to write its document.
 RESULT_VARIABLE = "PI_TEST_RESULT_FILE"
 
+# The status a structured worker exits with when it could not run a suite
+# at all: no document, and an infrastructure failure rather than a verdict.
+UNRUNNABLE = 2
+
 
 @dataclass(frozen=True)
 class Job:

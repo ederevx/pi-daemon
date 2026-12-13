@@ -24,12 +24,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "pi", "lib"))
 
+from kit import verify  # noqa: E402
+
+# A copy that is not the published one must stop here, before any module
+# of the scheduler or any case fixture is imported.
+verify.verify(os.path.join(HERE, "kit"))
+
 import isolation  # noqa: E402
 import pi_platform  # noqa: E402
 import publish_kit  # noqa: E402
 from kit import (capacity, configuration, environment, manifest, pool,  # noqa: E402
-                 process, process_containment, result, typescript, verify,
-                 windows)
+                 process, process_containment, result, typescript, windows)
 
 POSIX = os.name == "posix"
 
@@ -779,18 +784,24 @@ class ResultTest(PoolFixture):
 HARNESS_TS = """
 type Case = { name: string; fn: () => void | Promise<void> };
 type Skipped = { name: string; reason: string; kind: "unsupported"; executed: boolean };
+type Report = { ran: number; passed: number; failed: string[]; skipped: Skipped[] };
 
-const cases: Case[] = [];
-const skipped: Skipped[] = [];
+class Registry {
+	private readonly cases: Case[] = [];
+	private readonly skipped: Skipped[] = [];
 
-export const registry = {
-	register(name: string, fn: () => void | Promise<void>) {
-		cases.push({ name, fn });
-	},
-	async runAll() {
+	register(name: string, fn: () => void | Promise<void>): void {
+		this.cases.push({ name, fn });
+	}
+
+	unsupported(name: string, reason: string): void {
+		this.skipped.push({ name, reason, kind: "unsupported", executed: false });
+	}
+
+	async runAll(): Promise<Report> {
 		let passed = 0;
 		const failed: string[] = [];
-		for (const one of cases) {
+		for (const one of this.cases) {
 			try {
 				await one.fn();
 				passed += 1;
@@ -798,17 +809,19 @@ export const registry = {
 				failed.push(one.name);
 			}
 		}
-		const executed = skipped.filter((entry) => entry.executed).length;
-		return { ran: passed + failed.length + executed, passed, failed, skipped };
-	},
-};
+		const executed = this.skipped.filter((entry) => entry.executed).length;
+		return { ran: passed + failed.length + executed, passed, failed, skipped: this.skipped };
+	}
+}
+
+export const registry = new Registry();
 
 export function test(name: string, fn: () => void | Promise<void>) {
 	registry.register(name, fn);
 }
 
 export function testUnsupported(name: string, reason: string) {
-	skipped.push({ name, reason, kind: "unsupported", executed: false });
+	registry.unsupported(name, reason);
 }
 
 export function cleanupScratch() {}
@@ -831,6 +844,23 @@ test("fails on purpose", () => {
 testUnsupported("needs another platform", "not on this host");
 """
 
+# The first case waits on an unref'd timer and the second never settles:
+# only the worker's referenced port keeps the process alive long enough
+# for the timer to fire, and only the supervisor's deadline ends the rest.
+WAITING_TS = """
+import { test } from "./harness.ts";
+
+test("waits on an unref'd timer", async () => {
+	await new Promise((resolve) => setTimeout(resolve, 300).unref());
+});
+"""
+
+HANGING_TS = """
+import { test } from "./harness.ts";
+
+test("never settles", () => new Promise(() => undefined));
+"""
+
 # A registry that reports nothing has reported no suite.
 EMPTY_HARNESS_TS = """
 export const registry = {
@@ -842,6 +872,18 @@ export const registry = {
 
 EMPTY_SPEC_TS = """
 export {};
+"""
+
+# The file lives in tests/ts and still runs from the repository root: the
+# working directory is the child's, and the log proves what it was.
+CWD_TS = """
+import { test } from "./harness.ts";
+
+console.log("cwd=" + process.cwd());
+
+test("knows its working directory", () => {
+	if (process.cwd().length === 0) throw new Error("no cwd");
+});
 """
 
 # A sibling import proves the module is loaded from its own directory, as
@@ -884,6 +926,91 @@ class Fixture(unittest.TestCase):
 
 UNITTEST_BROKEN = """
 import no_such_sibling_at_all  # noqa: F401
+"""
+
+# Two failed subtests are one failing case, and the pass beside it keeps
+# its credit: subtracting callbacks would report a negative total.
+UNITTEST_SUBTESTS = """
+import unittest
+
+
+class Fixture(unittest.TestCase):
+    def test_passes(self):
+        self.assertTrue(True)
+
+    def test_examples(self):
+        for value in (1, 2):
+            with self.subTest(value=value):
+                self.fail("deliberate %d" % value)
+"""
+
+UNITTEST_SETUP_CLASS = """
+import unittest
+
+
+class Fixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise RuntimeError("class fixture broke")
+
+    def test_never_runs(self):
+        pass
+"""
+
+UNITTEST_SETUP_MODULE = """
+import unittest
+
+
+def setUpModule():
+    raise RuntimeError("module fixture broke")
+
+
+class Fixture(unittest.TestCase):
+    def test_never_runs(self):
+        pass
+"""
+
+# A teardown error belongs to the case that ran, not to a second one.
+UNITTEST_TEARDOWN = """
+import unittest
+
+
+class Fixture(unittest.TestCase):
+    def tearDown(self):
+        raise RuntimeError("teardown broke")
+
+    def test_would_pass(self):
+        pass
+"""
+
+UNITTEST_CLASS_SKIP = """
+import unittest
+
+
+@unittest.skip("not on this host")
+class Fixture(unittest.TestCase):
+    def test_skipped(self):
+        pass
+
+    def test_also_skipped(self):
+        pass
+"""
+
+UNITTEST_MODULE_SKIP = """
+import unittest
+
+raise unittest.SkipTest("needs a peer this host does not have")
+"""
+
+BOOTSTRAP = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+
+from kit import verify
+
+verify.verify(sys.argv[1])
+print("started")
 """
 
 
@@ -946,6 +1073,47 @@ class TypeScriptSuiteTest(PoolFixture):
         with self.assertRaisesRegex(ValueError, "declared no cases"):
             result.read_result(outcomes[0])
 
+    def test_files_come_from_the_harness_directory_not_the_working_one(self):
+        if not self.node:
+            self.skipTest("this host has no node")
+        root = os.path.join(self.scratch, "repo")
+        inner = os.path.join(root, "tests", "ts")
+        os.makedirs(inner)
+        harness = self.write(os.path.join("repo", "tests", "ts", "harness.ts"),
+                             HARNESS_TS)
+        self.write(os.path.join("repo", "tests", "ts", "cwd.test.ts"), CWD_TS)
+        jobs = typescript.TypeScriptSuite(
+            root, harness, 120.0, executable=self.node).jobs(("cwd.test.ts",))
+        self.assertEqual(jobs[0].cwd, os.path.abspath(root))
+        self.assertEqual(jobs[0].command[-1], os.path.join(inner, "cwd.test.ts"))
+        _, outcomes = self.run_pool(jobs)
+        with open(outcomes[0].log_path, encoding="utf-8") as handle:
+            self.assertIn("cwd=" + os.path.abspath(root), handle.read())
+        self.assertEqual(result.read_result(outcomes[0]).passed, 1)
+
+    def test_a_case_waiting_on_an_unrefd_timer_still_reports(self):
+        if not self.node:
+            self.skipTest("this host has no node")
+        harness = self.write("harness.ts", HARNESS_TS)
+        self.write("wait.test.ts", WAITING_TS)
+        _, outcomes = self.run_pool(self.suite(harness).jobs(("wait.test.ts",)))
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (1, 1))
+
+    def test_a_case_that_never_settles_is_ended_by_the_deadline(self):
+        if not self.node:
+            self.skipTest("this host has no node")
+        harness = self.write("harness.ts", HARNESS_TS)
+        self.write("hang.test.ts", HANGING_TS)
+        jobs = typescript.TypeScriptSuite(
+            self.scratch, harness, 1.5,
+            executable=self.node).jobs(("hang.test.ts",))
+        _, outcomes = self.run_pool(jobs)
+        self.assertTrue(outcomes[0].failed)
+        self.assertIn("deadline", outcomes[0].error)
+        with self.assertRaises(ValueError):
+            result.read_result(outcomes[0])
+
     def test_a_worker_refuses_without_a_result_path(self):
         if not self.node:
             self.skipTest("this host has no node")
@@ -1001,12 +1169,91 @@ class UnittestWorkerTest(PoolFixture):
         self.assertIn("test_unexpected", suite.failed[0])
         self.assertEqual(suite.skipped, ())
 
-    def test_a_module_that_cannot_import_writes_nothing(self):
+    def log_text(self, outcome):
+        with open(outcome.log_path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_a_module_that_cannot_import_exits_unrunnable(self):
         self.write("test_broken.py", UNITTEST_BROKEN)
         _, outcomes = self.run_pool([self.job("test_broken.py")])
-        self.assertNotEqual(outcomes[0].returncode, 0)
+        self.assertEqual(outcomes[0].returncode, result.UNRUNNABLE)
+        self.assertIn("no_such_sibling_at_all", self.log_text(outcomes[0]))
         with self.assertRaisesRegex(ValueError, "no result document"):
             result.read_result(outcomes[0])
+
+    def test_two_failed_subtests_fail_one_started_case(self):
+        self.write("test_subtests.py", UNITTEST_SUBTESTS)
+        _, outcomes = self.run_pool([self.job("test_subtests.py")])
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (2, 1))
+        self.assertEqual(len(suite.failed), 1)
+        self.assertIn("test_examples", suite.failed[0])
+        # Both subtest diagnostics stay in the native log.
+        log = self.log_text(outcomes[0])
+        self.assertIn("deliberate 1", log)
+        self.assertIn("deliberate 2", log)
+
+    def test_a_class_fixture_error_is_an_infrastructure_failure(self):
+        self.write("test_setupclass.py", UNITTEST_SETUP_CLASS)
+        _, outcomes = self.run_pool([self.job("test_setupclass.py")])
+        self.assertEqual(outcomes[0].returncode, result.UNRUNNABLE)
+        self.assertIn("class fixture broke", self.log_text(outcomes[0]))
+        with self.assertRaisesRegex(ValueError, "no result document"):
+            result.read_result(outcomes[0])
+
+    def test_a_module_fixture_error_is_an_infrastructure_failure(self):
+        self.write("test_setupmodule.py", UNITTEST_SETUP_MODULE)
+        _, outcomes = self.run_pool([self.job("test_setupmodule.py")])
+        self.assertEqual(outcomes[0].returncode, result.UNRUNNABLE)
+        self.assertIn("module fixture broke", self.log_text(outcomes[0]))
+
+    def test_a_teardown_error_is_not_a_second_executed_case(self):
+        self.write("test_teardown.py", UNITTEST_TEARDOWN)
+        _, outcomes = self.run_pool([self.job("test_teardown.py")])
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (1, 0))
+        self.assertEqual(len(suite.failed), 1)
+
+    def test_a_skipped_class_keeps_unittest_skip_semantics(self):
+        self.write("test_classskip.py", UNITTEST_CLASS_SKIP)
+        _, outcomes = self.run_pool([self.job("test_classskip.py")])
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (2, 0))
+        self.assertEqual(suite.failed, ())
+        self.assertEqual([entry.executed for entry in suite.skipped],
+                         [True, True])
+
+    def test_a_module_that_skips_itself_reports_an_unexecuted_skip(self):
+        self.write("test_moduleskip.py", UNITTEST_MODULE_SKIP)
+        _, outcomes = self.run_pool([self.job("test_moduleskip.py")])
+        self.assertEqual(outcomes[0].returncode, 0)
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (0, 0))
+        self.assertEqual([entry.executed for entry in suite.skipped], [False])
+
+
+class BootstrapTest(PoolFixture):
+    """A copy that is not the published one stops before any case runs."""
+
+    def test_a_damaged_copy_stops_before_the_suite_starts(self):
+        payload = os.path.join(self.scratch, "kit")
+        os.makedirs(payload)
+        for name in sorted(os.listdir(os.path.join(HERE, "kit"))):
+            source = os.path.join(HERE, "kit", name)
+            if os.path.isfile(source) and not os.path.islink(source):
+                shutil.copy(source, os.path.join(payload, name))
+        publish_kit.publish(payload)
+        with open(os.path.join(payload, "pool.py"), "a",
+                  encoding="utf-8") as handle:
+            handle.write("# drift\n")
+        _, outcomes = self.run_pool(
+            [self.job(0, "bootstrap", BOOTSTRAP, payload)])
+        self.assertNotEqual(outcomes[0].returncode, 0)
+        text = ""
+        with open(outcomes[0].log_path, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("started", text)
+        self.assertIn("KitDamaged", text)
 
 
 class ManifestTest(unittest.TestCase):
