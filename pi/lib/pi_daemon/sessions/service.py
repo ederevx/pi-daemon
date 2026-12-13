@@ -83,6 +83,10 @@ class SessionService:
     def live_files(self):
         return self._store.live_files()
 
+    def held_identities(self, env_key):
+        """The identities live runs hold, for the caller that names them."""
+        return self._store.held_identities(env_key)
+
     def held_files(self):
         return self._store.held_files()
 

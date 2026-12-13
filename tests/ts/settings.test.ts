@@ -56,6 +56,7 @@ initTheme("dark");
 
 const ROW_IDS = [
 	"sessionReapIdleHours",
+	"mailboxIdleSeconds",
 	"gcIdleHours",
 	"reloadSignalGraceSeconds",
 	"offload.enabled",
@@ -77,6 +78,7 @@ const ROW_IDS = [
 const DEFAULT_LISTING = [
 	"pi-daemon-settings:",
 	"  Session reap idle (hours): Ask detached model-idle hosted sessions to exit after this many hours; 0 disables — current: 1",
+	"  Empty mailbox retention (seconds): Retire a mailbox that holds no mail after this long without use, unless a session, launch or peer holds it — current: 86400",
 	"  Store retention (hours): Age limit for stopped records and unheld conversations; 0 disables — current: 168",
 	"  Reload signal grace (seconds): Wait for an in-session reload signal before typing /reload — current: 2",
 	"  Offload enabled: Enable bash offloading — current: true",
@@ -187,6 +189,7 @@ test("settings: every row and the full listing are pinned", async () => {
 	const dir = join(scratchDir(), "all-rows-agent");
 	const expectedRows = [
 		["sessionReapIdleHours", "Session reap idle (hours)", "Ask detached model-idle hosted sessions to exit after this many hours; 0 disables", "1", null],
+		["mailboxIdleSeconds", "Empty mailbox retention (seconds)", "Retire a mailbox that holds no mail after this long without use, unless a session, launch or peer holds it", "86400", null],
 		["gcIdleHours", "Store retention (hours)", "Age limit for stopped records and unheld conversations; 0 disables", "168", null],
 		["reloadSignalGraceSeconds", "Reload signal grace (seconds)", "Wait for an in-session reload signal before typing /reload", "2", null],
 		["offload.enabled", "Offload enabled", "Enable bash offloading", "true", ["true", "false"]],
@@ -933,7 +936,7 @@ test("settings: spec overrides reach rows and apply", async () => {
 	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
 		const presenter = new DaemonSettingsPresenter();
 		const stock = presenter.specs();
-		presenter.specs = () => stock.map((spec, index) => index === 1
+		presenter.specs = () => stock.map((spec) => spec.id === "gcIdleHours"
 			? { ...spec, label: "Custom retention", defaultValue: 5, max: 10 }
 			: spec);
 		const row = presenter.rows()

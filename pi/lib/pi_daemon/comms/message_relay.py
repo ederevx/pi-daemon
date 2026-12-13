@@ -26,6 +26,11 @@ class MessageRelay:
             self._sessions = [existing for existing in self._sessions
                               if existing is not session]
 
+    def bound_ids(self):
+        """The mailboxes bound connections are reading right now."""
+        with self._lock:
+            return {session.agent_id() for session in self._sessions}
+
     def publish(self, envelopes):
         """Offer accepted mail, in sequence order, to bound connections."""
         if not envelopes:

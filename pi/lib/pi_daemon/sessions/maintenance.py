@@ -15,11 +15,13 @@ class SessionMaintenance:
     next pass: the artifacts are reclaimed on the following sweep.
     """
 
-    def __init__(self, store, config, reaper=None, preserve_file=None):
+    def __init__(self, store, config, reaper=None, preserve_file=None,
+                 expire_mailboxes=None):
         self._store = store
         self._config = config
         self._reaper = reaper
         self._preserve = preserve_file or (lambda _file: False)
+        self._expire_mailboxes = expire_mailboxes
         self._stopping = threading.Event()
         self._thread = None
 
@@ -43,6 +45,13 @@ class SessionMaintenance:
         now = time.time() if now is None else now
         if self._reaper is not None:
             self._reaper.sweep(now)
+        if self._expire_mailboxes is not None:
+            # A mailbox sweep that fails names itself and leaves the
+            # session pass below to run: neither owns the other's state.
+            try:
+                self._expire_mailboxes(now)
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
         return self._store.prune_expired(now, preserve_file=self._preserve)
 
     def _loop(self):

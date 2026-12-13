@@ -59,6 +59,11 @@ class PeerMailboxes:
         with self._lock:
             return agent_id in self._origins.values()
 
+    def claimed_ids(self):
+        """Every proxy this node holds for a remote agent."""
+        with self._lock:
+            return frozenset(self._origins.values())
+
     def permit(self, agent_id):
         """Whether a local identity may take this id.
 

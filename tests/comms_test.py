@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest import mock
 
@@ -2298,6 +2299,30 @@ class PeerCredentialTests(PeerCase):
                           % result.stderr.strip())
 
 
+class _Reader:
+    """A bound connection, as the relay sees it."""
+
+    def __init__(self, agent_id):
+        self._agent_id = agent_id
+
+    def agent_id(self):
+        return self._agent_id
+
+    def deliver(self, envelope):
+        pass
+
+
+class _Held:
+    """A sessions domain that holds the identities the test names."""
+
+    def __init__(self, *agents):
+        self.agents = set(agents)
+
+    @contextmanager
+    def held_identities(self, env_key):
+        yield frozenset(self.agents)
+
+
 class RetirementTests(StoreCase):
     """An empty mailbox outlives its mail, but not a day of silence."""
 
@@ -2415,6 +2440,44 @@ class RetirementTests(StoreCase):
         self.assertEqual(saved["version"], 3)
         self.assertGreaterEqual(saved["retired_sequence"], 94)
         self.assertEqual(list(saved["recipients"]), ["agent000"])
+
+    def test_a_service_keeps_what_a_session_holds(self):
+        held = _Held("a")
+        service = CommsService(
+            self.store, self.config, "t", "local",
+            protected_sessions=lambda: held.held_identities(
+                "PI_COMMS_AGENT_ID"))
+        self.store.reserve("a")
+        self.store.reserve("b")
+        self.now += self.config.comms_mailbox_idle_seconds
+        self.assertEqual(service.expire(), 1)
+        self.assertTrue(self.store.exists("a"))
+        self.assertFalse(self.store.exists("b"))
+
+    def test_a_bound_connection_protects_its_mailbox(self):
+        service = CommsService(self.store, self.config, "t", "local")
+        self.store.reserve("a")
+        self.store.reserve("b")
+        service._relay.attach(_Reader("a"))
+        self.now += self.config.comms_mailbox_idle_seconds
+        self.assertEqual(service.expire(), 1)
+        self.assertTrue(self.store.exists("a"))
+        self.assertFalse(self.store.exists("b"))
+
+    def test_a_launching_record_protects_its_identity(self):
+        ledger = SpawnLedger(self.layout.comms_spawns_path(), self.config,
+                             "local", clock=lambda: self.now)
+        ledger.load()
+        ledger.open(self._agent("parent"), "r1", "d",
+                    self._agent("worker"), "worker")
+        service = CommsService(self.store, self.config, "t", "local",
+                               spawns=ledger)
+        self.store.reserve("worker")
+        self.store.reserve("b")
+        self.now += self.config.comms_mailbox_idle_seconds
+        self.assertEqual(service.expire(), 1)
+        self.assertTrue(self.store.exists("worker"))
+        self.assertFalse(self.store.exists("b"))
 
     def test_a_failed_retirement_changes_nothing(self):
         store = self._store(comms_mailbox_idle_seconds=10)

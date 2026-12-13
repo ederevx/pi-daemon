@@ -17,7 +17,7 @@ from .comms.peer_manager import PeerManager
 from .comms.peer_mailboxes import PeerMailboxes
 from .comms.service import CommsService
 from .comms.session_wire import SessionWire
-from .comms.spawn_ledger import SpawnLedger
+from .comms.spawn_ledger import ENV_AGENT_ID, SpawnLedger
 from .config import ServiceConfig
 from .lifecycle.instance_coordinator import InstanceCoordinator
 from .runtime_layout import RuntimeLayout
@@ -153,7 +153,8 @@ class DaemonApplication:
             # offer it writes is always surfaceable to the session it names.
             self._maintenance = SessionMaintenance(
                 self._session_store, self._config, self._gcreaper,
-                preserve_file=self._transcripts.owns)
+                preserve_file=self._transcripts.owns,
+                expire_mailboxes=self._comms.expire)
             self._maintenance.start()
         except BaseException:
             self._unwind()
@@ -218,7 +219,9 @@ class DaemonApplication:
         launcher = SessionLauncher(self._sessions, self._config,
                                    self._pi_command)
         service = CommsService(store, self._config, token, identity.id(),
-                               spawns, launcher)
+                               spawns, launcher,
+                               protected_sessions=lambda: self._sessions
+                               .held_identities(ENV_AGENT_ID))
         # A session reached over comms is served by the domains that own it;
         # the wire only shapes the request, and a run-state change wakes the
         # waits looking at that generation.

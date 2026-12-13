@@ -37,7 +37,6 @@ RANGES = {
     "comms_payload_bytes": 0,
     "comms_store_bytes": 0,
     "comms_recipient_cap": 0,
-    "comms_mailbox_idle_seconds": 1,
     "comms_messages_per_recipient": 0,
     "comms_page_messages": 0,
     "comms_outbound_queue": 0,

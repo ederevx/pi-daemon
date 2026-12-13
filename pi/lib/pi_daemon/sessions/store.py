@@ -7,6 +7,8 @@ import threading
 import time
 import uuid
 
+from contextlib import contextmanager
+
 from ..atomic_state_file import AtomicStateFile
 from .error import SessionError
 from .model import SessionRecord, alternate_name
@@ -98,6 +100,25 @@ class SessionStore:
         with self._lock:
             return [record for record in self._sessions.values()
                     if record.live()]
+
+    @contextmanager
+    def held_identities(self, env_key):
+        """The identities live runs present under `env_key`, under the lock.
+
+        The lock is held across the caller's decision so a run cannot become
+        live between the look and the delete it would authorise. What the
+        key means belongs to the caller; this domain only carries it.
+        """
+        with self._lock:
+            held = set()
+            for record in self._sessions.values():
+                if not record.live():
+                    continue
+                held.add(record.name)
+                presented = (record.env or {}).get(env_key)
+                if isinstance(presented, str) and presented:
+                    held.add(presented)
+            yield frozenset(held)
 
     def snapshot(self, include_stopped=False):
         with self._lock:

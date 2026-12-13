@@ -6,6 +6,8 @@ import json
 import threading
 import uuid
 
+from contextlib import nullcontext
+
 from ..transport.rpc_codec import (CAPACITY, INVALID_PARAMS, UNAUTHORIZED,
                                    UNAVAILABLE)
 from ..transport.rpc_error import RpcError
@@ -37,13 +39,21 @@ class CommsService:
     """An identity exists once it is presented; nothing here lists agents."""
 
     def __init__(self, store, config, token, node_id, spawns=None,
-                 launcher=None):
+                 launcher=None, protected_sessions=None):
         self._store = store
         self._config = config
         self._token = token
         self._node_id = node_id
         self._spawns = spawns
         self._launcher = launcher
+        # The identities live sessions hold. A service that is not told
+        # about any still expires state; it just never retires a mailbox.
+        self._protected_sessions = protected_sessions or (
+            lambda: nullcontext(frozenset()))
+        # A connection, a launch or a peer claim becomes live only while a
+        # sweep that could retire its mailbox is not between the look and
+        # the delete.
+        self._admission_lock = threading.RLock()
         self._peers = None
         self._mailboxes = None
         self._peer_operations = None
@@ -62,15 +72,35 @@ class CommsService:
         self._closing = False
 
     def start(self):
-        self._store.load()
+        # A ledger read settles launches a previous run interrupted, so the
+        # holders a mailbox sweep must respect are known before it runs.
         if self._spawns is not None:
             self._spawns.load()
         if self._mailboxes is not None:
             self._mailboxes.load()
+        with self._admission_lock:
+            with self._protected_sessions() as hosted:
+                self._store.load(self._protected_ids() | set(hosted))
         self._waits.start()
         if self._peers is not None:
             self._peers.start()
         return self
+
+    def _protected_ids(self):
+        """Every identity something on this host is holding right now."""
+        protected = set(self._relay.bound_ids())
+        if self._spawns is not None:
+            protected.update(self._spawns.protected_ids())
+        if self._mailboxes is not None:
+            protected.update(self._mailboxes.claimed_ids())
+        return protected
+
+    def expire(self, now=None):
+        """Reclaim idle mailboxes under the holders that exist right now."""
+        with self._admission_lock:
+            with self._protected_sessions() as hosted:
+                protected = self._protected_ids() | set(hosted)
+                return self._store.expire(now, frozenset(protected))
 
     def use_peers(self, manager, operations=None, credentials=None,
                   mailboxes=None):
@@ -154,16 +184,17 @@ class CommsService:
         if params.get("version") != VERSION:
             raise RpcError(INVALID_PARAMS, "unsupported version")
         agent = self._agent(params.get("agent"))
-        try:
-            self._store.reserve(agent["agentId"], permitted=self._permit())
-        except CommsError as exc:
-            if exc.code == IDENTITY_CLAIMED:
-                raise RpcError(INVALID_PARAMS,
-                               "that id belongs to a peer") from None
-            raise RpcError(CAPACITY if exc.code == "busy" else UNAVAILABLE,
-                           str(exc.code)) from None
-        return CommsSession(self._config, self._store, self._relay,
-                            self._waits, writer, self._operations, agent)
+        with self._admission_lock:
+            try:
+                self._store.reserve(agent["agentId"], permitted=self._permit())
+            except CommsError as exc:
+                if exc.code == IDENTITY_CLAIMED:
+                    raise RpcError(INVALID_PARAMS,
+                                   "that id belongs to a peer") from None
+                raise RpcError(CAPACITY if exc.code == "busy" else UNAVAILABLE,
+                               str(exc.code)) from None
+            return CommsSession(self._config, self._store, self._relay,
+                                self._waits, writer, self._operations, agent)
 
     def _bind_peer(self, params, writer):
         """A peer presents its own credential, never the daemon token."""
