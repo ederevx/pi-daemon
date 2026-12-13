@@ -20,8 +20,11 @@ from dataclasses import dataclass
 TYPESCRIPT = "typescript"
 UNITTEST = "unittest"
 COMMAND = "command"
-KINDS = (TYPESCRIPT, UNITTEST, COMMAND)
-STRUCTURED = (TYPESCRIPT, UNITTEST)
+# A job that asks a suite-level question and writes the answer down: no test
+# runs in it, so its document is not a suite result.
+PREFLIGHT = "preflight"
+KINDS = (TYPESCRIPT, UNITTEST, COMMAND, PREFLIGHT)
+STRUCTURED = (TYPESCRIPT, UNITTEST, PREFLIGHT)
 
 BLOCKED = "blocked"
 UNSUPPORTED = "unsupported"
@@ -214,13 +217,13 @@ def combine(results):
         ran=ran, passed=passed, failed=tuple(failed), skipped=tuple(skipped))
 
 
-def read_result(outcome):
-    """The suite result a structured job left behind, or a refusal.
+def read_document(outcome):
+    """The document a structured job left behind, or a refusal.
 
     The document must be the one the supervisor allocated: a regular,
     non-link file directly inside that job's scratch tree. A worker that
-    wrote nothing, wrote something that does not parse, or declared no
-    cases at all has not reported a suite, whatever its exit status.
+    wrote nothing, or wrote something that does not parse, has not reported
+    anything, whatever its exit status.
     """
     name = outcome.job.name
     if not outcome.result_path or not outcome.scratch_path:
@@ -234,10 +237,19 @@ def read_result(outcome):
             "%s left a result outside its scratch tree" % (name,))
     try:
         with open(path, "rb") as handle:
-            document = json.loads(handle.read().decode("utf-8"))
+            return json.loads(handle.read().decode("utf-8"))
     except (OSError, ValueError) as error:
         raise ValueError("%s left an unreadable result: %s" % (name, error))
-    parsed = SuiteResult.parse(document)
+
+
+def read_result(outcome):
+    """The suite result a structured job left behind, or a refusal.
+
+    A job that declared no cases has not reported a suite, whatever its
+    exit status: the document is read as the counts it claims, and a claim
+    of nothing is a coverage hole rather than a pass.
+    """
+    parsed = SuiteResult.parse(read_document(outcome))
     if parsed.ran == 0 and not parsed.failed and not parsed.skipped:
-        raise ValueError("%s declared no cases" % (name,))
+        raise ValueError("%s declared no cases" % (outcome.job.name,))
     return parsed

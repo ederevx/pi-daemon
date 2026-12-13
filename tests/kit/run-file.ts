@@ -14,7 +14,8 @@
  * and the process exit with cases unfinished. A referenced port holds the
  * loop open until the run settles, and a file that never settles is ended
  * by the supervisor's deadline, so a hung case fails its file instead of
- * passing it.
+ * passing it. A suite that did settle exits on its own document: a handle
+ * the file left behind must not turn a written report into a deadline kill.
  *
  *   node --experimental-strip-types --experimental-transform-types \
  *     tests/kit/run-file.ts <harness> <test file>
@@ -131,4 +132,4 @@ if (!resultPath) {
 	refuse(`${RESULT_VARIABLE} is unset`);
 }
 
-process.exitCode = await new FileWorker(harnessPath, filePath, resultPath).run();
+process.exit(await new FileWorker(harnessPath, filePath, resultPath).run());
