@@ -153,6 +153,14 @@ reports "no service" when nothing published one. The installed daemon
 serves the `agent-comms` capability on its own listener, so `pi-comms`
 and the comms tools answer as soon as the daemon is up.
 
+A mailbox exists from the moment its identity is presented, and an empty one
+is retired once nothing on the host holds it — no bound connection, admitting
+launch, peer proxy or live hosted session — and it has been unused for
+`mailboxIdleSeconds`. Addressing a retired identity reports
+`unknown-recipient` until it presents itself again, a recreated mailbox issues
+no sequence it issued before, and a client's saved cursor that no longer fits
+is answered `cursor-expired` with the oldest position it can resume from.
+
 ## Uninstall
 
 ```bash
@@ -215,6 +223,7 @@ with the built-in default as the fallback.
 |---|---|---|
 | `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it, together with those records; a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
 | `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
+| `mailboxIdleSeconds` | `86400` | How long an empty mailbox may go unused before it is retired, unless something on the host holds its identity. |
 | `transcriptGcAutomatic` | `false` | With `transcriptGcExclusive`, sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`; alone it does nothing. |
 | `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates: one no stopped record backs is left to its owner. |
 | `reloadSignalGraceSeconds` | `2` | Wait for an in-session reload signal before typing `/reload`. |
