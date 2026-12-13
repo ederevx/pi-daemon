@@ -1,0 +1,29 @@
+# The extension's Node suite, in the order its report is written. A file
+# the directory holds and this list omits is an error, not a silent gap:
+# tests/kit/manifest.py owns that check.
+daemon.test.ts
+completion.test.ts
+offload.test.ts
+offload-owners.test.ts
+offload-policy.test.ts
+pre-daemon.test.ts
+delegation.test.ts
+remote-guard.test.ts
+settings.test.ts
+settings-kit.test.ts
+settings-parity.test.ts
+provisioning.test.ts
+discovery.test.ts
+comms-tools.test.ts
+comms-session-tools.test.ts
+comms-delivery.test.ts
+# The four gates composed: every handler order, both full walk orders.
+gate-composition.test.ts
+settings-reconciler.test.ts
+control.test.ts
+shared-text.test.ts
+tickets.test.ts
+sessions.test.ts
+# Isolated from the process-wide state each test needs: this file drives
+# its own publishers, and lifts every stop it sets.
+session-state.test.ts

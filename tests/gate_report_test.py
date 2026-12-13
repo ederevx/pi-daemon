@@ -102,24 +102,29 @@ class ReportTests(unittest.TestCase):
         try:
             # A copy of the harness where its peers cannot resolve: the one
             # decision must name the suite once and submit no file at all.
-            suite = os.path.join(scratch, "suite", "tests", "ts")
-            os.makedirs(suite)
+            suite = os.path.join(scratch, "suite")
+            directory = os.path.join(suite, "tests", "ts")
+            os.makedirs(directory)
             shutil.copy(os.path.join(REPO, "tests", "ts", "harness.ts"),
-                        os.path.join(suite, "harness.ts"))
-            with open(os.path.join(scratch, "suite", "package.json"), "w",
+                        os.path.join(directory, "harness.ts"))
+            with open(os.path.join(suite, "package.json"), "w",
                       encoding="utf-8") as handle:
                 handle.write('{"peerDependencies": {"no-such-peer-xyz": "1"}}\n')
-            # Named but never created: a file job would report it missing.
-            step = run.TypeScriptStep(
-                "extension suite", os.path.join(scratch, "suite"),
-                os.path.join(suite, "harness.ts"), ("never-reached.test.ts",))
+            with open(os.path.join(directory, "manifest.txt"), "w") as handle:
+                handle.write("never-reached.test.ts\n")
+            # Present and runnable, so a file job would show up as a second
+            # case: the decision is that it is never submitted.
+            with open(os.path.join(directory, "never-reached.test.ts"), "w",
+                      encoding="utf-8") as handle:
+                handle.write('import { test } from "./harness.ts";\n'
+                             'test("ran", () => {});\n')
+            step = run.TypeScriptStep("extension suite", suite, directory)
             root = os.path.join(scratch, "jobs")
             os.makedirs(root)
             pool = run.scheduler.TestPool(
                 process=process.Process(root, settings), settings=settings)
-            outcomes = tuple(step.outcomes(pool, settings))
-            self.assertEqual(1, len(outcomes))
-            step.accept(outcomes)
+            self.assertEqual((), step.prepare(pool, settings))
+            step.accept(step.asked)
             self.assertEqual(1, step.ran)
             self.assertEqual(0, step.passed)
             self.assertEqual([], step.failed)
