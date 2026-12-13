@@ -48,6 +48,11 @@ import { deliveryFromSeconds } from "../../pi/extensions/comms/receiver.ts";
 import { SettingCodec } from "../../pi/extensions/settings/kit/codec.ts";
 import type { DaemonSettingsView } from "../../pi/extensions/settings/view.ts";
 import { default as factory } from "../../pi/extensions/daemon.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+
+// The dock's editor rows build pi's own terminal components, which read the
+// theme before this file can construct them.
+initTheme("dark");
 
 const ROW_IDS = [
 	"sessionReapIdleHours",
