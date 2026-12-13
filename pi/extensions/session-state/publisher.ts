@@ -82,6 +82,8 @@ interface RunLifecycle {
 	base?: number;
 	/** Whether the serving daemon answers activity in a publication. */
 	supported?: boolean;
+	/** The newest ordinary publication a receipt may still name. */
+	ordinarySeq?: number;
 }
 
 export class RunStatePublisher implements RunStateSink {
@@ -158,9 +160,19 @@ export class RunStatePublisher implements RunStateSink {
 	 *  outlived its session would silence every later turn for good, and an
 	 *  idle publish after a death would report it as a settle. */
 	stop(reason?: string): void {
+		// A runtime that is going away runs nothing else: a reload or a
+		// session replacement disposes the tracker too, so an old timer can
+		// never publish through the runtime that replaces it.
+		this.state.activity?.close();
+		this.state.activity = undefined;
+		this.state.exec = undefined;
+		this.state.session = undefined;
+		this.state.state = undefined;
+		this.state.base = undefined;
+		this.state.supported = false;
+		this.state.ordinarySeq = undefined;
 		if (reason === undefined || reason === "quit") {
 			this.state.stopped = true;
-			this.state.activity?.close();
 		}
 	}
 
@@ -181,10 +193,17 @@ export class RunStatePublisher implements RunStateSink {
 		origin?: IdleOrigin,
 	): Promise<void> {
 		if (this.state.stopped) return Promise.resolve();
+		// The state a session is in is its own rule: while any call is
+		// blocked, a `busy` request still means the session is waiting.
+		if (state === "busy" && this.blocked()) state = "waiting";
 		const seq = this.state.seq++;
 		this.state.exec = exec;
 		this.state.session = session;
 		this.state.state = state;
+		// A fence is only good until the next ordinary publication is out:
+		// a sample must never be accepted against a state that moved.
+		this.state.ordinarySeq = seq;
+		this.state.base = undefined;
 		const args = [
 			"state", session, state, "--seq", String(seq),
 			"--turn", String(this.state.turn),
@@ -193,11 +212,6 @@ export class RunStatePublisher implements RunStateSink {
 		if (aborted) args.push("--aborted");
 		if (state === "idle" && origin) args.push("--origin", origin);
 		if (state === "idle") this.state.activity?.reset();
-		const activity = this.state.activity?.current();
-		if (activity && this.state.supported) {
-			args.push("--activity", JSON.stringify(activity));
-			this.state.activity?.consumed();
-		}
 		// A host that throws before it launches the client must not abort the
 		// publish's caller, either: the caller is a turn that is about to work.
 		try {
@@ -212,24 +226,30 @@ export class RunStatePublisher implements RunStateSink {
 
 	/** Read what the daemon said about one publication: a daemon that names
 	 *  its activity version accepts samples, and an accepted ordinary
-	 *  publication becomes the fence a sample is checked against. */
+	 *  publication becomes the fence a sample is checked against. Only the
+	 *  newest launch may answer - a late receipt names a state that moved. */
 	private receipt(result: unknown, seq: number): void {
+		if (seq !== this.state.ordinarySeq) return;
 		const answer = RunStatePublisher.answer(result);
-		if (answer?.activityVersion !== 1) return;
-		this.state.supported = true;
-		if (answer.accepted && seq > (this.state.base ?? -1)) {
-			this.state.base = seq;
-		}
+		this.state.supported = answer?.activityVersion === 1;
+		this.state.base = this.state.supported && answer?.accepted === true
+			? seq : undefined;
+		// A command sampled while no fence was available is retried now,
+		// and only a fence that exists can accept one.
+		if (this.state.base !== undefined) this.state.activity?.retry();
 	}
 
 	/** Publish one sampled activity on its own, fenced by the ordinary
-	 *  publication it belongs to so a late sample cannot reopen a run. */
-	private launchActivity(activity: PublishedActivity | undefined): void {
+	 *  publication it belongs to so a late sample cannot reopen a run.
+	 *  True only when the daemon accepted this exact sample. */
+	private async launchActivity(
+		activity: PublishedActivity | undefined,
+	): Promise<boolean> {
 		const state = this.state;
 		const current = state.state;
 		if (state.stopped || !state.supported || state.exec === undefined ||
 			state.session === undefined || state.base === undefined ||
-			(current !== "busy" && current !== "waiting")) return;
+			(current !== "busy" && current !== "waiting")) return false;
 		const args = [
 			"state", state.session, current, "--seq", String(state.seq++),
 			"--turn", String(state.turn),
@@ -238,10 +258,11 @@ export class RunStatePublisher implements RunStateSink {
 			"--activity-base", String(state.base),
 		];
 		try {
-			Promise.resolve(state.exec(args)).then(
-				() => undefined, () => undefined);
+			const answer = RunStatePublisher.answer(await state.exec(args));
+			return answer?.activityVersion === 1 && answer.accepted === true;
 		} catch {
 			// A sample is display only: a failed launch changes nothing.
+			return false;
 		}
 	}
 

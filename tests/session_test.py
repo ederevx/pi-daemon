@@ -3060,7 +3060,7 @@ class ActivityTests(unittest.TestCase):
             activity_present=True))
         self.assertIsNone(self.snapshot()["activity"])
 
-    def test_an_unfenced_preview_after_settlement_opens_no_run(self):
+    def test_a_legacy_busy_publish_opens_a_run_without_its_preview(self):
         self.publish("busy", 1, 1)
         self.publish("idle", 2, 1, origin="settled")
         self.publish("busy", 3, 1,

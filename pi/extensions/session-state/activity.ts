@@ -63,17 +63,30 @@ export class RunActivity {
 		"auth", "bearer", "credential", "private-key", "-----begin",
 	];
 
+	/** A shell argument that carries a credential: an option that names
+	 *  one, or user information inside a URL. */
+	private static readonly SHELL_CREDENTIALS =
+		/(?:^|\s)(?:-u\S*|--(?:user|password|token|auth|api-key)(?:=|\s))|\/\/[^\s\/@]+@/i;
+
+	/** A shell interpreter asked to run a program string. Its text is
+	 *  source, so whatever it means never reaches the preview. */
+	private static readonly SHELL_PROGRAM =
+		/(?:^|[\s;&|])(?:\/[\w./-]+\/)?(?:ba|da|k|z)?sh\s+-[a-zA-Z]*c\b/;
+
 	/** Calls in the order they began; the last one is the current one
 	 *  unless a blocking one is newer. */
 	private readonly calls: ActiveCall[] = [];
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private emitted: PublishedActivity | undefined;
+	private inFlight = false;
+	private retryPending = false;
 	private closed = false;
 
 	constructor(
 		private readonly options: ActivityOptions,
 		private readonly nextId: () => number,
-		private readonly emit: (activity: PublishedActivity | undefined) => void,
+		private readonly emit:
+			(activity: PublishedActivity | undefined) => Promise<boolean>,
 	) {}
 
 	/** One invocation begins: it becomes the activity this session names. */
@@ -121,16 +134,11 @@ export class RunActivity {
 		return this.calls.some((call) => call.waiting);
 	}
 
-	/** A publication carried this activity: a sample of it is not owed. */
-	consumed(): void {
-		this.emitted = this.current();
-		this.clearTimer();
-	}
-
 	/** Drop every call: a run ends or a turn begins with no activity. */
 	reset(): void {
 		this.calls.length = 0;
 		this.emitted = undefined;
+		this.retryPending = false;
 		this.clearTimer();
 	}
 
@@ -138,6 +146,7 @@ export class RunActivity {
 	close(): void {
 		this.closed = true;
 		this.calls.length = 0;
+		this.retryPending = false;
 		this.clearTimer();
 	}
 
@@ -152,17 +161,52 @@ export class RunActivity {
 		this.timer.unref?.();
 	}
 
-	/** Publish the current activity, once, if it differs from the last. */
+	/** Publish the current activity, once, if it differs from the last.
+	 *  The tracker names an invocation as shown only when the publication
+	 *  was accepted, so a refused or failed launch is retried rather than
+	 *  leaving a command the observer never received. */
 	private sample(): void {
-		if (this.closed) return;
+		if (this.closed || this.inFlight) return;
 		const activity = this.current();
 		if (activity?.id === this.emitted?.id) return;
-		this.emitted = activity;
+		this.inFlight = true;
+		const pending = this.emitSafely(activity);
+		void pending.then((accepted) => {
+			this.inFlight = false;
+			if (this.closed) return;
+			const owed = this.retryPending;
+			this.retryPending = false;
+			if (accepted) this.emitted = activity;
+			// A request that arrived while this launch was out is honoured
+			// here, so the interval cannot swallow the only chance to send.
+			if ((this.current()?.id ?? undefined) !==
+					(activity?.id ?? undefined) || (owed && !accepted)) {
+				this.arm();
+			}
+		});
+	}
+
+	/** One publication, with a host that throws treated as a refusal. */
+	private async emitSafely(
+		activity: PublishedActivity | undefined,
+	): Promise<boolean> {
 		try {
-			this.emit(activity);
+			return await this.emit(activity);
 		} catch {
 			// A host that throws must never break the run it describes.
+			return false;
 		}
+	}
+
+	/** Try the current invocation again once a fence is available. */
+	retry(): void {
+		if (this.closed) return;
+		if (this.current()?.id === this.emitted?.id) return;
+		if (this.inFlight) {
+			this.retryPending = true;
+			return;
+		}
+		this.arm();
 	}
 
 	private clearTimer(): void {
@@ -184,7 +228,7 @@ export class RunActivity {
 			return undefined;
 		}
 		const single = RunActivity.singleLine(raw);
-		if (!single || single.length < 2) return undefined;
+		if (!single) return undefined;
 		return BoundedText.within(single, options.previewChars, "…");
 	}
 
@@ -214,11 +258,20 @@ export class RunActivity {
 	}
 
 	/** Whether a shell command's source is too likely to carry a value the
-	 *  record must not: a program body, an assignment, or a named secret. */
+	 *  record must not: an expansion, a program body, an assignment, a
+	 *  heredoc or a named secret. */
 	private static unsafeShell(command: string): boolean {
-		if (/<<-?["']?\w/.test(command)) return true;
+		if (RunActivity.SHELL_PROGRAM.test(command)) return true;
+		if (/<<-?\s*["']?\w/.test(command)) return true;
 		if (/(^|\s)\w+=\S/.test(command)) return true;
+		// Command and process substitution run text the preview cannot read.
+		if (/[`]|\$\(|\$\{|<\(|>\(/.test(command)) return true;
+		// A shell program's body is source, not the command line it names.
+		const program =
+			/(^|[;&|]\s*)(eval|exec|source|while|until|for|if|case|function)\b/;
+		if (program.test(command)) return true;
 		const lowered = command.toLowerCase();
-		return RunActivity.SHELL_SECRETS.some((word) => lowered.includes(word));
+		return RunActivity.SHELL_CREDENTIALS.test(command) ||
+			RunActivity.SHELL_SECRETS.some((word) => lowered.includes(word));
 	}
 }

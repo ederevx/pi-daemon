@@ -32,7 +32,10 @@ function harness(options: {
 			arguments: options.arguments ?? true,
 		},
 		() => ++id,
-		(value) => emitted.push(value),
+		async (value) => {
+			emitted.push(value);
+			return true;
+		},
 	);
 	return { activity, emitted };
 }
@@ -180,10 +183,108 @@ test("session-activity: a reset ends every call and its timer", async () => {
 	assertEq(activity.current(), undefined, "no call survives the reset");
 });
 
+test("session-activity: a refused sample stays owed and a retry sends it", async () => {
+	const emitted: Array<PublishedActivity | undefined> = [];
+	let id = 0;
+	let accept = false;
+	const activity = new RunActivity(
+		{ previewChars: 96, intervalMs: 0, arguments: true },
+		() => ++id,
+		async (value) => {
+			emitted.push(value);
+			return accept;
+		},
+	);
+	activity.begin("call-1", "bash", { command: "make" });
+	await settle();
+	assertEq(emitted.length, 1, "the first sample was refused");
+	accept = true;
+	activity.retry();
+	await settle();
+	assertEq(emitted.length, 2, "the retry sends the same invocation");
+	assertEq(emitted[1]?.detail, "make", "the pending command, not a new one");
+});
+
+test("session-activity: a command sample is retried only once it changed", async () => {
+	const emitted: Array<PublishedActivity | undefined> = [];
+	let id = 0;
+	const activity = new RunActivity(
+		{ previewChars: 96, intervalMs: 0, arguments: true },
+		() => ++id,
+		async (value) => {
+			emitted.push(value);
+			return true;
+		},
+	);
+	activity.begin("call-1", "read", { path: "a.ts" });
+	await settle();
+	activity.retry();
+	await settle();
+	assertEq(emitted.length, 1, "an accepted sample is not resent");
+});
+
 test("session-activity: a closed tracker never publishes again", async () => {
 	const { activity, emitted } = harness();
 	activity.close();
 	activity.begin("call-1", "bash", { command: "make" });
 	await settle();
 	assertEq(emitted.length, 0, "a replaced runtime is silent");
+});
+
+test("session-activity: a retry requested during a launch is not swallowed", async () => {
+	const emitted: Array<PublishedActivity | undefined> = [];
+	let settleLaunch: ((accepted: boolean) => void) | undefined;
+	let id = 0;
+	const activity = new RunActivity(
+		{ previewChars: 96, intervalMs: 0, arguments: true },
+		() => ++id,
+		(value) => {
+			emitted.push(value);
+			return new Promise<boolean>((resolve) => {
+				settleLaunch = resolve;
+			});
+		},
+	);
+	activity.begin("call-1", "bash", { command: "make" });
+	await settle();
+	activity.retry();
+	await settle();
+	assertEq(emitted.length, 1, "the launch is still out");
+	settleLaunch?.(false);
+	await settle();
+	assertEq(emitted.length, 2, "a refused launch is followed by the retry");
+	assertEq(emitted[1]?.detail, "make", "the same pending command");
+});
+
+test("session-activity: a credential in an argument hides the argument", async () => {
+	const emitted: Array<PublishedActivity | undefined> = [];
+	let id = 0;
+	const activity = new RunActivity(
+		{ previewChars: 96, intervalMs: 0, arguments: true },
+		() => ++id,
+		async (value) => {
+			emitted.push(value);
+			return true;
+		},
+	);
+	activity.begin("call-1", "bash",
+		{ command: "curl -u alice:example https://example.invalid" });
+	await settle();
+	assertEq(emitted[0]?.tool, "bash", "the tool is still named");
+	assertEq(emitted[0]?.detail, undefined, "the credential is not");
+	const cases: Array<[string, string]> = [
+		["call-2", "curl https://alice:example@example.invalid/x"],
+		["call-3", "curl -ualice:example https://example.invalid"],
+		["call-4", "sh -c 'printf example'"],
+	];
+	for (const [callId, command] of cases) {
+		const before = emitted.length;
+		activity.begin(callId, "bash", { command });
+		await settle();
+		assertEq(emitted.length, before + 1, `${callId} was sampled`);
+		assertEq(emitted[emitted.length - 1]?.tool, "bash",
+			`${callId} still names the tool`);
+		assertEq(emitted[emitted.length - 1]?.detail, undefined,
+			`${callId} suppresses its argument`);
+	}
 });

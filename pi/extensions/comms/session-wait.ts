@@ -141,13 +141,13 @@ export class CommsSessionWaitTool {
 				}
 			},
 			params.agentId ?? params.name,
-			hold.startedAt,
-			params.cursor?.nodeId,
 			{
 				lineChars: this.options.previewChars,
 				liveLines: this.options.waitLiveLines,
 				historyLines: this.options.waitHistoryLines,
 			},
+			hold.startedAt,
+			params.cursor?.nodeId,
 			params.cursor,
 		);
 		const unsubscribe = this.options.subscribeProgress?.((notice) => {
@@ -206,6 +206,16 @@ export class CommsSessionWaitTool {
 					outcome.exitCode !== CommsExit.TIMED_OUT)) {
 				return { status: "failed", cursor, nodeId, failed: outcome };
 			}
+			// Only a page about this run may continue it or settle it: a
+			// provider answering for another run leaves the wait where it was.
+			if (!feed.observe(page)) {
+				// The page itself is never carried out: it describes a run
+				// this wait does not follow, so its verdict, cursor and
+				// command stay where they came from.
+				return { status: "failed", cursor, nodeId,
+					failed: { ...outcome, answer: undefined },
+					reason: "another run answered" };
+			}
 			cursor = page.cursor ?? cursor;
 			nodeId = page.nodeId ?? nodeId;
 			// The serving node's own limit bounds a wait that named none.
@@ -213,7 +223,6 @@ export class CommsSessionWaitTool {
 				deadline = hold.startedAt + page.maxWaitMs;
 				hold.setDeadline(deadline);
 			}
-			feed.observe(page);
 			feed.publish();
 			const ended = CommsSessionWaitTool.ended(page, cursor, nodeId);
 			if (ended) return ended;
@@ -268,7 +277,8 @@ export class CommsSessionWaitTool {
 			nodeId: end.nodeId ?? feed?.nodeId,
 			state: feed?.state,
 			cursor: end.cursor ?? feed?.cursor,
-			reason: end.status === "failed" ? "unavailable" : end.reason,
+			reason: end.status === "failed"
+				? end.reason ?? "unavailable" : end.reason,
 			verdict: end.verdict,
 			started: feed?.started ?? false,
 			waitedMs: Math.round(hold?.elapsed() ?? 0),

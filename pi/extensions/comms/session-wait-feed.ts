@@ -38,21 +38,12 @@ export interface WaitFeedLimits {
 /** The identity of the run a wait follows, once it is known. */
 interface WaitIdentity {
 	nodeId: string;
+	name: string;
 	generation: string;
 	targetRun: number;
 }
 
 export class SessionWaitFeed {
-	/** The shipped limits, used when a caller configures none. */
-	static readonly LIMITS: WaitFeedLimits = {
-		lineChars: 200,
-		liveLines: 9,
-		historyLines: 40,
-	};
-
-	/** Lines held while the serving node is still unknown. */
-	private static readonly CANDIDATE_LINES = 9;
-
 	private readonly lines: string[] = [];
 	private readonly candidates: CommsProgressNotice[] = [];
 	private latest: SessionObservation | undefined;
@@ -64,9 +55,9 @@ export class SessionWaitFeed {
 		private readonly name: string,
 		private readonly deliver: (text: string) => void,
 		private readonly peer: string,
+		private readonly limits: WaitFeedLimits,
 		private readonly startedAt = performance.now(),
 		private readonly initialNodeId?: string,
-		private readonly limits: WaitFeedLimits = SessionWaitFeed.LIMITS,
 		private readonly initialCursor?: CommsSessionCursor,
 	) {
 		if (initialCursor !== undefined) {
@@ -77,7 +68,10 @@ export class SessionWaitFeed {
 	/** Add one observation: its state and activity, when they are news. The
 	 *  first one names the serving node, so the progress held until now is
 	 *  filtered against it. */
-	observe(page: SessionObservation): void {
+	observe(page: SessionObservation): boolean {
+		// A page bound to another run tells this wait nothing - not even a
+		// state line - so it is dropped whole and reported as not taken.
+		if (!this.ownPage(page)) return false;
 		const before = this.latest;
 		const previous = this.activityOf(before);
 		const first = before === undefined;
@@ -90,20 +84,37 @@ export class SessionWaitFeed {
 				if (this.accepts(notice)) this.push(notice.text);
 			}
 		}
-		if (page.state === undefined) return;
+		if (page.state === undefined) return true;
 		const current = this.activityOf(page);
 		if (current !== undefined) {
 			if (previous?.id !== current.id || before?.state !== page.state) {
 				this.push(SessionWaitFeed.activityLine(page.state, current));
 			}
-			return;
+			return true;
 		}
-		// A page from another run says nothing about this one: its state is
-		// not this run's news, and its outcome speaks for itself.
-		if (!this.ownRun(page)) return;
 		if (page.state !== before?.state || previous !== undefined) {
 			this.push(`${page.state}${page.origin ? ` (${page.origin})` : ""}`);
 		}
+		return true;
+	}
+
+	/** Whether a page describes the run this wait follows. A page whose own
+	 *  node disagrees with its cursor, or a cursor that names another run at
+	 *  this name, is another run's evidence. */
+	private ownPage(page: SessionObservation): boolean {
+		const cursor = page.cursor;
+		if (cursor === undefined) {
+			// Without a cursor a page proves nothing about a run already
+			// bound: it may only start a wait, and only on its own node.
+			return this.identity === undefined &&
+				(this.initialNodeId === undefined ||
+					page.nodeId === undefined ||
+					page.nodeId === this.initialNodeId);
+		}
+		if (page.nodeId !== undefined && page.nodeId !== cursor.nodeId) {
+			return false;
+		}
+		return this.ownRun(page);
 	}
 
 	/** Whether one progress line names the peer this wait follows. The node
@@ -122,9 +133,7 @@ export class SessionWaitFeed {
 	notice(notice: CommsProgressNotice): void {
 		if (!this.nodeId) {
 			this.candidates.push(notice);
-			const kept = Math.max(this.limits.liveLines,
-				SessionWaitFeed.CANDIDATE_LINES);
-			if (this.candidates.length > kept) {
+			if (this.candidates.length > this.limits.liveLines) {
 				this.candidates.shift();
 			}
 			return;
@@ -169,14 +178,24 @@ export class SessionWaitFeed {
 	}
 
 	/** The final result: what ended the wait, the run's state, and the
-	 *  cursor a caller continues from. */
+	 *  cursor a caller continues from. The verdict and the cursor are what
+	 *  a caller acts on, so they are reserved first and only the history
+	 *  between them is trimmed to fit. */
 	result(result: SessionWaitResult, maxChars: number): string {
 		const head = `${result.name} ${result.status} after ` +
 			`${Math.round(result.waitedMs / 1000)}s.`;
 		const tail = SessionWaitFeed.sentence(result);
-		const body = this.lines.slice(-this.limits.liveLines);
 		const trailer = result.cursor
 			? [`cursor: ${JSON.stringify(result.cursor)}`] : [];
+		const fixed = [head, tail, ...trailer].join("\n").length;
+		const budget = Math.max(0, maxChars - fixed - 1);
+		const body: string[] = [];
+		let used = 0;
+		for (const line of this.lines.slice(-this.limits.liveLines).reverse()) {
+			if (used + line.length + 1 > budget) break;
+			body.unshift(line);
+			used += line.length + 1;
+		}
 		const text = [head, ...body, tail, ...trailer].join("\n");
 		return BoundedText.within(text, maxChars, "\n… truncated");
 	}
@@ -227,9 +246,13 @@ export class SessionWaitFeed {
 		const cursor = page.cursor;
 		if (cursor === undefined) return true;
 		const identity = this.identity;
-		return identity === undefined ||
-			(cursor.generation === identity.generation &&
-				cursor.targetRun === identity.targetRun);
+		if (identity === undefined) return true;
+		return (page.nodeId === undefined ||
+				page.nodeId === identity.nodeId) &&
+			cursor.nodeId === identity.nodeId &&
+			cursor.name === identity.name &&
+			cursor.generation === identity.generation &&
+			cursor.targetRun === identity.targetRun;
 	}
 
 	/** Keep one line, clipped, inside the bounded window. */
@@ -256,6 +279,7 @@ export class SessionWaitFeed {
 	private static identity(cursor: CommsSessionCursor): WaitIdentity {
 		return {
 			nodeId: cursor.nodeId,
+			name: cursor.name,
 			generation: cursor.generation,
 			targetRun: cursor.targetRun,
 		};

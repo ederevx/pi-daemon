@@ -349,6 +349,33 @@ test("comms_session_wait: a name that changed hands ends rather than follows", a
 	});
 });
 
+test("comms_session_wait: a foreign ending never settles this wait", async () => {
+	const first = { status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true, cursor: cursorAt(1, 2), maxWaitMs: 60000 };
+	const cursors: Array<ReturnType<typeof cursorAt> | undefined> = [
+		{ ...cursorAt(2, 9, 2), nodeId: "node-b" },
+		undefined,
+	];
+	for (const foreignCursor of cursors) {
+		const stranger = { status: "ended", name: "pi-a", nodeId: "node-b",
+			state: "idle", started: true, reason: "exit", verdict: "stranger",
+			...(foreignCursor ? { cursor: foreignCursor } : {}) };
+		const env = invocation(undefined, 0,
+			scripted({ page: first }, { page: stranger }));
+		await withEnv(env, async () => {
+			const result = await call("comms_session_wait", { name: "pi-a" });
+			assertEq(result.isError, true, "a foreign page is reported");
+			assertEq(JSON.stringify((result.details as { cursor?: unknown })
+				.cursor), JSON.stringify(first.cursor),
+				"the wait keeps the cursor of its own run");
+			const text = result.content
+				.map((part) => (part as { text?: string }).text ?? "").join("");
+			assert(!text.includes("stranger"),
+				"the other run's verdict never reaches this wait");
+		});
+	}
+});
+
 test("comms_session_wait: a stale cursor is reported, not attributed", async () => {
 	const env = invocation(
 		{ status: "cursor-expired", name: "pi-a", nodeId: "node-a",
@@ -451,7 +478,7 @@ test("comms_session_wait: zero takes exactly one observation", async () => {
 });
 
 test("SessionWaitFeed: started is the observed run's boolean", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a");
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", feedLimits(200));
 	assertEq(feed.started, false, "no run observed yet");
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy", started: true });
@@ -459,8 +486,8 @@ test("SessionWaitFeed: started is the observed run's boolean", () => {
 });
 
 test("SessionWaitFeed: the result names the run, not the peer's idleness", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, "node-a",
-		feedLimits(200));
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", feedLimits(200), 0,
+		"node-a");
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy", started: true });
 	const settled = feed.result({
@@ -612,8 +639,8 @@ test("comms_session_wait: a refusal is one tool error naming the exit", async ()
 test("SessionWaitFeed: the streamed snapshot keeps the newest lines", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", performance.now(), "node-a",
-		feedLimits(40));
+		(text) => delivered.push(text), "pi-a", feedLimits(40),
+		performance.now(), "node-a");
 	for (let index = 0; index < 60; index++) {
 		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
 			text: `line ${index}` });
@@ -629,7 +656,7 @@ test("SessionWaitFeed: the streamed snapshot keeps the newest lines", () => {
 test("SessionWaitFeed: one line is clipped, not kept whole", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, undefined, feedLimits(20));
+		(text) => delivered.push(text), "pi-a", feedLimits(20), 0);
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy" });
 	feed.notice({ messageId: "m1", from: { agentId: "pi-a" },
@@ -643,8 +670,8 @@ test("SessionWaitFeed: one line is clipped, not kept whole", () => {
 });
 
 test("SessionWaitFeed: the result fits the bound it is given", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, "node-a",
-		feedLimits(200));
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", feedLimits(200), 0,
+		"node-a");
 	for (let index = 0; index < 20; index++) {
 		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
 			text: `line ${index} ${"y".repeat(120)}` });
@@ -659,8 +686,7 @@ test("SessionWaitFeed: the result fits the bound it is given", () => {
 });
 
 test("SessionWaitFeed: a progress line names one peer and one node", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, undefined,
-		feedLimits(80));
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", feedLimits(80), 0);
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a" });
 	const line = (agentId: string, nodeId?: string) => ({
 		messageId: "m", from: { agentId, nodeId }, text: "x",
@@ -691,7 +717,8 @@ test("CommsArgv: a session wait without options sends only its name", () => {
 test("SessionWaitFeed: same-state activity advances the live feed", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a");
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy", started: true, cursor: cursorAt(1, 4) });
 	feed.publish();
@@ -707,7 +734,8 @@ test("SessionWaitFeed: same-state activity advances the live feed", () => {
 test("SessionWaitFeed: a repeated observation does not duplicate activity", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a");
 	const page = activityAt(3, "read", "src/a.ts");
 	feed.observe(page);
 	feed.observe(page);
@@ -720,7 +748,8 @@ test("SessionWaitFeed: a repeated observation does not duplicate activity", () =
 test("SessionWaitFeed: waiting and busy follow the observed state", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a");
 	feed.observe(activityAt(4, "comms_session_wait", "pi-b", 1, 5,
 		"waiting"));
 	feed.observe(activityAt(4, "comms_session_wait", "pi-b", 1, 6, "busy"));
@@ -735,7 +764,8 @@ test("SessionWaitFeed: waiting and busy follow the observed state", () => {
 test("SessionWaitFeed: an activity clear removes the command from the header", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a");
 	feed.observe(activityAt(5, "edit", "src/b.ts", 1, 5));
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy", started: true, cursor: cursorAt(1, 6) });
@@ -750,7 +780,8 @@ test("SessionWaitFeed: an activity clear removes the command from the header", (
 test("SessionWaitFeed: a successor run cannot supply activity", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a");
 	feed.observe(activityAt(6, "bash", "first", 1, 5));
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "idle", origin: "settled", outcome: "settled", started: true,
@@ -765,8 +796,8 @@ test("SessionWaitFeed: a successor run cannot supply activity", () => {
 test("SessionWaitFeed: a replacement generation cannot supply activity", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96),
-		cursorAt(1, 5));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a", cursorAt(1, 5));
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy", started: true, generation: "g1",
 		cursor: { ...cursorAt(1, 6), generation: "g2" },
@@ -779,7 +810,8 @@ test("SessionWaitFeed: a replacement generation cannot supply activity", () => {
 test("SessionWaitFeed: age ticks do not append duplicate history", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a", feedLimits(96));
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0,
+		"node-a");
 	const page = activityAt(8, "bash", "make");
 	feed.observe(page);
 	feed.publish();
@@ -791,8 +823,8 @@ test("SessionWaitFeed: age ticks do not append duplicate history", () => {
 });
 
 test("SessionWaitFeed: a timeout after activity does not claim nothing changed", () => {
-	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a", 0, "node-a",
-		feedLimits(96));
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a",
+		feedLimits(96), 0, "node-a");
 	feed.observe(activityAt(10, "bash", "pytest", 1, 5));
 	const text = feed.result({
 		status: "timed-out", name: "pi-a", state: "busy", started: true,
@@ -807,8 +839,9 @@ test("SessionWaitFeed: a timeout after activity does not claim nothing changed",
 test("SessionWaitFeed: configured window and preview limits are honored", () => {
 	const delivered: string[] = [];
 	const feed = new SessionWaitFeed("pi-a",
-		(text) => delivered.push(text), "pi-a", 0, "node-a",
-		{ lineChars: 24, liveLines: 2, historyLines: 3 });
+		(text) => delivered.push(text), "pi-a",
+		{ lineChars: 24, liveLines: 2, historyLines: 3 }, 0,
+		"node-a");
 	for (let index = 0; index < 6; index++) {
 		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
 			text: `line ${index} ${"z".repeat(60)}` });
@@ -818,4 +851,44 @@ test("SessionWaitFeed: configured window and preview limits are honored", () => 
 	assertEq(lines.length, 3, "the tail keeps two lines under its header");
 	assert(lines.slice(1).every((line) => line.length <= 24),
 		"every line fits the configured width");
+});
+
+test("SessionWaitFeed: a page from another node is refused whole", () => {
+	const delivered: string[] = [];
+	const feed = new SessionWaitFeed("pi-a",
+		(text) => delivered.push(text), "pi-a", feedLimits(96), 0, "node-a");
+	assertEq(feed.observe(activityAt(1, "read", "first.ts")), true,
+		"the first page names the run");
+	assertEq(feed.observe({ ...activityAt(2, "bash", "stranger", 1, 6),
+		nodeId: "node-b", cursor: { ...cursorAt(1, 6), nodeId: "node-b" } }),
+		false, "another node's page is not taken");
+	feed.publish();
+	assert(!delivered[delivered.length - 1].includes("stranger"),
+		"and its command is never shown");
+});
+
+test("SessionWaitFeed: a page whose node and cursor disagree is refused", () => {
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a",
+		feedLimits(96), 0, "node-a");
+	assertEq(feed.observe({ ...activityAt(2, "bash", "split", 1, 6),
+		nodeId: "node-b", cursor: cursorAt(1, 6) }), false,
+		"a first page whose node disagrees with its cursor is another node's");
+});
+
+test("SessionWaitFeed: the final text keeps the verdict and the cursor", () => {
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a",
+		{ lineChars: 200, liveLines: 40, historyLines: 40 }, 0, "node-a");
+	for (let index = 0; index < 40; index++) {
+		feed.notice({ messageId: `m${index}`, from: { agentId: "pi-a" },
+			text: `line ${index} ${"w".repeat(150)}` });
+	}
+	const cursor = cursorAt(1, 9);
+	const text = feed.result({
+		status: "settled", name: "pi-a", started: true, waitedMs: 3000,
+		cursor,
+	}, 400);
+	assert(text.includes("The observed run settled."),
+		"the verdict survives a tight bound");
+	assert(text.includes(JSON.stringify(cursor)),
+		"the cursor a caller continues from survives whole");
 });

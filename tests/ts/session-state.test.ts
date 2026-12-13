@@ -229,29 +229,30 @@ test("session-state: a daemon that does not answer never gets a sample", async (
 	assertEq(calls[0].includes("--activity"), false, "and nothing is named");
 });
 
-test("session-state: an ordinary publish carries the running command", async () => {
+test("session-state: a new ordinary publication withdraws the fence", async () => {
 	const { calls, exec } = answering();
 	const writer = sampling();
 	await writer.publish(exec, "pi-a", "busy");
 	writer.beginActivity("call-1", "read", { path: "a.ts" });
+	// The state moved, so the fence moves with it: whatever sample the
+	// tracker sends is bound to the new publication, never the old one.
 	await writer.publish(exec, "pi-a", "busy");
-	const carried = calls[calls.length - 1];
-	assert(carried.includes("--activity"), "the publish names the tool");
-	assert(carried[carried.indexOf("--activity") + 1].includes("a.ts"),
-		"and its argument");
 	await settle();
-	assertEq(calls.length, 2, "the sample it consumed is not repeated");
+	const sample = calls[calls.length - 1];
+	assert(sample.includes("--activity"), "the sample follows the receipt");
+	const base = sample[sample.indexOf("--activity-base") + 1];
+	assertEq(base, calls[calls.length - 2][calls[calls.length - 2]
+		.indexOf("--seq") + 1], "fenced by the new publication");
 });
 
-test("session-state: an idle publish names no activity", async () => {
+test("session-state: an idle publish drops what was running", async () => {
 	const { calls, exec } = answering();
 	const writer = sampling();
 	await writer.publish(exec, "pi-a", "busy");
 	writer.beginActivity("call-1", "bash", { command: "make" });
-	writer.resetActivity();
 	await writer.publish(exec, "pi-a", "idle", false, "settled");
-	const idle = calls[calls.length - 1];
-	assertEq(idle.includes("--activity"), false, "an idle names nothing running");
+	await settle();
+	assertEq(calls.length, 2, "the idle publication is all that was sent");
 });
 
 test("session-state: a settlement cancels a pending sample", async () => {
@@ -264,15 +265,51 @@ test("session-state: a settlement cancels a pending sample", async () => {
 	assertEq(calls.length, 1, "no sample outlives the run it described");
 });
 
-test("session-state: a refused publish cannot become a fence", async () => {
+test("session-state: a refused publish leaves no fence at all", async () => {
 	const { calls, exec } = answering((seq) => seq === 0);
 	const writer = sampling();
 	await writer.publish(exec, "pi-a", "busy");
 	await writer.publish(exec, "pi-a", "busy");
 	writer.beginActivity("call-1", "bash", { command: "make" });
 	await settle();
+	assertEq(calls.some((call) => call.includes("--activity")), false,
+		"a state the daemon refused may not be sampled against");
+});
+
+test("session-state: a reload disposes the activity of the runtime it replaced", async () => {
+	const { calls, exec } = answering();
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	writer.beginActivity("call-1", "bash", { command: "make" });
+	writer.stop("reload");
+	await settle();
+	assertEq(calls.length, 1, "the replaced runtime's timer is gone");
+	// The replacement runtime publishes again, and a sample needs its own
+	// receipt before anything may be named.
+	await writer.publish(exec, "pi-a", "busy");
+	writer.configureActivity({ previewChars: 64, intervalMs: 0,
+		arguments: true });
+	writer.beginActivity("call-2", "read", { path: "b.ts" });
+	await settle();
 	const sample = calls[calls.length - 1];
-	assertEq(sample[sample.indexOf("--activity-base") + 1],
-		calls[0][calls[0].indexOf("--seq") + 1],
-		"the fence stays the accepted sequence");
+	assert(sample.includes("--activity"), "the new runtime samples");
+	assert(sample[sample.indexOf("--activity") + 1].includes("b.ts"),
+		"and names its own command");
+});
+
+test("session-state: a blocked call keeps the state waiting through a release", async () => {
+	const { calls, exec } = answering();
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	writer.beginActivity("call-1", "comms_session_wait", { name: "pi-b" });
+	writer.beginActivity("call-2", "comms_session_wait", { name: "pi-c" });
+	writer.setWaiting(true, "call-1");
+	writer.setWaiting(true, "call-2");
+	await writer.publish(exec, "pi-a", "waiting");
+	writer.setWaiting(false, "call-2");
+	writer.endActivity("call-2");
+	// One blocked call is left, so the release still reports a wait.
+	await writer.publish(exec, "pi-a", "busy");
+	assertEq(calls[calls.length - 1][2], "waiting",
+		"the session is waiting while a call still blocks");
 });

@@ -8,6 +8,7 @@
  */
 
 import { CommsAckProtocol } from "./ack-protocol.ts";
+import type { PublishedActivity } from "../session-state/activity.ts";
 
 export { CommsArgv } from "./argv.ts";
 export { CommsExit } from "./exit.ts";
@@ -165,13 +166,7 @@ export interface SessionWaitResult {
 
 /** The tool one observed run is running, bounded and already sanitized.
  *  Only a session that publishes activity reports one. */
-export interface SessionActivity {
-	/** Distinguishes two invocations of the same command. */
-	id: number;
-	/** The invoked tool's name. */
-	tool: string;
-	/** The selected argument, when the publisher shows one. */
-	detail?: string;
+export interface SessionActivity extends PublishedActivity {
 	/** The run the hosting daemon attributed this activity to. */
 	run: number;
 }
