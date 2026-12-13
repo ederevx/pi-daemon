@@ -1,8 +1,9 @@
 /**
  * pi-daemon — minimal zero-dependency TS test harness (same shape as the
- * pi-cache suite). Run from the repo root:
+ * pi-cache suite). The gate runs these files one job each through the
+ * shared test kit:
  *
- *   node --experimental-strip-types --experimental-transform-types tests/ts/run.ts
+ *   python3 tests/run.py [--typescript-only]
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -88,16 +89,6 @@ class TestRegistry {
       failed: [...this.failures],
       skipped: [...this.skipped],
     };
-    // One machine-readable line for a reader that parses text: the gate
-    // reads "name: reason", so the skips keep that shape here even though
-    // the report above carries them apart.
-    console.log(
-      "pi-ts-summary " +
-        JSON.stringify({
-          ...report,
-          skipped: report.skipped.map((entry) => `${entry.name}: ${entry.reason}`),
-        }),
-    );
     return report;
   }
 
@@ -178,20 +169,16 @@ export function cleanupScratch(): void {
   }
 }
 
-/** The host packages package.json declares as peers that do not resolve
- *  from this checkout: a module importing one cannot load. */
-export function preflight(): string | undefined {
-  const missing = unresolvedPeers();
-  if (missing.length === 0) return undefined;
-  return `blocked: ${missing.join(", ")} unresolved; link package.json's ` +
-    "peerDependencies from the pi install into node_modules/";
-}
-
-export function unresolvedPeers(): string[] {
+/** Why this suite cannot run on this host, or nothing.
+ *
+ *  The product imports pi's own packages as peers. The suite answers, once,
+ *  before any file runs: asked per file, one missing package would block
+ *  every file and say nothing about the suite. */
+export function suitePreflight(): string | undefined {
   const manifest = JSON.parse(
     readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
   );
-  return Object.keys(manifest.peerDependencies ?? {}).filter((name) => {
+  const missing = Object.keys(manifest.peerDependencies ?? {}).filter((name) => {
     try {
       import.meta.resolve(name);
       return false;
@@ -199,6 +186,9 @@ export function unresolvedPeers(): string[] {
       return true;
     }
   });
+  if (missing.length === 0) return undefined;
+  return `blocked: ${missing.join(", ")} unresolved; link package.json's ` +
+    "peerDependencies from the pi install into node_modules/";
 }
 
 /** The roots, service identities and session identities the suite owns.

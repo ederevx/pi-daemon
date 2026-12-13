@@ -2,8 +2,10 @@
 """pi-daemon validation runner: OOP/removal lint, unit tests, and the
 real daemon+client integration test. Zero dependencies (stdlib only).
 
-Every step runs in one suite-owned environment, so no test can read,
-write or signal the host's own daemon roots. The gate also snapshots the
+Every step's jobs run in one pool, each in a process and a scratch tree of
+its own, so no test can read, write or signal the host's own daemon roots.
+The pool never starts more jobs than this host has processors, and a
+step's outcomes are read back in job order. The gate also snapshots the
 host's installed descriptors before and after the run, read-only, and
 compares them in full.
 
@@ -18,16 +20,16 @@ or the host's daemon did not survive; 2 validation was incomplete
 because a case reported its prerequisite blocked.
 
 Usage:
-    python3 tests/run.py
+    python3 tests/run.py [--typescript-only]
 """
 
-import json
+import argparse
 import hashlib
+import json
 import os
 import re
 import shlex
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -40,6 +42,12 @@ from kit import verify  # noqa: E402
 # What this gate runs must be the kit its owner published, decided before
 # any module of it - or of the suite that uses it - is imported.
 verify.verify(os.path.join(REPO, "tests", "kit"))
+
+from kit import configuration  # noqa: E402
+from kit import pool as scheduler  # noqa: E402
+from kit import process as supervisor  # noqa: E402
+from kit import result  # noqa: E402
+from kit import typescript  # noqa: E402
 
 import isolation  # noqa: E402
 import pi_platform
@@ -55,8 +63,6 @@ SKIPPED = re.compile(
     r"^(?P<name>\S+) \((?P<where>[^)]*)\) \.\.\. skipped (?P<reason>.*)$")
 PROBLEM = re.compile(
     r"^(?P<kind>FAIL|ERROR): (?P<name>\S+) \((?P<where>[^)]*)\)")
-# A harness of its own prints one of these instead of unittest's shape.
-SUMMARY = re.compile(r"^pi-ts-summary (?P<body>\{.*\})$")
 
 
 def _keep_logs(name, index, output):
@@ -73,68 +79,133 @@ def _keep_logs(name, index, output):
 
 
 class Step:
-    """One command the gate runs, and what its own output says it did.
+    """One named command, or one plan of jobs, and what their output says.
 
-    The output is captured and parsed because a `unittest` module exits
-    zero while skipping tests, and a gate that trusts the exit code alone
-    reports coverage it never had.
+    The output is read because a `unittest` module exits zero while skipping
+    tests, and a gate that trusts the exit code alone reports coverage it
+    never had; a structured job writes its counts down instead, and those
+    are read as the document they are. Every job runs in the one pool and
+    the outcomes come back in job order, so the report is the same whatever
+    order the workers finished in.
     """
 
-    def __init__(self, name, command, suite=False):
+    def __init__(self, name, command=(), suite=False):
         self.name = name
-        self.command = command
+        self.command = tuple(command)
         self.suite = suite
-        self.returncode = None
+        self.returncode = 0
         self.ran = 0
         self.failed = []
         self.unsupported = []
         self.blocked = []
         self.kept = None
 
-    def execute(self, environment, scratch, index):
+    def jobs(self, settings):
+        """The jobs this step runs, numbered from zero."""
+        return (result.Job(index=0, name=self.name, command=self.command,
+                           cwd=REPO, timeout_seconds=settings.timeout),)
+
+    def outcomes(self, pool, settings):
+        """Every job's outcome, in job order."""
+        return pool.run(self.jobs(settings))
+
+    def execute(self, pool, settings, index):
         print(f"== {self.name} ==")
-        print("command: " + shlex.join(self.command))
-        log = os.path.join(scratch.root, "step-%d.log" % index)
-        with open(log, "wb") as handle:
-            self.returncode = subprocess.run(
-                self.command, cwd=REPO, env=environment,
-                stdout=handle, stderr=subprocess.STDOUT).returncode
-        with open(log, "r", encoding="utf-8", errors="replace") as handle:
-            output = handle.read()
-        sys.stdout.write(output)
-        if self.suite:
-            self._read(output)
-            if self.ran == 0:
+        outcomes = ()
+        try:
+            outcomes = tuple(self.outcomes(pool, settings))
+            output = "".join(self._replay(outcome) for outcome in outcomes)
+            self.accept(outcomes)
+            if self.suite and self.ran == 0 and not self.failed:
                 # A suite that reports no count is a step whose coverage
                 # nobody measured, whatever its exit code said.
                 self.failed.append("no test count reported")
-        print()
-        ok = self.returncode == 0 and not self.failed
-        print(f"{self.name}: ok" if ok
-              else f"{self.name}: FAILED ({self.returncode})")
-        if not ok:
-            # The scratch tree goes away with the run, so a failure's own
-            # output is copied out: a report that names a failure and cannot
-            # show it leaves the next reader to guess.
-            self.kept = _keep_logs(self.name, index, output)
-            print("output kept: " + self.kept)
-        return ok
+            print()
+            ok = self.returncode == 0 and not self.failed
+            print(f"{self.name}: ok" if ok
+                  else f"{self.name}: FAILED ({self.returncode})")
+            if not ok:
+                # The job trees go away with the run, so a failure's own
+                # output is copied out: a report that names a failure and
+                # cannot show it leaves the next reader to guess.
+                self.kept = _keep_logs(self.name, index, output)
+                print("output kept: " + self.kept)
+        finally:
+            for outcome in outcomes:
+                self._release(pool, outcome)
+        return self.returncode == 0 and not self.failed
+
+    def accept(self, outcomes):
+        """Read every outcome, in job order, into this step's counts."""
+        for outcome in outcomes:
+            if outcome.job.kind == result.PREFLIGHT:
+                self._answer(outcome)
+            elif outcome.job.kind in result.STRUCTURED:
+                self._measure(outcome)
+            else:
+                self._read(self._log(outcome))
+        self.returncode = next(
+            (outcome.returncode if outcome.returncode is not None else 1
+             for outcome in outcomes if outcome.failed), 0)
+
+    def _replay(self, outcome):
+        """One job's command and output, printed where it happened."""
+        print("command: " + shlex.join(outcome.job.command))
+        text = self._log(outcome)
+        sys.stdout.write(text)
+        return text
+
+    def _log(self, outcome):
+        """A job's own output, and what the pool had to say about it."""
+        text = ""
+        if outcome.log_path:
+            try:
+                with open(outcome.log_path, "r", encoding="utf-8",
+                          errors="replace") as handle:
+                    text = handle.read()
+            except OSError:
+                text = ""
+        if outcome.error:
+            text += "%s: %s\n" % (outcome.job.name, outcome.error)
+        return text if not text or text.endswith("\n") else text + "\n"
+
+    def _release(self, pool, outcome):
+        """Give a job's tree back; a tree an unconfirmed process owns stays."""
+        try:
+            pool.process.cleanup(outcome)
+        except ValueError as error:
+            self.failed.append(str(error))
+
+    def _measure(self, outcome):
+        """One job's own document: the counts it measured, not its exit code."""
+        try:
+            measured = result.read_result(outcome)
+        except ValueError as error:
+            self.failed.append(outcome.job.name)
+            print("  unreadable: %s" % (error,))
+            return
+        self.ran += measured.ran
+        self.failed.extend(measured.failed)
+        for entry in measured.skipped:
+            self._classify(entry.name, entry.kind, entry.reason)
+
+    def _answer(self, outcome):
+        """One suite-level answer: a case named for the suite, or nothing."""
+        try:
+            reason = typescript.read_preflight(outcome)
+        except ValueError as error:
+            self.failed.append(outcome.job.name)
+            print("  unreadable: %s" % (error,))
+            return
+        if not reason:
+            return
+        self.ran += 1
+        kind = (result.BLOCKED if reason.startswith(BLOCKED)
+                else result.UNSUPPORTED)
+        self._classify(SUITE_CASE, kind, reason)
 
     def _read(self, output):
         for line in output.splitlines():
-            found = SUMMARY.match(line)
-            if found:
-                try:
-                    summary = json.loads(found.group("body"))
-                except ValueError:
-                    self.failed.append("unreadable summary line")
-                    continue
-                self.ran = int(summary.get("ran") or 0)
-                for name in summary.get("failed") or []:
-                    self.failed.append(str(name))
-                for entry in summary.get("skipped") or []:
-                    self._skip(str(entry), "")
-                continue
             found = RAN.match(line)
             if found:
                 self.ran = int(found.group("count"))
@@ -153,7 +224,7 @@ class Step:
                                                 found.group("where")))
 
     def _skip(self, entry, detail):
-        """Sort one skipped case into unsupported or blocked."""
+        """Sort one skipped case the printed text reported."""
         if detail:
             name, rest = entry, detail
         elif ": " in entry:
@@ -161,11 +232,19 @@ class Step:
         else:
             name, rest = entry, ""
         reason = rest.strip().strip("'\"").strip()
-        if reason.startswith(BLOCKED):
-            self.blocked.append(
-                (name, reason[len(BLOCKED):].lstrip(" :")))
+        kind = (result.BLOCKED if reason.startswith(BLOCKED)
+                else result.UNSUPPORTED)
+        self._classify(name, kind, reason)
+
+    def _classify(self, name, kind, reason):
+        """Record one skipped case as the kind its producer declared."""
+        text = reason.strip().strip("'\"").strip()
+        if kind == result.BLOCKED and text.startswith(BLOCKED):
+            text = text[len(BLOCKED):].lstrip(" :")
+        if kind == result.BLOCKED:
+            self.blocked.append((name, text))
         else:
-            self.unsupported.append((name, reason))
+            self.unsupported.append((name, text))
 
     @property
     def passed(self):
@@ -173,6 +252,87 @@ class Step:
             return 1 if self.returncode == 0 else 0
         return max(0, self.ran - len(self.failed)
                    - len(self.unsupported) - len(self.blocked))
+
+
+# The extension's own Node suite: this gate is its manifest, so a file that
+# is not listed here never runs.
+TYPESCRIPT_FILES = (
+    "daemon.test.ts",
+    "completion.test.ts",
+    "offload.test.ts",
+    "offload-owners.test.ts",
+    "offload-policy.test.ts",
+    "pre-daemon.test.ts",
+    "delegation.test.ts",
+    "remote-guard.test.ts",
+    "settings.test.ts",
+    "settings-kit.test.ts",
+    "settings-parity.test.ts",
+    "provisioning.test.ts",
+    "discovery.test.ts",
+    "comms-tools.test.ts",
+    "comms-session-tools.test.ts",
+    "comms-delivery.test.ts",
+    # The four gates composed: every handler order, both full walk orders.
+    "gate-composition.test.ts",
+    "settings-reconciler.test.ts",
+    "control.test.ts",
+    "shared-text.test.ts",
+    "tickets.test.ts",
+    "sessions.test.ts",
+    # Isolated from the process-wide state each test needs: this file drives
+    # its own publishers, and lifts every stop it sets.
+    "session-state.test.ts",
+)
+
+# The case that answers for a suite no host here can run as a whole.
+SUITE_CASE = "extension suite"
+
+
+class TypeScriptStep(Step):
+    """The extension's Node files, one job each, after one decision.
+
+    Whether the suite can run here at all is a suite-level question: asked
+    before any file is submitted, a host without the extension's peers
+    reports one blocked case instead of one per file.
+    """
+
+    def __init__(self, name, root, harness, names):
+        super().__init__(name, suite=True)
+        self.root = root
+        self.harness = harness
+        self.names = tuple(names)
+
+    def outcomes(self, pool, settings):
+        suite, reason = self._suite(settings)
+        if suite is None:
+            # A prerequisite, not a verdict: no file can run without Node.
+            self.ran += 1
+            self._classify(SUITE_CASE, result.BLOCKED, reason)
+            return ()
+        asked = tuple(pool.run((suite.preflight_job(),)))
+        if not self._may_run(asked[0]):
+            return asked
+        return asked + tuple(pool.run(suite.jobs(self.names)))
+
+    def _suite(self, settings):
+        """This suite's job factory, or why this host has none."""
+        try:
+            return typescript.TypeScriptSuite(
+                self.root, self.harness, settings.timeout), None
+        except typescript.NodeUnavailable as error:
+            return None, str(error)
+
+    def _may_run(self, outcome):
+        """Whether this host may run the suite: any reason at all refuses.
+
+        A document that does not parse is a refusal here and a failure in
+        `accept`, so no file is ever submitted on a guess.
+        """
+        try:
+            return not typescript.read_preflight(outcome)
+        except ValueError:
+            return False
 
 
 class Sentinel:
@@ -281,6 +441,13 @@ def preservation(before, after):
             "fields and endpoint bytes" % len(before))
 
 
+def typescript_step():
+    """The extension's Node suite, as this gate declares it."""
+    return TypeScriptStep("extension tests (TS)", REPO,
+                          os.path.join(REPO, "tests", "ts", "harness.ts"),
+                          TYPESCRIPT_FILES)
+
+
 def steps():
     """The gate, in order: lint, unit suites, then the real integrations."""
     python = sys.executable
@@ -314,10 +481,10 @@ def steps():
              [python, "tests/pi_rc_activation_test.py", "-v"], suite=True),
         Step("pi-rc relay tests",
              [python, "tests/pi_rc_relay_test.py", "-v"], suite=True),
-        Step("extension tests (TS)",
-             ["node", "--experimental-strip-types",
-              "--experimental-transform-types", "tests/ts/run.ts"],
-             suite=True),
+        typescript_step(),
+        # The kit this gate runs everything else with, and the report's own
+        # reader: a gate cannot claim a property its own engine fails.
+        Step("test kit tests", [python, "tests/kit_test.py"], suite=True),
         Step("suite isolation test", [python, "tests/isolation_test.py", "-v"],
              suite=True),
         Step("gate report tests", [python, "tests/gate_report_test.py", "-v"],
@@ -385,12 +552,26 @@ def report(ran_steps, invocation, before, after, sentinel):
     return failed_steps, blocked
 
 
-def main():
+def main(arguments):
+    """Run the steps this invocation asked for, and report what they measured."""
+    parser = argparse.ArgumentParser(description="Validate pi-daemon.")
+    parser.add_argument("--typescript-only", action="store_true",
+                        help="run the extension's Node suite alone")
+    requested = parser.parse_args(arguments)
+    settings = configuration.Configuration.from_environment()
     scratch = isolation.ScratchEnvironment()
-    environment = scratch.environment()
-    process = pi_platform.ProcessControl()
+    # One pool for the whole gate: the host's own processor count is the
+    # ceiling, and every job runs in a tree and an environment of its own.
+    # Those trees sit in the host's short scratch directory rather than
+    # inside this run's own: a case that binds a unix socket has only the
+    # platform's path limit to live within, and one level less is that much
+    # more room for the endpoint it must not move.
+    runner = supervisor.Process(isolation.host_scratch(), settings,
+                               isolation.policy())
+    pool = scheduler.TestPool(process=runner, settings=settings)
+    control = pi_platform.ProcessControl()
     invocation = shlex.join([sys.executable] + sys.argv)
-    before = host_daemons(process)
+    before = host_daemons(control)
     # Not a root this gate names anywhere: a service here answers only a
     # test that dialed a name inherited from outside the suite tree. Zero
     # connections is evidence about that name, not about every service the
@@ -398,14 +579,15 @@ def main():
     sentinel = Sentinel(os.path.join(scratch.root, "not-a-suite-root"))
     try:
         ran_steps = []
+        plan = [typescript_step()] if requested.typescript_only else steps()
         try:
-            for index, step in enumerate(steps()):
+            for index, step in enumerate(plan):
                 ran_steps.append(step)
-                step.execute(environment, scratch, index)
+                step.execute(pool, settings, index)
         finally:
             # Capture the host's state whatever the steps did: a step that
             # raised must not also cost the preservation comparison.
-            after = host_daemons(process)
+            after = host_daemons(control)
         failed_steps, blocked = report(ran_steps, invocation, before, after,
                                        sentinel)
         if failed_steps or sentinel.connections or \
@@ -427,4 +609,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

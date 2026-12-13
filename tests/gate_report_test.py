@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
-"""The gate's report: what a suite's own output is read as.
+"""The gate's report: what a suite's own measurement is read as.
 
-The gate decides coverage from the text a suite printed, so a case it
-misreads is a case it credits wrongly: a blocked prerequisite counted as a
-pass is a run that exited zero without showing the property. These cases
-feed the parser the shapes a suite and the TypeScript harness print.
+The gate decides coverage from what a suite reported - a structured job's
+document, or the text a Python suite printed - so a case it misreads is a
+case it credits wrongly: a blocked prerequisite counted as a pass is a run
+that exited zero without showing the property. These cases feed the reader
+the shapes both producers emit, the document through the real worker.
 """
 
 import os
 import shutil
-import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import run  # noqa: E402
-from kit import configuration, typescript  # noqa: E402
+from kit import configuration, process, result, typescript  # noqa: E402
 
 
 class ReportTests(unittest.TestCase):
@@ -54,38 +56,80 @@ class ReportTests(unittest.TestCase):
             "Ran 1 test in 0.001s\n")
         self.assertEqual(["test_example (example.Tests)"], step.failed)
 
-    def test_the_harness_summary_keeps_its_blocked_classification(self):
+    def test_a_file_document_reaches_the_step_as_a_suite(self):
         node = shutil.which("node")
         if not node:
             self.skipTest("this host has no node")
-        # The harness itself, not a test file: its peers are the thing a
-        # missing prerequisite would block, and this case must hold either
-        # way. Its own output is the producer, the gate's reader consumes it.
-        script = (
-            'import { registry, skip, test } from "./tests/ts/harness.ts";\n'
-            'test("needs a peer", () => skip("blocked: no peer here"));\n'
-            'await registry.runAll();\n')
         settings = configuration.Configuration.from_environment()
-        completed = subprocess.run(
-            (node,) + typescript.FLAGS + ("--input-type=module", "--eval",
-                                          script),
-            cwd=REPO, capture_output=True, text=True,
-            timeout=settings.timeout)
-        self.assertEqual(0, completed.returncode, completed.stderr)
-        summary = [line for line in completed.stdout.splitlines()
-                   if line.startswith("pi-ts-summary ")]
-        self.assertEqual(1, len(summary))
-        step = run.Step("example", ["true"], suite=True)
-        step._read(summary[0] + "\n")
-        self.assertEqual([], step.unsupported)
-        self.assertEqual([("needs a peer", "no peer here")], step.blocked)
-
-    def test_a_summary_blocked_entry_is_blocked(self):
-        step = self._step(
-            'pi-ts-summary {"ran": 2, "failed": [], '
-            '"skipped": ["case (mod): blocked: no node"]}\n')
-        self.assertEqual(2, step.ran)
-        self.assertEqual([("case (mod)", "no node")], step.blocked)
+        scratch = tempfile.mkdtemp(prefix="pdt-report-",
+                                   dir=run.isolation.host_scratch())
+        try:
+            case = os.path.join(scratch, "blocked.test.ts")
+            with open(case, "w", encoding="utf-8") as handle:
+                handle.write(
+                    'import { skip, test } from "%s";\n'
+                    'test("needs a peer", () => skip("blocked: no peer here"));\n'
+                    % Path(os.path.join(REPO, "tests", "ts",
+                                        "harness.ts")).as_uri())
+            root = os.path.join(scratch, "jobs")
+            os.makedirs(root)
+            runner = process.Process(root, settings)
+            outcome = runner.execute(result.Job(
+                index=0, name="blocked.test.ts",
+                command=(node,) + typescript.FLAGS + (
+                    os.path.join(REPO, "tests", "kit", "run-file.ts"),
+                    os.path.join(REPO, "tests", "ts", "harness.ts"), case),
+                cwd=REPO, timeout_seconds=settings.timeout,
+                kind=result.TYPESCRIPT))
+            self.assertEqual("", outcome.error)
+            self.assertEqual(0, outcome.returncode)
+            step = run.Step("example", ["true"], suite=True)
+            step.accept([outcome])
+            self.assertEqual(1, step.ran)
+            self.assertEqual(0, step.passed)
+            self.assertEqual([], step.unsupported)
+            self.assertEqual([("needs a peer", "no peer here")], step.blocked)
+            self.assertEqual([], step.failed)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    def test_a_suite_level_refusal_is_one_named_case(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("this host has no node")
+        settings = configuration.Configuration.from_environment()
+        scratch = tempfile.mkdtemp(prefix="pdt-suite-",
+                                   dir=run.isolation.host_scratch())
+        try:
+            # A copy of the harness where its peers cannot resolve: the one
+            # decision must name the suite once and submit no file at all.
+            suite = os.path.join(scratch, "suite", "tests", "ts")
+            os.makedirs(suite)
+            shutil.copy(os.path.join(REPO, "tests", "ts", "harness.ts"),
+                        os.path.join(suite, "harness.ts"))
+            with open(os.path.join(scratch, "suite", "package.json"), "w",
+                      encoding="utf-8") as handle:
+                handle.write('{"peerDependencies": {"no-such-peer-xyz": "1"}}\n')
+            # Named but never created: a file job would report it missing.
+            step = run.TypeScriptStep(
+                "extension suite", os.path.join(scratch, "suite"),
+                os.path.join(suite, "harness.ts"), ("never-reached.test.ts",))
+            root = os.path.join(scratch, "jobs")
+            os.makedirs(root)
+            pool = run.scheduler.TestPool(
+                process=process.Process(root, settings), settings=settings)
+            outcomes = tuple(step.outcomes(pool, settings))
+            self.assertEqual(1, len(outcomes))
+            step.accept(outcomes)
+            self.assertEqual(1, step.ran)
+            self.assertEqual(0, step.passed)
+            self.assertEqual([], step.failed)
+            self.assertEqual(
+                [("extension suite",
+                  "no-such-peer-xyz unresolved; link package.json's "
+                  "peerDependencies from the pi install into node_modules/")],
+                step.blocked)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == "__main__":
