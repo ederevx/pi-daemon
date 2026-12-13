@@ -88,9 +88,16 @@ class TestRegistry {
       failed: [...this.failures],
       skipped: [...this.skipped],
     };
-    // One machine-readable line so a reader of this file's output counts
-    // these cases instead of reporting the whole suite as one check.
-    console.log("pi-ts-summary " + JSON.stringify(report));
+    // One machine-readable line for a reader that parses text: the gate
+    // reads "name: reason", so the skips keep that shape here even though
+    // the report above carries them apart.
+    console.log(
+      "pi-ts-summary " +
+        JSON.stringify({
+          ...report,
+          skipped: report.skipped.map((entry) => `${entry.name}: ${entry.reason}`),
+        }),
+    );
     return report;
   }
 

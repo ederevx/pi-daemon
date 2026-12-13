@@ -8,7 +8,10 @@ feed the parser the shapes a suite and the TypeScript harness print.
 """
 
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,6 +53,38 @@ class ReportTests(unittest.TestCase):
             "FAIL: test_example (example.Tests)\n"
             "Ran 1 test in 0.001s\n")
         self.assertEqual(["test_example (example.Tests)"], step.failed)
+
+    def test_the_harness_summary_keeps_its_blocked_classification(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("this host has no node")
+        scratch = tempfile.mkdtemp(prefix="pdt-report-",
+                                   dir=run.isolation.host_scratch())
+        try:
+            case = os.path.join(scratch, "blocked.test.ts")
+            with open(case, "w", encoding="utf-8") as handle:
+                handle.write(
+                    'import { skip, test } from "%s";\n'
+                    'test("needs a peer", () => skip("blocked: no peer here"));\n'
+                    % os.path.join(REPO, "tests", "ts", "harness.ts"))
+            result_path = os.path.join(scratch, "result.json")
+            completed = subprocess.run(
+                (node, "--experimental-strip-types",
+                 "--experimental-transform-types",
+                 os.path.join(REPO, "tests", "kit", "run-file.ts"),
+                 os.path.join(REPO, "tests", "ts", "harness.ts"), case),
+                cwd=REPO, capture_output=True, text=True, timeout=120,
+                env=dict(os.environ, PI_TEST_RESULT_FILE=result_path))
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            summary = [line for line in completed.stdout.splitlines()
+                       if line.startswith("pi-ts-summary ")]
+            self.assertEqual(1, len(summary))
+            step = run.Step("example", ["true"], suite=True)
+            step._read(summary[0] + "\n")
+            self.assertEqual([], step.unsupported)
+            self.assertEqual([("needs a peer", "no peer here")], step.blocked)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
     def test_a_summary_blocked_entry_is_blocked(self):
         step = self._step(
