@@ -2963,111 +2963,159 @@ class ReloadRoundTests(unittest.TestCase):
         self.assertEqual(reload.entries, 2, "both rounds ran")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class ActivityTests(unittest.TestCase):
-    """What a hosted session may publish about the tool it is running."""
+    """What a hosted session may publish about the tool it is running.
+
+    A sample names the process that sent it, so every case here starts the
+    record and publishes as this process, exactly as a hosted session does.
+    """
 
     def setUp(self):
         self.base = roots()
         self.store, self.config = store_for(self.base)
+        self.record, _created = reserve(self.store)
+        self.store.mark_started(self.record.id, os.getpid(),
+                                ProcessIdentity.current(os.getpid()))
 
     def snapshot(self):
         return self.store.wait_snapshot("pi-a")
 
-    def test_activity_is_bound_to_the_accepted_run(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1)
-        self.assertTrue(self.store.publish(
-            "pi-a", "busy", 2, activity={"id": 1, "tool": "bash",
-                                         "detail": "make"},
-            activity_present=True))
+    def publish(self, state, seq, turn=None, aborted=None, origin=None,
+                activity=None, activity_present=False, activity_base=None):
+        return self.store.publish("pi-a", state, seq, os.getpid(), aborted,
+                                  turn, None, origin, activity,
+                                  activity_present, activity_base)
+
+    def sample(self, seq, tool="bash", detail=None, state="busy", turn=1,
+               activity_base=None, key="pi-a"):
+        """One command sample, fenced by the publication it belongs to."""
+        return self.store.publish(
+            key, state, seq, os.getpid(), None, turn, None, None,
+            None if tool is None else {"id": seq, "tool": tool,
+                                       "detail": detail},
+            True, activity_base)
+
+    def show(self, seq, tool="bash", detail=None, state="busy", turn=1):
+        """An accepted publication, then a sample of the command it runs."""
+        self.assertTrue(self.publish(state, seq, turn))
+        return self.sample(seq + 1, tool, detail, state, turn, seq)
+
+    def test_a_sample_names_the_command_of_its_run(self):
+        self.show(1, "bash", "make")
         activity = self.snapshot()["activity"]
         self.assertEqual(activity["detail"], "make")
         self.assertEqual(activity["run"], 1, "the daemon attributes the run")
 
     def test_a_sample_advances_the_sequence_but_never_the_run(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1, None, None, 1)
-        self.assertTrue(self.store.publish(
-            "pi-a", "busy", 2, None, None, 1,
-            activity={"id": 2, "tool": "read", "detail": "a.ts"},
-            activity_present=True, activity_base=1))
+        self.show(1, "bash", "make")
+        self.sample(3, "read", "a.ts", activity_base=1)
         snapshot = self.snapshot()
-        self.assertEqual(snapshot["seq"], 2)
+        self.assertEqual(snapshot["seq"], 3)
         self.assertEqual(snapshot["run"], 1, "a sample starts no run")
-        self.assertEqual(snapshot["activity"]["id"], 2)
+        self.assertEqual(snapshot["activity"]["detail"], "a.ts")
+
+    def test_a_sample_without_a_pid_is_refused(self):
+        self.publish("busy", 1, 1)
+        self.assertFalse(self.store.publish(
+            "pi-a", "busy", 2, None, None, 1,
+            activity={"id": 1, "tool": "bash"},
+            activity_present=True, activity_base=1))
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_a_sample_from_another_process_is_refused(self):
+        self.publish("busy", 1, 1)
+        self.assertFalse(self.store.publish(
+            "pi-a", "busy", 2, os.getpid() + 1, None, 1,
+            activity={"id": 1, "tool": "bash"},
+            activity_present=True, activity_base=1))
+        self.assertIsNone(self.snapshot()["activity"])
 
     def test_a_sample_outside_its_base_is_refused(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1)
-        self.assertFalse(self.store.publish(
-            "pi-a", "busy", 2, activity={"id": 3, "tool": "bash"},
-            activity_present=True, activity_base=0))
+        self.publish("busy", 1, 1)
+        self.assertFalse(self.sample(2, activity_base=0))
         self.assertIsNone(self.snapshot()["activity"])
 
     def test_a_sample_cannot_reopen_a_settled_run(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1)
-        self.store.publish("pi-a", "idle", 2, None, None, None, None,
-                           "settled")
-        self.assertFalse(self.store.publish(
-            "pi-a", "busy", 3, activity={"id": 4, "tool": "bash"},
-            activity_present=True, activity_base=2))
+        self.publish("busy", 1, 1)
+        self.publish("idle", 2, 1, origin="settled")
+        self.assertFalse(self.sample(3, activity_base=2))
         self.assertIsNone(self.snapshot()["activity"])
 
     def test_a_sample_of_another_turn_is_refused(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1, None, None, 1)
-        self.assertFalse(self.store.publish(
-            "pi-a", "busy", 2, None, None, 2,
-            activity={"id": 5, "tool": "bash"},
-            activity_present=True, activity_base=1))
+        self.publish("busy", 1, 1)
+        self.assertFalse(self.sample(2, turn=2, activity_base=1))
         self.assertIsNone(self.snapshot()["activity"])
 
-    def test_an_idle_and_a_new_turn_clear_the_command(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1, None, None, 1,
-                           activity={"id": 1, "tool": "bash"},
-                           activity_present=True)
-        self.store.publish("pi-a", "idle", 2, None, None, 1)
+    def test_a_sample_outside_a_working_state_is_refused(self):
+        self.publish("idle", 1, 1)
+        self.assertFalse(self.sample(2, activity_base=1))
         self.assertIsNone(self.snapshot()["activity"])
-        self.store.publish("pi-a", "busy", 3, None, None, 1,
-                           activity={"id": 2, "tool": "read"},
-                           activity_present=True)
-        self.store.publish("pi-a", "busy", 4, None, None, 2)
+
+    def test_an_ordinary_publication_never_installs_a_preview(self):
+        # An older publisher names its command on the ordinary publication,
+        # where it carries no fence: it is dropped, never bound to a run.
+        self.assertTrue(self.publish(
+            "busy", 1, 1, activity={"id": 1, "tool": "bash",
+                                    "detail": "unfenced"},
+            activity_present=True))
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_an_unfenced_preview_after_settlement_opens_no_run(self):
+        self.publish("busy", 1, 1)
+        self.publish("idle", 2, 1, origin="settled")
+        self.publish("busy", 3, 1,
+                     activity={"id": 9, "tool": "bash", "detail": "late"},
+                     activity_present=True)
+        snapshot = self.snapshot()
+        self.assertIsNone(snapshot["activity"],
+                          "a preview without a fence is never installed")
+        self.assertEqual(snapshot["run"], 2, "the run it opened is its own")
+
+    def test_an_unstamped_publication_invalidates_the_activity_base(self):
+        self.publish("busy", 1, 1)
+        self.publish("busy", None, 1)
+        self.assertFalse(self.sample(2, activity_base=1))
+        self.assertIsNone(self.snapshot()["activity"],
+                          "the previous fence is gone")
+
+    def test_an_idle_and_a_new_turn_clear_the_command(self):
+        self.show(1, "bash")
+        self.assertEqual(self.snapshot()["activity"]["tool"], "bash")
+        self.publish("idle", 3, 1)
+        self.assertIsNone(self.snapshot()["activity"])
+        self.show(4, "read")
+        self.assertEqual(self.snapshot()["activity"]["tool"], "read")
+        self.publish("busy", 6, 2)
         self.assertIsNone(self.snapshot()["activity"],
                           "a new turn names nothing running")
 
     def test_an_explicit_clear_empties_the_record(self):
-        reserve(self.store)
-        self.store.publish("pi-a", "busy", 1, None, None, 1,
-                           activity={"id": 1, "tool": "bash"},
-                           activity_present=True)
-        self.assertTrue(self.store.publish(
-            "pi-a", "busy", 2, None, None, 1, activity=None,
-            activity_present=True, activity_base=1))
+        self.show(1, "bash")
+        self.assertTrue(self.sample(3, tool=None, activity_base=1))
         self.assertIsNone(self.snapshot()["activity"])
+
+    def test_a_sample_leaves_the_lifecycle_timestamps_alone(self):
+        self.publish("busy", 1, 1)
+        before = dict(self.store.run_state("pi-a"))
+        self.sample(2, "bash", "make", activity_base=1)
+        after = self.store.run_state("pi-a")
+        self.assertEqual(after["changed"], before["changed"],
+                         "a preview is not a lifecycle change")
+        self.assertEqual(after["seq"], 2, "its sequence still moves")
 
     def test_a_replacement_generation_starts_without_activity(self):
-        record, _ = reserve(self.store)
-        self.store.publish("pi-a", "busy", 1,
-                           activity={"id": 1, "tool": "bash"},
-                           activity_present=True)
-        self.store.finish(record.id, "exit", 0)
-        reserve(self.store)
-        self.assertIsNone(self.snapshot()["activity"])
+        self.show(1, "bash")
+        self.store.finish(self.record.id, "exit", 0)
+        second, _created = reserve(self.store)
+        self.assertIsNone(self.store.wait_snapshot("pi-a")["activity"])
+        self.assertEqual(second.name, "pi-a")
 
     def test_a_command_preview_never_reaches_a_durable_record(self):
-        record, _ = reserve(self.store)
         marker = "sentinel-command-preview"
-        self.store.publish("pi-a", "busy", 1,
-                           activity={"id": 1, "tool": "bash",
-                                     "detail": marker},
-                           activity_present=True)
-        state_file = os.path.join(self.base[0], "runs", record.id + ".json")
+        self.show(1, "bash", marker)
+        self.assertEqual(self.snapshot()["activity"]["detail"], marker)
+        state_file = os.path.join(self.base[0], "runs",
+                                  self.record.id + ".json")
         with open(state_file, "r", encoding="utf-8") as handle:
             self.assertNotIn(marker, handle.read(),
                              "the run-state file holds no command")
@@ -3077,14 +3125,13 @@ class ActivityTests(unittest.TestCase):
                              "the registry holds no command")
 
     def test_recovery_does_not_restore_a_command(self):
-        record, _ = reserve(self.store)
-        self.store.publish("pi-a", "busy", 1,
-                           activity={"id": 1, "tool": "bash",
-                                     "detail": "make"},
-                           activity_present=True)
-        reloaded, _ = store_for(self.base)
+        self.show(1, "bash", "make")
+        reloaded, _config = store_for(self.base)
         self.assertIsNone(reloaded.wait_snapshot("pi-a")["activity"],
                           "a preview is live-only state")
-        self.assertEqual(reloaded.wait_snapshot("pi-a")["seq"], 1,
+        self.assertEqual(reloaded.wait_snapshot("pi-a")["seq"], 2,
                          "the sequence is what recovery restores")
-        self.assertEqual(record.name, "pi-a")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

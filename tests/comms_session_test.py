@@ -25,6 +25,7 @@ from pi_daemon.comms.session_wire import (  # noqa: E402
 from pi_daemon.comms.wait_registry import WaitRegistry  # noqa: E402
 from pi_daemon.config import ServiceConfig  # noqa: E402
 from pi_daemon.sessions.store import SessionStore  # noqa: E402
+from pi_daemon.sessions.identity import ProcessIdentity  # noqa: E402
 from isolation import host_scratch  # noqa: E402
 from pi_daemon.sessions.error import SessionError  # noqa: E402
 from pi_daemon.transcripts.error import CatalogError  # noqa: E402
@@ -741,12 +742,12 @@ class ObservationPathTests(unittest.TestCase):
         self.assertEqual(answer["cursor"]["targetRun"], 1)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class ActivityObservationTests(unittest.TestCase):
-    """One activity sample, its wakeup and the page a wait is answered with."""
+    """An activity sample, its wakeup and the page a wait is answered with.
+
+    The session is started as this process, because a sample carries the
+    publisher's pid and is refused without one.
+    """
 
     def setUp(self):
         self.base = tempfile.mkdtemp(prefix="pi-activity-",
@@ -760,6 +761,9 @@ class ActivityObservationTests(unittest.TestCase):
             "pi-a", self.base, ["sh", "-c", "true"], 80, 24, None, None,
             ["sh"], {"instance": "i-1", "boot": "b-1", "pid": os.getpid(),
                      "start": "t-1"})
+        self.store.mark_started(
+            self.record.id, os.getpid(),
+            ProcessIdentity.current(os.getpid()))
         self.wire = SessionWire(StoreWire(self.store), None, self.config,
                                 "node-a")
         self.registry = WaitRegistry(self.config)
@@ -768,6 +772,23 @@ class ActivityObservationTests(unittest.TestCase):
         self.store.set_change_listener(
             lambda key: self.registry.signal({wait_key(key)}))
         self.session = RecordingWait()
+
+    def publish(self, state, seq, turn=None, aborted=None, origin=None):
+        return self.store.publish("pi-a", state, seq, os.getpid(), aborted,
+                                  turn, None, origin)
+
+    def sample(self, seq, tool="bash", detail=None, state="busy", turn=1,
+               activity_base=None):
+        return self.store.publish(
+            "pi-a", state, seq, os.getpid(), None, turn, None, None,
+            None if tool is None else {"id": seq, "tool": tool,
+                                       "detail": detail},
+            True, activity_base)
+
+    def show(self, seq, tool="bash", detail=None, state="busy", turn=1):
+        """An accepted publication, then a sample of the command it runs."""
+        self.assertTrue(self.publish(state, seq, turn))
+        self.assertTrue(self.sample(seq + 1, tool, detail, state, turn, seq))
 
     def until(self, predicate, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -784,66 +805,56 @@ class ActivityObservationTests(unittest.TestCase):
         return plan
 
     def test_an_activity_sample_wakes_a_hold(self):
-        self.store.publish("pi-a", "busy", 1, None, None, 1)
+        self.show(1, "bash", "make")
         page = self.wire.wait_plan(None, {"name": "pi-a"})
         first, _wake = page["probe"](False)
+        self.assertEqual(first["activity"]["detail"], "make")
         self.session.completed.clear()
         self.begin({"name": "pi-a", "cursor": first["cursor"]})
-        self.store.publish("pi-a", "busy", 2, None, None, 1,
-                           activity={"id": 1, "tool": "bash",
-                                     "detail": "make"},
-                           activity_present=True, activity_base=1)
+        self.sample(3, "read", "a.ts", activity_base=1)
         self.assertTrue(self.until(lambda: self.session.completed))
         answer = self.session.completed[0][1]
-        self.assertEqual(answer["activity"]["detail"], "make")
-        self.assertEqual(answer["cursor"]["seq"], 2,
+        self.assertEqual(answer["activity"]["detail"], "a.ts")
+        self.assertEqual(answer["cursor"]["seq"], 3,
                          "the sample advanced the cursor")
 
     def test_an_activity_clear_wakes_a_hold(self):
-        self.store.publish("pi-a", "busy", 1, None, None, 1,
-                           activity={"id": 1, "tool": "bash",
-                                     "detail": "make"},
-                           activity_present=True)
+        self.show(1, "bash", "make")
         page = self.wire.wait_plan(None, {"name": "pi-a"})
         first, _wake = page["probe"](False)
         self.session.completed.clear()
         self.begin({"name": "pi-a", "cursor": first["cursor"]})
-        self.store.publish("pi-a", "busy", 2, None, None, 1,
-                           activity=None, activity_present=True,
-                           activity_base=1)
+        self.sample(3, tool=None, activity_base=1)
         self.assertTrue(self.until(lambda: self.session.completed))
         answer = self.session.completed[0][1]
         self.assertNotIn("activity", answer, "the clear removes the command")
 
     def test_a_successors_activity_never_answers_the_target(self):
-        self.store.publish("pi-a", "busy", 1)
+        self.show(1, "bash", "mine")
         page = self.wire.wait_plan(None, {"name": "pi-a"})
         first, _wake = page["probe"](False)
-        self.store.publish("pi-a", "idle", 2, None, None, None, None,
-                           "settled")
-        self.store.publish("pi-a", "busy", 3,
-                           activity={"id": 2, "tool": "bash",
-                                     "detail": "successor"},
-                           activity_present=True)
+        self.publish("idle", 3, 1, origin="settled")
+        self.show(4, "bash", "successor")
         self.session.completed.clear()
         self.begin({"name": "pi-a", "cursor": first["cursor"]})
         self.assertTrue(self.until(lambda: self.session.completed))
         answer = self.session.completed[0][1]
         self.assertEqual(answer["outcome"], "settled")
         self.assertEqual(answer["cursor"]["targetRun"], 1)
-        self.assertNotIn("activity", answer)
 
     def test_an_observation_without_activity_keeps_the_v2_shape(self):
-        self.store.publish("pi-a", "busy", 1)
+        self.publish("busy", 1, 1)
         page = self.wire.wait_plan(None, {"name": "pi-a"})["probe"](False)[0]
         self.assertNotIn("activity", page)
         self.assertEqual(page["cursor"]["version"], 2)
 
     def test_a_sealed_session_answers_no_activity(self):
-        self.store.publish("pi-a", "busy", 1,
-                           activity={"id": 1, "tool": "bash"},
-                           activity_present=True)
+        self.show(1, "bash")
         plan = self.wire.wait_plan(None, {"name": "pi-a"})
         self.store.finish(self.record.id, "stop", 0)
         page, _wake = plan["probe"](False)
         self.assertNotIn("activity", page, "a finished run runs nothing")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -493,8 +493,6 @@ def normal_all_reply():
     ]}
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
 
 
 class StateCommandTests(unittest.TestCase):
@@ -565,3 +563,6 @@ class StateCommandTests(unittest.TestCase):
                                                 "accepted": True})
         self.assertEqual(request["state"], "busy")
         self.assertEqual(out, "")
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

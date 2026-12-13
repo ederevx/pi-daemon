@@ -477,7 +477,12 @@ class SessionStore:
     def _publish_locked(self, name, state, seq, pid, aborted, turn, origin,
                         now, activity=None, activity_present=False,
                         activity_base=None):
-        """Store one publish under the lock, naming the key it landed on."""
+        """Store one publish under the lock, naming the key it landed on.
+
+        A publication is one of two shapes: an ordinary publication of the
+        run's state, or a sample of the command it is running, which names
+        the ordinary publication it belongs to.
+        """
         with self._lock:
             record = self._sessions.get(name)
             if record is None or not record.live():
@@ -489,9 +494,14 @@ class SessionStore:
                                     int(pid) != record.pid()):
                 return None
             if activity_base is not None:
+                # A sample names the process it came from in the same way an
+                # ordinary publication does: a client that outlived its
+                # daemon's record may not describe a successor's command.
+                if pid is None:
+                    return None
                 return self._activity_locked(
                     record, current, state, seq, turn, activity,
-                    activity_present, activity_base, now)
+                    activity_present, activity_base)
             if seq is not None:
                 stamp = int(seq)
                 last = int(current.get("seq") or 0)
@@ -506,6 +516,7 @@ class SessionStore:
                     current["seen"] = now
                     current["changed"] = now
                     record.activity = None
+                    record.activity_base = None
                     self._write_run_state(record.id, current)
                     self._write_document()
                     return record.id
@@ -517,6 +528,7 @@ class SessionStore:
             # idle, a new run or a new turn leaves none named.
             if state == "idle" or new_run or new_turn:
                 record.activity = None
+                record.activity_base = None
             if new_run:
                 current["run"] = int(current.get("run") or 0) + 1
                 current["aborted"] = False
@@ -546,13 +558,13 @@ class SessionStore:
                     }
             current["state"] = state
             current["announced"] = True
-            # The ordinary publication a later sample is fenced by.
-            if seq is not None:
-                record.activity_base = int(seq)
-            if activity_present and state in ("busy", "waiting"):
-                record.activity = None if activity is None else dict(
-                    activity, run=int(current.get("run") or 0),
-                    generation=record.generation)
+            # The ordinary publication a later sample is fenced by. Only a
+            # working state names one, and nothing this publication carries
+            # may describe a command: a preview without a fence is dropped
+            # rather than bound to a run it may not belong to.
+            record.activity_base = (
+                int(seq) if seq is not None and state in ("busy", "waiting")
+                else None)
             if seq is not None:
                 current["seq"] = int(seq)
                 current["stamped"] = True
@@ -564,7 +576,7 @@ class SessionStore:
             return record.id
 
     def _activity_locked(self, record, current, state, seq, turn, activity,
-                         activity_present, activity_base, now):
+                         activity_present, activity_base):
         """One sampled activity, accepted only inside the run it samples.
 
         A sample is display, not evidence: it is fenced by the ordinary
@@ -582,8 +594,6 @@ class SessionStore:
             return None
         current["seq"] = int(seq)
         current["stamped"] = True
-        current["seen"] = now
-        current["changed"] = now
         record.activity = None if activity is None else dict(
             activity, run=int(current.get("run") or 0),
             generation=record.generation)
