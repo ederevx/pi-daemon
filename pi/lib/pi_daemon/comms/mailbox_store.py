@@ -664,7 +664,6 @@ class MailboxStore(MailboxSequence):
                            "reason": MAILBOX_FULL}
             else:
                 state["next_sequence"] += 1
-                state["last_used"] = now
                 envelope = {"messageId": uuid.uuid4().hex, "from": source,
                             "to": to, "sequence": state["next_sequence"],
                             "kind": kind,
@@ -678,6 +677,9 @@ class MailboxStore(MailboxSequence):
                                "reason": PAYLOAD_TOO_LARGE}
                 else:
                     state["messages"].append(envelope)
+                    # Only mail that was taken renews a mailbox: a refused
+                    # envelope must not keep an empty one alive.
+                    state["last_used"] = now
                     state["provisional"] = False
                     outcome = {"status": ACCEPTED,
                                "deliveryId": delivery_id,

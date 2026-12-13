@@ -277,7 +277,8 @@ class SessionRunner:
         # read mail. A durable or caller value never renames it, for the same
         # reason it may not rename the hosted session.
         environment["PI_COMMS_AGENT_ID"] = (
-            (env_once or {}).get("PI_COMMS_AGENT_ID") or name)
+            record.comms_agent_id or (env_once or {}).get(
+                "PI_COMMS_AGENT_ID") or name)
         # Last, never overlaid: the session's extension reads this to find
         # the reload and reap signals, so it must be the root this daemon
         # holds the instance lock for, not whatever a caller remembered.

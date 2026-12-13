@@ -25,10 +25,6 @@ class SettingDeclarations:
         self._rows = tuple(
             DeclaredRow(row) for row in raw["settings"] if "service" in row)
         self._by_field = {row.field: row for row in self._rows}
-        # Each row's own limits, so an override is held to the same bound the
-        # declaration states instead of a second copy of that bound here.
-        self._limits = {row["service"]["field"]: row
-                        for row in raw["settings"] if "service" in row}
 
     @classmethod
     def load(cls, path=DECLARATION_PATH):
@@ -53,7 +49,7 @@ class SettingDeclarations:
 
     def field_minimum(self, field):
         """The lowest value this row admits, when it declares one."""
-        return self._limits[field].get("min")
+        return self._by_field[field].minimum
 
     def values(self, environ, section):
         """Every service row a source supplies, in field units."""

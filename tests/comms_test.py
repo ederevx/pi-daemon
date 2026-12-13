@@ -51,6 +51,7 @@ from pi_daemon.comms.peer_tunnel import PeerTunnel
 from pi_daemon.comms.peer_tunnel_error import TunnelError
 from pi_daemon.atomic_state_file import AtomicStateFile
 from pi_daemon.comms.mailbox_store import (ALL_TARGET, BUSY, IDENTITY_CLAIMED,
+                                           MAILBOX_FULL, MAX_SEQUENCE,
                                            MailboxStore)
 from pi_daemon.comms.peer_mailboxes import (STORE_CORRUPT, STORE_FAILED,
                                             PeerMailboxes)
@@ -1973,6 +1974,25 @@ class PeerStoreTests(PeerCase):
             self.store.accept_peer(NODE_B, delivery)
         self.assertEqual(caught.exception.code, "bad-request")
 
+    def test_an_exhausted_peer_mailbox_refuses_without_advancing(self):
+        path = self.layout.comms_mailbox_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        AtomicStateFile(path, 0o600, 5, 0.01).write_dict({
+            "version": 3, "retired_sequence": 0,
+            "recipients": {"b": {"next_sequence": MAX_SEQUENCE,
+                                   "last_used": 1000.0, "messages": [],
+                                   "acknowledged": [],
+                                   "provisional": False}},
+            "send_receipts": {}, "outbox": {}, "peer_deliveries": {}})
+        store = self._peer_store()
+        answer = store.accept_peer(NODE_B, self.delivery())
+        self.assertEqual(answer["outcome"]["status"], "undeliverable")
+        self.assertEqual(answer["outcome"]["reason"], MAILBOX_FULL)
+        self.assertIsNone(answer["envelope"])
+        self.assertEqual(store.head_sequence("b"), MAX_SEQUENCE)
+        restarted = self._peer_store()
+        self.assertEqual(restarted.head_sequence("b"), MAX_SEQUENCE)
+
     def test_a_schema_one_snapshot_still_loads(self):
         path = self.layout.comms_mailbox_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2477,17 +2497,22 @@ class RetirementTests(StoreCase):
 
     def test_a_failed_ledger_load_leaves_the_mailboxes_alone(self):
         self.store.reserve("a")
-        path = self.layout.comms_spawns_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
+        path = self.layout.comms_mailbox_path()
+        before = open(path, "rb").read()
+        ledger_path = self.layout.comms_spawns_path()
+        os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
+        with open(ledger_path, "w", encoding="utf-8") as handle:
             handle.write("{not json")
-        ledger = SpawnLedger(path, self.config, "local",
+        ledger = SpawnLedger(ledger_path, self.config, "local",
                              clock=lambda: self.now)
-        service = CommsService(self.store, self.config, "t", "local",
+        unloaded = MailboxStore(path, self.config, "local",
+                                clock=lambda: self.now)
+        service = CommsService(unloaded, self.config, "t", "local",
                                spawns=ledger)
         with self.assertRaises(CommsError):
             service.start()
         service.stop()
+        self.assertEqual(open(path, "rb").read(), before)
         self.assertTrue(self._store().exists("a"))
 
     def test_delivery_refuses_a_sequence_the_client_cannot_carry(self):
