@@ -128,25 +128,32 @@ class Step:
                            cwd=REPO, timeout_seconds=settings.timeout),)
 
     def report(self, pool, outcomes):
-        """Replay this step's outcomes, read them, and judge them.
+        """Print this step's own output and read it, and return that output.
 
         The trees belong to the run, not to the step: `GateExecution`
-        releases them, so a step that raises here leaves nothing behind.
+        releases them between this and `finish`, so a step is judged only
+        once nothing the run still holds can change the verdict.
         """
         outcomes = tuple(outcomes)
         print(f"== {self.name} ==")
-        output = ""
         if self.plan_error is not None:
             print("could not plan: %s" % (self.plan_error,))
-            self.infrastructure.append("could not plan: %s" % (self.plan_error,))
+            self.infrastructure.append(
+                "could not plan: %s" % (self.plan_error,))
         output = "".join(self._replay(outcome) for outcome in outcomes)
         self.accept(outcomes)
+        return output
+
+    def finish(self, output):
+        """Judge this step, now that the run has released what it held."""
         if self.suite and self.ran == 0 and not self.failed \
                 and not self.infrastructure:
             # A suite that reports no count is a step whose coverage nobody
             # measured, whatever its exit code said.
             self.infrastructure.append("no test count reported")
         print()
+        for note in self.infrastructure:
+            print("  problem: %s" % (note,))
         ok = (self.returncode == 0 and not self.failed
               and not self.infrastructure)
         print(f"{self.name}: ok" if ok
@@ -410,12 +417,17 @@ class GateExecution:
         return self.outcomes
 
     def report(self):
-        """Every step's own outcomes, replayed in plan order."""
+        """Every step's own outcomes, replayed in plan order.
+
+        A step is judged only after its trees are back in the pool: a
+        cleanup that fails is part of that verdict, not a footnote after it.
+        """
         for step in self.plan:
             try:
-                step.report(self.pool, self._pending.get(step, ()))
+                output = step.report(self.pool, self._pending.get(step, ()))
             finally:
                 self._forget(step)
+            step.finish(output)
 
     def _hold(self, step, outcomes):
         """Take ownership of the trees this step's jobs left behind."""
@@ -652,7 +664,8 @@ def report(ran_steps, invocation, before, after, sentinel):
     tests = sum(step.ran for step in ran_steps if step.suite)
     checks = [step for step in ran_steps if not step.suite]
     silent = [step for step in ran_steps
-              if step.returncode != 0 and not step.failed]
+              if step.returncode != 0 and not step.failed
+              and not step.infrastructure]
     case_failures = sum(len(step.failed) for step in ran_steps)
     failures = (case_failures + len(infrastructure) + len(silent))
     passed = sum(step.passed for step in ran_steps)
@@ -663,7 +676,7 @@ def report(ran_steps, invocation, before, after, sentinel):
     for step, note in infrastructure:
         print("  - %s: %s" % (step.name, note))
     for step in failed_steps:
-        if step.returncode or not step.infrastructure:
+        if step.returncode and not step.infrastructure:
             print("  - %s: exited %s" % (step.name, step.returncode))
     print("unsupported: %d%s" % (len(unsupported), " - " if unsupported else ""))
     for step, (identifier, reason) in unsupported:
