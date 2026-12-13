@@ -36,8 +36,12 @@ UNCONFIRMED = "delivery-unconfirmed"
 MAILBOX_FULL = "mailbox-full"
 EXPIRED = "expired"
 RECEIPT_NOT_FOUND = "receipt-not-found"
-SCHEMA = 2
+SCHEMA = 3
+PREVIOUS_SCHEMA = 2
 LEGACY_SCHEMA = 1
+# A sequence crosses to the client as a JSON number, so one never passes the
+# largest integer a double carries exactly.
+MAX_SEQUENCE = (1 << 53) - 2
 # The room a reply wrapper, an id and the result keys need.
 OVERHEAD_BYTES = 1024
 
@@ -76,6 +80,20 @@ class MailboxStore:
         self._receipts = {}
         self._outbox = {}
         self._peer_deliveries = {}
+        # The head of every mailbox this store has ever removed: a mailbox
+        # made again for the same identity starts above it, so a cursor a
+        # client still holds never reads a sequence issued before it.
+        self._retired_sequence = 0
+        self._mailbox_idle = config.comms_mailbox_idle_seconds
+        # Presenting a mailbox renews it without rewriting the store; the
+        # renewal joins the next commit that writes the snapshot anyway.
+        self._activity = {}
+        # An empty mailbox read from a pre-3 snapshot predates any idle
+        # deadline, so the sweep that migrates the snapshot may retire it.
+        self._legacy_empty = set()
+        # The identities the previous sweep saw in use: one that stops being
+        # held starts a fresh idle window instead of retiring at once.
+        self._previously_protected = set()
 
     def node_id(self):
         return self._node_id
@@ -93,8 +111,13 @@ class MailboxStore:
 
     # -- lifecycle ---------------------------------------------------------
 
-    def load(self):
-        """Read one snapshot, refuse a broken one, expire what is stale."""
+    def load(self, protected=None):
+        """Read one snapshot, refuse a broken one, expire what is stale.
+
+        `protected` is the set of identities something on this host holds
+        right now; only a caller that can see every holder passes one, so a
+        sweep never removes a mailbox that is in use.
+        """
         with self._lock:
             text = self._file.read()
             if text is None:
@@ -102,15 +125,18 @@ class MailboxStore:
                 self._receipts = {}
                 self._outbox = {}
                 self._peer_deliveries = {}
+                self._retired_sequence = 0
+                self._legacy_empty = set()
                 return
             try:
                 data = json.loads(text)
             except ValueError:
                 raise CommsError(STORE_CORRUPT) from None
-            restored = self._restore(data)
             (self._recipients, self._receipts, self._outbox,
-             self._peer_deliveries) = restored
-            self._expire_locked(self._clock())
+             self._peer_deliveries, self._retired_sequence,
+             self._legacy_empty) = self._restore(data)
+            self._activity = {}
+            self._expire_locked(self._clock(), protected)
 
     def save(self):
         with self._lock:
@@ -118,8 +144,10 @@ class MailboxStore:
 
     def _restore(self, data):
         if not isinstance(data, dict) or \
-                data.get("version") not in (SCHEMA, LEGACY_SCHEMA):
+                data.get("version") not in (SCHEMA, PREVIOUS_SCHEMA,
+                                            LEGACY_SCHEMA):
             raise CommsError(STORE_CORRUPT)
+        version = data["version"]
         raw_recipients = data.get("recipients")
         raw_receipts = data.get("send_receipts")
         raw_outbox = data.get("outbox") or {}
@@ -129,24 +157,32 @@ class MailboxStore:
                 not isinstance(raw_outbox, dict) or \
                 not isinstance(raw_inbound, dict):
             raise CommsError(STORE_CORRUPT)
-        return ({agent_id: self._restore_recipient(state)
-                 for agent_id, state in raw_recipients.items()},
+        recipients = {agent_id: self._restore_recipient(state, version)
+                      for agent_id, state in raw_recipients.items()}
+        retired = 0 if version != SCHEMA else \
+            self._sequence(data.get("retired_sequence"))
+        legacy = {agent_id for agent_id, state in recipients.items()
+                  if version != SCHEMA and not state["messages"]}
+        return (recipients,
                 {key: self._restore_receipt(value)
                  for key, value in raw_receipts.items()},
                 {key: self._restore_outbox(value)
                  for key, value in raw_outbox.items()},
                 {key: self._restore_inbound(value)
-                 for key, value in raw_inbound.items()})
+                 for key, value in raw_inbound.items()},
+                retired, legacy)
 
-    def _restore_recipient(self, state):
+    def _restore_recipient(self, state, version):
         try:
             if not isinstance(state, dict):
                 raise CommsError(STORE_CORRUPT)
             messages = [self._restore_envelope(item)
                         for item in self._list(state.get("messages"))]
-            next_sequence = self._whole(state.get("next_sequence"))
+            next_sequence = self._sequence(state.get("next_sequence"))
             acknowledged = [self._text(item)
                             for item in self._list(state.get("acknowledged"))]
+            last_used = 0.0 if version != SCHEMA else \
+                self._stamp(state.get("last_used"))
         except (KeyError, TypeError, ValueError):
             raise CommsError(STORE_CORRUPT) from None
         except CommsError as exc:
@@ -161,6 +197,7 @@ class MailboxStore:
         if sequences and next_sequence < max(sequences):
             raise CommsError(STORE_CORRUPT)
         return {"next_sequence": next_sequence,
+                "last_used": last_used,
                 "messages": messages,
                 "acknowledged": acknowledged,
                 "provisional": self._owner(state.get("provisional"))}
@@ -262,9 +299,11 @@ class MailboxStore:
     def _snapshot_locked(self):
         return {
             "version": SCHEMA,
+            "retired_sequence": self._retired_sequence,
             "recipients": {
                 agent_id: {
                     "next_sequence": state["next_sequence"],
+                    "last_used": self._last_used_locked(agent_id, state),
                     "messages": [self._detach(message)
                                  for message in state["messages"]],
                     "acknowledged": list(state["acknowledged"]),
@@ -298,12 +337,12 @@ class MailboxStore:
             self._expire_if_due_locked()
             if permitted is not None and not permitted(agent_id):
                 raise CommsError(IDENTITY_CLAIMED)
+            now = self._clock()
             state = self._recipients.get(agent_id)
             if state is None:
                 if len(self._recipients) >= self._recipient_cap:
                     raise CommsError(BUSY)
-                state = {"next_sequence": 0, "messages": [],
-                         "acknowledged": [], "provisional": provisional}
+                state = self._new_recipient(provisional, now)
                 candidate = dict(self._recipients)
                 candidate[agent_id] = state
                 self._commit_locked(candidate, self._receipts)
@@ -314,6 +353,7 @@ class MailboxStore:
                 candidate[agent_id] = adopted
                 self._commit_locked(candidate, self._receipts)
                 state = adopted
+            self._touch_locked(agent_id, now)
             return self._mailbox_snapshot(agent_id, state)
 
     def release(self, agent_id, owner=None):
@@ -353,10 +393,11 @@ class MailboxStore:
                 return False
             if len(self._recipients) >= self._recipient_cap:
                 raise CommsError(BUSY)
+            now = self._clock()
             candidate = dict(self._recipients)
-            candidate[agent_id] = {"next_sequence": 0, "messages": [],
-                                   "acknowledged": [], "provisional": False}
+            candidate[agent_id] = self._new_recipient(False, now)
             self._commit_locked(candidate, self._receipts)
+            self._touch_locked(agent_id, now)
             return True
 
     def head_sequence(self, agent_id):
@@ -460,7 +501,10 @@ class MailboxStore:
             return {"reason": UNKNOWN_RECIPIENT, "envelope": None}
         if len(state["messages"]) >= self._per_recipient:
             raise CommsError(BUSY)
+        if state["next_sequence"] >= MAX_SEQUENCE:
+            raise CommsError(BUSY)
         state["next_sequence"] += 1
+        state["last_used"] = now
         envelope = {
             "messageId": uuid.uuid4().hex,
             "from": sender_address,
@@ -808,11 +852,20 @@ class MailboxStore:
             if state is None:
                 raise CommsError(UNKNOWN_RECIPIENT)
             oldest = self._oldest_locked(state)
-            if cursor is not None and int(cursor) + 1 < oldest:
+            position = 0 if cursor is None else int(cursor)
+            # A cursor at or ahead of the head cannot be behind the oldest
+            # only because the mailbox was emptied, and a cursor below the
+            # oldest retained sequence missed mail: both are answered as
+            # expired, with the oldest position the reader can resume from.
+            # A mailbox that has issued nothing yet cannot hide a sequence
+            # beneath any cursor, so a position ahead of it is still empty.
+            if cursor is not None and (
+                    (position > state["next_sequence"] and
+                     state["next_sequence"] > 0) or
+                    position + 1 < oldest):
                 return {"status": "cursor-expired",
                         "oldestAvailableSequence": oldest,
-                        "cursor": int(cursor)}
-            position = 0 if cursor is None else int(cursor)
+                        "cursor": position}
             page = min(int(limit or self._page), self._page)
             waiting = [message for message in state["messages"]
                        if message["sequence"] > position]
@@ -862,9 +915,15 @@ class MailboxStore:
                     "alreadyAcknowledged": repeated,
                     "unknown": unknown}
 
-    def expire(self, now=None):
+    def expire(self, now=None, protected=None):
+        """Drop stale state; retire idle mailboxes when `protected` is given.
+
+        A caller that cannot name every identity held right now passes
+        nothing, and the sweep then only expires stale state.
+        """
         with self._lock:
-            return self._expire_locked(self._clock() if now is None else now)
+            return self._expire_locked(
+                self._clock() if now is None else now, protected)
 
     def _expire_if_due_locked(self):
         now = self._clock()
@@ -888,11 +947,13 @@ class MailboxStore:
             keep = float(value.get("at") or 0) + self._dedupe_ttl
         return float(keep)
 
-    def _expire_locked(self, now):
-        """Drop expired mail and markers; settle what can no longer be sent."""
+    def _expire_locked(self, now, protected=None):
+        """Drop expired mail and markers; retire what nothing holds."""
         candidate = {}
         dropped = 0
         pruned = 0
+        retired = 0
+        renewed = 0
         for agent_id, state in self._recipients.items():
             copied = self._copy_state(state)
             fresh = [message for message in copied["messages"]
@@ -904,6 +965,23 @@ class MailboxStore:
                        if item in remaining]
             pruned += len(copied["acknowledged"]) - len(markers)
             copied["acknowledged"] = markers
+            used = self._last_used_locked(agent_id, state)
+            if state["messages"] and not fresh:
+                used = now
+            if protected is not None:
+                released = agent_id in self._previously_protected and \
+                    agent_id not in protected
+                if released:
+                    used = now
+                idle = not released and (
+                    agent_id in self._legacy_empty or
+                    used <= now - self._mailbox_idle)
+                if not fresh and agent_id not in protected and idle:
+                    retired += 1
+                    continue
+            if used != copied["last_used"]:
+                copied["last_used"] = used
+                renewed += 1
             candidate[agent_id] = copied
         receipts = {key: self._detach(value)
                     for key, value in self._receipts.items()
@@ -934,9 +1012,14 @@ class MailboxStore:
                    for key, value in self._peer_deliveries.items()
                    if value["retainUntil"] > now}
         inbound_dropped = len(self._peer_deliveries) - len(inbound)
-        if dropped or pruned or receipts_dropped or settled or inbound_dropped:
-            self._commit_locked(candidate, receipts, outbox, inbound)
-        return (dropped + pruned + receipts_dropped + settled + inbound_dropped)
+        if protected is not None:
+            self._previously_protected = set(protected)
+        if dropped or pruned or receipts_dropped or settled or \
+                inbound_dropped or retired or renewed:
+            self._commit_locked(candidate, receipts, outbox, inbound,
+                                expired_at=now)
+        return (dropped + pruned + receipts_dropped + settled +
+                inbound_dropped + retired)
 
     @staticmethod
     def _settle_receipt(receipts, key, outcome):
@@ -950,12 +1033,26 @@ class MailboxStore:
     # -- internals ---------------------------------------------------------
 
     def _commit_locked(self, recipients, receipts, outbox=None,
-                       peer_deliveries=None):
-        """Persist first, publish second: nobody sees unsaved mail."""
+                       peer_deliveries=None, expired_at=None):
+        """Persist first, publish second: nobody sees unsaved mail.
+
+        A mailbox that leaves the snapshot raises the retired high-water to
+        its head in the same write, and one that still holds mail may only
+        leave once every message in it had expired.
+        """
         previous = (self._recipients, self._receipts, self._outbox,
-                    self._peer_deliveries)
+                    self._peer_deliveries, self._retired_sequence)
+        retired = self._retired_sequence
+        for agent_id, state in self._recipients.items():
+            if agent_id in recipients:
+                continue
+            if any(expired_at is None or message["expiresAt"] > expired_at
+                   for message in state["messages"]):
+                raise CommsError(STORE_CORRUPT)
+            retired = max(retired, int(state["next_sequence"]))
         self._recipients = recipients
         self._receipts = receipts
+        self._retired_sequence = retired
         if outbox is not None:
             self._outbox = outbox
         if peer_deliveries is not None:
@@ -967,15 +1064,54 @@ class MailboxStore:
             self._file.write(encoded.decode("utf-8"))
         except BaseException:
             (self._recipients, self._receipts, self._outbox,
-             self._peer_deliveries) = previous
+             self._peer_deliveries, self._retired_sequence) = previous
             raise
+        self._legacy_empty = set()
+        self._activity = {}
+
+    def _new_recipient(self, provisional, now):
+        """A mailbox made for an identity that has none right now.
+
+        Its head is the store's retired high-water, so no sequence this
+        identity was ever given is issued a second time beneath a cursor a
+        client still holds.
+        """
+        return {"next_sequence": self._retired_sequence,
+                "last_used": now,
+                "messages": [],
+                "acknowledged": [],
+                "provisional": provisional}
 
     def _copy_state(self, state):
         return {"next_sequence": int(state["next_sequence"]),
+                "last_used": float(state.get("last_used") or 0.0),
                 "messages": [self._detach(message)
                              for message in state["messages"]],
                 "acknowledged": list(state["acknowledged"]),
                 "provisional": self._owner(state.get("provisional"))}
+
+    def _last_used_locked(self, agent_id, state):
+        """The newer of the durable renewal and the one still unwritten."""
+        return max(float(state.get("last_used") or 0.0),
+                   self._activity.get(agent_id, 0.0))
+
+    def _touch_locked(self, agent_id, now=None):
+        """Renew a mailbox's idle deadline; the next write carries it."""
+        self._activity[agent_id] = float(self._clock() if now is None else now)
+
+    def _sequence(self, value):
+        """A sequence the client can carry, or a refusal."""
+        number = self._whole(value)
+        if number > MAX_SEQUENCE:
+            raise CommsError(STORE_CORRUPT)
+        return number
+
+    def _stamp(self, value):
+        """An idle stamp, or a refusal when no clock could have made it."""
+        stamp = self._finite(value)
+        if stamp < 0:
+            raise ValueError("an idle stamp is not before the epoch")
+        return stamp
 
     def _ttl(self, kind, ttl_seconds):
         base = self._result_ttl if kind == RESULT_KIND else self._message_ttl

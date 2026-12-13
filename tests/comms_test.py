@@ -2298,6 +2298,135 @@ class PeerCredentialTests(PeerCase):
                           % result.stderr.strip())
 
 
+class RetirementTests(StoreCase):
+    """An empty mailbox outlives its mail, but not a day of silence."""
+
+    def _accept(self, store, agent_id, request_id, ttl=1):
+        return store.accept(self._agent(agent_id), request_id,
+                            self._agent(agent_id), "chat",
+                            {"text": request_id}, ttl_seconds=ttl)
+
+    def test_an_idle_empty_mailbox_retires_at_its_deadline(self):
+        idle = self.config.comms_mailbox_idle_seconds
+        self.store.reserve("a")
+        self.now += idle - 1
+        self.assertEqual(self.store.expire(self.now, frozenset()), 0)
+        self.assertTrue(self.store.exists("a"))
+        self.now += 1
+        self.assertEqual(self.store.expire(self.now, frozenset()), 1)
+        self.assertFalse(self.store.exists("a"))
+        self.assertFalse(self._store().exists("a"))
+
+    def test_a_presentation_renews_an_empty_mailbox(self):
+        idle = self.config.comms_mailbox_idle_seconds
+        self.store.reserve("a")
+        self.now += idle - 1
+        self.store.reserve("a")
+        self.now += 2
+        self.assertEqual(self.store.expire(self.now, frozenset()), 0)
+        self.assertTrue(self.store.exists("a"))
+
+    def test_a_sweep_without_a_holder_set_retires_nothing(self):
+        self.store.reserve("a")
+        self.now += self.config.comms_mailbox_idle_seconds * 2
+        self.assertEqual(self.store.expire(self.now), 0)
+        self.assertTrue(self.store.exists("a"))
+
+    def test_retirement_frees_a_slot_at_the_cap(self):
+        store = self._store(comms_recipient_cap=2,
+                            comms_mailbox_idle_seconds=10)
+        store.reserve("a")
+        store.reserve("b")
+        with self.assertRaises(CommsError) as caught:
+            store.reserve("c")
+        self.assertEqual(caught.exception.code, BUSY)
+        self.now += 10
+        self.assertEqual(store.expire(self.now, frozenset()), 2)
+        store.reserve("c")
+        self.assertTrue(store.exists("c"))
+
+    def test_a_held_table_still_refuses(self):
+        store = self._store(comms_recipient_cap=2,
+                            comms_mailbox_idle_seconds=10)
+        store.reserve("a")
+        store.reserve("b")
+        self.now += 10
+        self.assertEqual(store.expire(self.now, frozenset({"a", "b"})), 0)
+        with self.assertRaises(CommsError) as caught:
+            store.reserve("c")
+        self.assertEqual(caught.exception.code, BUSY)
+
+    def test_mail_holds_the_mailbox(self):
+        store = self._store(comms_mailbox_idle_seconds=10)
+        store.reserve("a")
+        self._accept(store, "a", "r1", ttl=1000)
+        self.now += 500
+        self.assertEqual(store.expire(self.now, frozenset()), 0)
+        self.assertTrue(store.exists("a"))
+
+    def test_a_reclaimed_identity_never_repeats_a_sequence(self):
+        store = self._store(comms_mailbox_idle_seconds=10)
+        store.reserve("a")
+        for index in range(3):
+            self._accept(store, "a", "r%d" % index)
+        self.now += 10
+        store.expire(self.now, frozenset())
+        self.assertTrue(store.exists("a"))
+        self.now += 10
+        self.assertEqual(store.expire(self.now, frozenset()), 1)
+        self.assertFalse(store.exists("a"))
+        restarted = self._store()
+        self.assertEqual(restarted.reserve("a")["headSequence"], 3)
+        self._accept(restarted, "a", "r9", ttl=1000)
+        page = restarted.replay("a", cursor=3)
+        self.assertEqual(page["status"], "ok")
+        self.assertEqual(page["messages"][0]["sequence"], 4)
+
+    def test_a_cursor_ahead_of_the_head_is_expired(self):
+        store = self._store()
+        store.reserve("a")
+        self._accept(store, "a", "r1")
+        self.now += 10
+        store.expire(self.now)
+        page = store.replay("a", cursor=5)
+        self.assertEqual(page["status"], "cursor-expired")
+        self.assertEqual(page["oldestAvailableSequence"], 2)
+
+    def test_a_legacy_table_migrates_and_frees_its_slots(self):
+        path = self.layout.comms_mailbox_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        recipients = {
+            "agent%03d" % index: {
+                "next_sequence": index + 1 if index < 94 else 0,
+                "messages": [], "acknowledged": [],
+                "provisional": False}
+            for index in range(256)}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 2, "recipients": recipients,
+                       "send_receipts": {}, "outbox": {},
+                       "peer_deliveries": {}}, handle)
+        store = MailboxStore(path, self.config, "local",
+                             clock=lambda: self.now)
+        store.load(frozenset({"agent000"}))
+        self.assertTrue(store.exists("agent000"))
+        self.assertFalse(store.exists("agent001"))
+        with open(path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        self.assertEqual(saved["version"], 3)
+        self.assertGreaterEqual(saved["retired_sequence"], 94)
+        self.assertEqual(list(saved["recipients"]), ["agent000"])
+
+    def test_a_failed_retirement_changes_nothing(self):
+        store = self._store(comms_mailbox_idle_seconds=10)
+        store.reserve("a")
+        self.now += 10
+        with failing_mailbox_writes():
+            with self.assertRaises(OSError):
+                store.expire(self.now, frozenset())
+        self.assertTrue(store.exists("a"))
+        self.assertTrue(self._store().exists("a"))
+
+
 class PeerConfigStoreTests(PeerCase):
 
     def spec(self, **overrides):

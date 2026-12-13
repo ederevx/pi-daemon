@@ -21,6 +21,23 @@
       }
     },
     {
+      "id": "mailboxIdleSeconds",
+      "label": "Empty mailbox retention (seconds)",
+      "description": "Retire a mailbox that holds no mail after this long without use, unless a session, launch or peer holds it",
+      "kind": "number",
+      "integer": true,
+      "min": 1,
+      "default": 86400,
+      "env": [
+        {
+          "name": "PI_DAEMON_COMMS_MAILBOX_IDLE_SECONDS"
+        }
+      ],
+      "service": {
+        "field": "comms_mailbox_idle_seconds"
+      }
+    },
+    {
       "id": "gcIdleHours",
       "label": "Store retention (hours)",
       "description": "Age limit for stopped records and unheld conversations; 0 disables",
