@@ -11,13 +11,13 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import run
+import run  # noqa: E402
+from kit import configuration, typescript  # noqa: E402
 
 
 class ReportTests(unittest.TestCase):
@@ -58,33 +58,27 @@ class ReportTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("this host has no node")
-        scratch = tempfile.mkdtemp(prefix="pdt-report-",
-                                   dir=run.isolation.host_scratch())
-        try:
-            case = os.path.join(scratch, "blocked.test.ts")
-            with open(case, "w", encoding="utf-8") as handle:
-                handle.write(
-                    'import { skip, test } from "%s";\n'
-                    'test("needs a peer", () => skip("blocked: no peer here"));\n'
-                    % os.path.join(REPO, "tests", "ts", "harness.ts"))
-            result_path = os.path.join(scratch, "result.json")
-            completed = subprocess.run(
-                (node, "--experimental-strip-types",
-                 "--experimental-transform-types",
-                 os.path.join(REPO, "tests", "kit", "run-file.ts"),
-                 os.path.join(REPO, "tests", "ts", "harness.ts"), case),
-                cwd=REPO, capture_output=True, text=True, timeout=120,
-                env=dict(os.environ, PI_TEST_RESULT_FILE=result_path))
-            self.assertEqual(0, completed.returncode, completed.stderr)
-            summary = [line for line in completed.stdout.splitlines()
-                       if line.startswith("pi-ts-summary ")]
-            self.assertEqual(1, len(summary))
-            step = run.Step("example", ["true"], suite=True)
-            step._read(summary[0] + "\n")
-            self.assertEqual([], step.unsupported)
-            self.assertEqual([("needs a peer", "no peer here")], step.blocked)
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+        # The harness itself, not a test file: its peers are the thing a
+        # missing prerequisite would block, and this case must hold either
+        # way. Its own output is the producer, the gate's reader consumes it.
+        script = (
+            'import { registry, skip, test } from "./tests/ts/harness.ts";\n'
+            'test("needs a peer", () => skip("blocked: no peer here"));\n'
+            'await registry.runAll();\n')
+        settings = configuration.Configuration.from_environment()
+        completed = subprocess.run(
+            (node,) + typescript.FLAGS + ("--input-type=module", "--eval",
+                                          script),
+            cwd=REPO, capture_output=True, text=True,
+            timeout=settings.timeout)
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        summary = [line for line in completed.stdout.splitlines()
+                   if line.startswith("pi-ts-summary ")]
+        self.assertEqual(1, len(summary))
+        step = run.Step("example", ["true"], suite=True)
+        step._read(summary[0] + "\n")
+        self.assertEqual([], step.unsupported)
+        self.assertEqual([("needs a peer", "no peer here")], step.blocked)
 
     def test_a_summary_blocked_entry_is_blocked(self):
         step = self._step(
