@@ -1427,6 +1427,10 @@ class WaitRegistryTests(StoreCase):
 
     def test_a_wait_times_out_and_names_its_position(self):
         registry = self._registry()
+        for index in range(3):
+            self.store.accept(self._agent("b"), "prior-%d" % index,
+                              self._agent("b"), "chat", {"n": index},
+                              ttl_seconds=600)
         registry.begin(self.session, "w1", "b", self._probe(cursor=3), 0.05)
         self.assertTrue(self._until(lambda: self.session.completed))
         result = self.session.completed[0][1]
@@ -2410,12 +2414,102 @@ class RetirementTests(StoreCase):
     def test_a_cursor_ahead_of_the_head_is_expired(self):
         store = self._store()
         store.reserve("a")
+        page = store.replay("a", cursor=3)
+        self.assertEqual(page["status"], "cursor-expired")
+        self.assertEqual(page["oldestAvailableSequence"], 1)
         self._accept(store, "a", "r1")
         self.now += 10
         store.expire(self.now)
         page = store.replay("a", cursor=5)
         self.assertEqual(page["status"], "cursor-expired")
         self.assertEqual(page["oldestAvailableSequence"], 2)
+
+    def test_an_unrelated_commit_preserves_a_renewal(self):
+        store = self._store(comms_mailbox_idle_seconds=10)
+        store.reserve("a")
+        self.now += 9
+        store.reserve("a")
+        store.reserve("b")
+        self.now += 2
+        self.assertEqual(store.expire(self.now, frozenset()), 0)
+        self.assertTrue(store.exists("a"))
+        self.now += 7
+        self.assertEqual(store.expire(self.now, frozenset()), 0)
+        self.assertTrue(store.exists("a"))
+        self.assertTrue(self._store().exists("a"))
+
+    def test_a_settled_launch_stops_protecting(self):
+        ledger = SpawnLedger(self.layout.comms_spawns_path(), self.config,
+                             "local", clock=lambda: self.now)
+        ledger.load()
+        ledger.open(self._agent("parent"), "r1", "d",
+                    self._agent("worker"), "worker")
+        ledger.settle(self._agent("parent"), "r1", "spawned")
+        service = CommsService(self.store, self.config, "t", "local",
+                               spawns=ledger)
+        self.store.reserve("worker")
+        self.now += self.config.comms_mailbox_idle_seconds + \
+            self.config.comms_dedupe_ttl
+        self.assertEqual(service.expire(self.now), 1)
+        self.assertFalse(self.store.exists("worker"))
+
+    def test_a_protected_legacy_table_still_upgrades(self):
+        path = self.layout.comms_mailbox_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        recipients = {
+            "agent%03d" % index: {
+                "next_sequence": index, "messages": [],
+                "acknowledged": [], "provisional": False}
+            for index in range(2)}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 2, "recipients": recipients,
+                       "send_receipts": {}, "outbox": {},
+                       "peer_deliveries": {}}, handle)
+        store = MailboxStore(path, self.config, "local",
+                             clock=lambda: self.now)
+        store.load(frozenset({"agent000", "agent001"}))
+        self.assertTrue(store.exists("agent000"))
+        self.assertTrue(store.exists("agent001"))
+        with open(path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        self.assertEqual(saved["version"], 3)
+        self.assertEqual(len(saved["recipients"]), 2)
+
+    def test_a_failed_ledger_load_leaves_the_mailboxes_alone(self):
+        self.store.reserve("a")
+        path = self.layout.comms_spawns_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        ledger = SpawnLedger(path, self.config, "local",
+                             clock=lambda: self.now)
+        service = CommsService(self.store, self.config, "t", "local",
+                               spawns=ledger)
+        with self.assertRaises(CommsError):
+            service.start()
+        service.stop()
+        self.assertTrue(self._store().exists("a"))
+
+    def test_delivery_refuses_a_sequence_the_client_cannot_carry(self):
+        from pi_daemon.comms.mailbox_store import MAX_SEQUENCE
+        path = self.layout.comms_mailbox_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 3, "retired_sequence": 0,
+                       "recipients": {"a": {
+                           "next_sequence": MAX_SEQUENCE,
+                           "last_used": self.now, "messages": [],
+                           "acknowledged": [], "provisional": False}},
+                       "send_receipts": {}, "outbox": {},
+                       "peer_deliveries": {}}, handle)
+        store = MailboxStore(path, self.config, "local",
+                             clock=lambda: self.now)
+        store.load()
+        with self.assertRaises(CommsError) as caught:
+            store.accept(self._agent("a"), "r1", self._agent("a"),
+                         "chat", {"text": "r1"}, ttl_seconds=600)
+        self.assertEqual(caught.exception.code, BUSY)
+        self.assertEqual(store.reserve("a")["headSequence"], MAX_SEQUENCE)
 
     def test_a_legacy_table_migrates_and_frees_its_slots(self):
         path = self.layout.comms_mailbox_path()

@@ -266,6 +266,12 @@ def _ranged(name, value):
     floor = FLOORS.get(name)
     if floor is not None and value < floor:
         raise ValueError(f"{name}: must not be below {floor}")
+    # A declared row owns its own bound: an override is held to it here as
+    # well, so a test or one-off run cannot set what the surface refuses.
+    if name in DECLARATIONS.fields():
+        lowest = DECLARATIONS.field_minimum(name)
+        if isinstance(lowest, (int, float)) and value < lowest:
+            raise ValueError(f"{name}: must not be below {lowest}")
     return value
 
 

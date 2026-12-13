@@ -11,7 +11,8 @@ class SessionRecord:
 
     FIELDS = ("id", "generation", "name", "dir", "argv", "resume_argv",
               "env", "file", "cols", "rows", "desired", "phase", "owner",
-              "child", "created", "started", "selection_pending")
+              "child", "created", "started", "selection_pending",
+              "comms_agent_id")
 
     def __init__(self, **values):
         for name in self.FIELDS:

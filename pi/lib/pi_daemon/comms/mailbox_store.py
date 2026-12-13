@@ -13,10 +13,10 @@ import uuid
 
 from ..atomic_state_file import AtomicStateFile
 from .error import CommsError
+from .mailbox_sequence import MAX_SEQUENCE, MailboxSequence, STORE_CORRUPT
 
 BUSY = "busy"
 REQUEST_CONFLICT = "request-conflict"
-STORE_CORRUPT = "store-corrupt"
 STORE_FAILED = "store-failed"
 BAD_REQUEST = "bad-request"
 PAYLOAD_TOO_LARGE = "payload-too-large"
@@ -39,14 +39,11 @@ RECEIPT_NOT_FOUND = "receipt-not-found"
 SCHEMA = 3
 PREVIOUS_SCHEMA = 2
 LEGACY_SCHEMA = 1
-# A sequence crosses to the client as a JSON number, so one never passes the
-# largest integer a double carries exactly.
-MAX_SEQUENCE = (1 << 53) - 2
 # The room a reply wrapper, an id and the result keys need.
 OVERHEAD_BYTES = 1024
 
 
-class MailboxStore:
+class MailboxStore(MailboxSequence):
     """Accepted mail is durable before anyone is told about it."""
 
     def __init__(self, path, config, node_id, clock=None):
@@ -91,6 +88,10 @@ class MailboxStore:
         # An empty mailbox read from a pre-3 snapshot predates any idle
         # deadline, so the sweep that migrates the snapshot may retire it.
         self._legacy_empty = set()
+        # A snapshot this store read was older than the schema it writes:
+        # the next commit must persist the newer one even if nothing else
+        # changed, so the file matches the code that opened it.
+        self._migrate = False
         # The identities the previous sweep saw in use: one that stops being
         # held starts a fresh idle window instead of retiring at once.
         self._previously_protected = set()
@@ -143,11 +144,10 @@ class MailboxStore:
             self._file.write_dict(self._snapshot_locked())
 
     def _restore(self, data):
-        if not isinstance(data, dict) or \
-                data.get("version") not in (SCHEMA, PREVIOUS_SCHEMA,
-                                            LEGACY_SCHEMA):
+        version = data.get("version") if isinstance(data, dict) else None
+        if type(version) is not int or \
+                version not in (SCHEMA, PREVIOUS_SCHEMA, LEGACY_SCHEMA):
             raise CommsError(STORE_CORRUPT)
-        version = data["version"]
         raw_recipients = data.get("recipients")
         raw_receipts = data.get("send_receipts")
         raw_outbox = data.get("outbox") or {}
@@ -161,6 +161,14 @@ class MailboxStore:
                       for agent_id, state in raw_recipients.items()}
         retired = 0 if version != SCHEMA else \
             self._sequence(data.get("retired_sequence"))
+        self._migrate = version != SCHEMA
+        if self._migrate:
+            # A mailbox that survives the migration was last used when the
+            # snapshot was opened, not when it was written: only the empty
+            # ones this store has never seen are immediately eligible.
+            stamp = self._clock()
+            for state in recipients.values():
+                state["last_used"] = stamp
         legacy = {agent_id for agent_id, state in recipients.items()
                   if version != SCHEMA and not state["messages"]}
         return (recipients,
@@ -649,12 +657,14 @@ class MailboxStore:
                 outcome = {"status": UNDELIVERABLE,
                            "deliveryId": delivery_id,
                            "reason": UNKNOWN_RECIPIENT}
-            elif len(state["messages"]) >= self._per_recipient:
+            elif len(state["messages"]) >= self._per_recipient or \
+                    state["next_sequence"] >= MAX_SEQUENCE:
                 outcome = {"status": UNDELIVERABLE,
                            "deliveryId": delivery_id,
                            "reason": MAILBOX_FULL}
             else:
                 state["next_sequence"] += 1
+                state["last_used"] = now
                 envelope = {"messageId": uuid.uuid4().hex, "from": source,
                             "to": to, "sequence": state["next_sequence"],
                             "kind": kind,
@@ -853,15 +863,8 @@ class MailboxStore:
                 raise CommsError(UNKNOWN_RECIPIENT)
             oldest = self._oldest_locked(state)
             position = 0 if cursor is None else int(cursor)
-            # A cursor at or ahead of the head cannot be behind the oldest
-            # only because the mailbox was emptied, and a cursor below the
-            # oldest retained sequence missed mail: both are answered as
-            # expired, with the oldest position the reader can resume from.
-            # A mailbox that has issued nothing yet cannot hide a sequence
-            # beneath any cursor, so a position ahead of it is still empty.
             if cursor is not None and (
-                    (position > state["next_sequence"] and
-                     state["next_sequence"] > 0) or
+                    position > state["next_sequence"] or
                     position + 1 < oldest):
                 return {"status": "cursor-expired",
                         "oldestAvailableSequence": oldest,
@@ -1012,12 +1015,13 @@ class MailboxStore:
                    for key, value in self._peer_deliveries.items()
                    if value["retainUntil"] > now}
         inbound_dropped = len(self._peer_deliveries) - len(inbound)
-        if protected is not None:
-            self._previously_protected = set(protected)
         if dropped or pruned or receipts_dropped or settled or \
-                inbound_dropped or retired or renewed:
+                inbound_dropped or retired or renewed or self._migrate:
             self._commit_locked(candidate, receipts, outbox, inbound,
                                 expired_at=now)
+            self._migrate = False
+        if protected is not None:
+            self._previously_protected = set(protected)
         return (dropped + pruned + receipts_dropped + settled +
                 inbound_dropped + retired)
 
@@ -1050,6 +1054,15 @@ class MailboxStore:
                    for message in state["messages"]):
                 raise CommsError(STORE_CORRUPT)
             retired = max(retired, int(state["next_sequence"]))
+        if self._activity:
+            # The renewals still unwritten join this snapshot, so a commit
+            # made for some other reason never forgets one.
+            recipients = dict(recipients)
+            for agent_id, used in self._activity.items():
+                state = recipients.get(agent_id)
+                if state is not None and \
+                        used > float(state.get("last_used") or 0.0):
+                    recipients[agent_id] = dict(state, last_used=used)
         self._recipients = recipients
         self._receipts = receipts
         self._retired_sequence = retired
@@ -1069,19 +1082,6 @@ class MailboxStore:
         self._legacy_empty = set()
         self._activity = {}
 
-    def _new_recipient(self, provisional, now):
-        """A mailbox made for an identity that has none right now.
-
-        Its head is the store's retired high-water, so no sequence this
-        identity was ever given is issued a second time beneath a cursor a
-        client still holds.
-        """
-        return {"next_sequence": self._retired_sequence,
-                "last_used": now,
-                "messages": [],
-                "acknowledged": [],
-                "provisional": provisional}
-
     def _copy_state(self, state):
         return {"next_sequence": int(state["next_sequence"]),
                 "last_used": float(state.get("last_used") or 0.0),
@@ -1089,29 +1089,6 @@ class MailboxStore:
                              for message in state["messages"]],
                 "acknowledged": list(state["acknowledged"]),
                 "provisional": self._owner(state.get("provisional"))}
-
-    def _last_used_locked(self, agent_id, state):
-        """The newer of the durable renewal and the one still unwritten."""
-        return max(float(state.get("last_used") or 0.0),
-                   self._activity.get(agent_id, 0.0))
-
-    def _touch_locked(self, agent_id, now=None):
-        """Renew a mailbox's idle deadline; the next write carries it."""
-        self._activity[agent_id] = float(self._clock() if now is None else now)
-
-    def _sequence(self, value):
-        """A sequence the client can carry, or a refusal."""
-        number = self._whole(value)
-        if number > MAX_SEQUENCE:
-            raise CommsError(STORE_CORRUPT)
-        return number
-
-    def _stamp(self, value):
-        """An idle stamp, or a refusal when no clock could have made it."""
-        stamp = self._finite(value)
-        if stamp < 0:
-            raise ValueError("an idle stamp is not before the epoch")
-        return stamp
 
     def _ttl(self, kind, ttl_seconds):
         base = self._result_ttl if kind == RESULT_KIND else self._message_ttl

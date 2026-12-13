@@ -43,12 +43,17 @@ class SessionRunner:
         # (a handover's message) is what this launch carries, not what a
         # later revive may replay.
         durable = list(durable_argv or argv)
+        # The identity this run will present to comms is decided once, here,
+        # and recorded with the run so a mailbox sweep can see it.
+        comms_agent_id = (env_once or {}).get(
+            "PI_COMMS_AGENT_ID") or name
         with self._lock:
             if self._closed:
                 raise SessionError(SPAWN_FAILED)
             record, created = self._store.reserve(
                 name, dir_, durable, cols, rows, env,
-                file or self._store.file_of(name), durable, self._owner)
+                file or self._store.file_of(name), durable, self._owner,
+                comms_agent_id=comms_agent_id)
             if not created:
                 return record, False
             environment = self._environment(name, record, env_once)

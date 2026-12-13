@@ -115,6 +115,8 @@ class SessionStore:
                 if not record.live():
                     continue
                 held.add(record.name)
+                if record.comms_agent_id:
+                    held.add(record.comms_agent_id)
                 presented = (record.env or {}).get(env_key)
                 if isinstance(presented, str) and presented:
                     held.add(presented)
@@ -346,7 +348,7 @@ class SessionStore:
     # -- lifecycle ---------------------------------------------------------
 
     def reserve(self, name, dir_, argv, cols, rows, env, file, resume_argv,
-                owner, now=None):
+                owner, now=None, comms_agent_id=None):
         """Reserve a name for a spawn, or replay the live holder.
 
         A conversation a launch names must still exist while the store is
@@ -391,6 +393,9 @@ class SessionStore:
                 # run's file, which is not proof that this one chose it.
                 selection_pending=bool(_selects_conversation(argv)
                                        and not _named_file(argv, dir_)),
+                # The identity this run presents to comms, kept beside it: a
+                # mailbox sweep must not reclaim what a live run answers to.
+                comms_agent_id=comms_agent_id,
             )
             self._sessions[name] = record
             self._run_keys[name] = record.id

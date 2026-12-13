@@ -155,21 +155,26 @@ class SpawnLedger:
             self._spawns = candidate
             return self._detach(record)
 
-    def protected_ids(self):
+    def protected_ids(self, now=None):
         """The identities a launch here may still be using.
 
-        A launch that is still being admitted holds its identity from the
-        record to the verdict; a launched one holds it for as long as the
-        ledger keeps the record, which is its own bounded window.
+        A launch still being admitted holds its identity from the record to
+        the verdict, and a launched one holds it for the ledger's own
+        retention window: the record ages out of this set on its own, so a
+        daemon that launches nothing new cannot protect a mailbox forever.
         """
         with self._lock:
+            horizon = (self._clock() if now is None else now) - \
+                self._dedupe_ttl
             return {
                 record["agent"]["agentId"]
                 for record in self._spawns.values()
-                if record["status"] in (LAUNCHING, SPAWNED) and
-                isinstance(record.get("agent"), dict) and
+                if isinstance(record.get("agent"), dict) and
                 isinstance(record["agent"].get("agentId"), str) and
-                record["agent"]["agentId"]}
+                record["agent"]["agentId"] and
+                (record["status"] == LAUNCHING or
+                 (record["status"] == SPAWNED and
+                  float(record.get("settled") or 0) > horizon))}
 
     def discard(self, parent, request_id):
         """Undo an `open` that never reached a launch."""

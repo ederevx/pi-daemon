@@ -54,6 +54,12 @@ class CommsService:
         # sweep that could retire its mailbox is not between the look and
         # the delete.
         self._admission_lock = threading.RLock()
+        # Each owner is saved only if it was loaded: a startup that failed
+        # part way must not write its empty state over a file it never read.
+        self._store_loaded = False
+        self._spawns_loaded = False
+        self._mailboxes_loaded = False
+        self._peers_started = False
         self._peers = None
         self._mailboxes = None
         self._peer_operations = None
@@ -76,21 +82,25 @@ class CommsService:
         # holders a mailbox sweep must respect are known before it runs.
         if self._spawns is not None:
             self._spawns.load()
+            self._spawns_loaded = True
         if self._mailboxes is not None:
             self._mailboxes.load()
+            self._mailboxes_loaded = True
         with self._admission_lock:
             with self._protected_sessions() as hosted:
                 self._store.load(self._protected_ids() | set(hosted))
+                self._store_loaded = True
         self._waits.start()
         if self._peers is not None:
             self._peers.start()
+            self._peers_started = True
         return self
 
-    def _protected_ids(self):
+    def _protected_ids(self, now=None):
         """Every identity something on this host is holding right now."""
         protected = set(self._relay.bound_ids())
         if self._spawns is not None:
-            protected.update(self._spawns.protected_ids())
+            protected.update(self._spawns.protected_ids(now))
         if self._mailboxes is not None:
             protected.update(self._mailboxes.claimed_ids())
         return protected
@@ -99,7 +109,7 @@ class CommsService:
         """Reclaim idle mailboxes under the holders that exist right now."""
         with self._admission_lock:
             with self._protected_sessions() as hosted:
-                protected = self._protected_ids() | set(hosted)
+                protected = self._protected_ids(now) | set(hosted)
                 return self._store.expire(now, frozenset(protected))
 
     def use_peers(self, manager, operations=None, credentials=None,
@@ -155,12 +165,13 @@ class CommsService:
     def stop(self):
         if not self._closing:
             self.begin_shutdown()
-        if self._peers is not None:
+        if self._peers is not None and self._peers_started:
             self._peers.stop()
-        self._store.save()
-        if self._spawns is not None:
+        if self._store_loaded:
+            self._store.save()
+        if self._spawns is not None and self._spawns_loaded:
             self._spawns.save()
-        if self._mailboxes is not None:
+        if self._mailboxes is not None and self._mailboxes_loaded:
             self._mailboxes.save()
 
     def node_id(self):
@@ -438,20 +449,22 @@ class CommsService:
             if not verdict["ok"]:
                 raise CommsError(verdict["reason"])
             launch = verdict["spec"]
-            record = self._spawns.open(sender, request_id, digest, agent,
-                                       launch["name"])
-            spawn_id = record["spawnId"]
-            try:
-                self._store.reserve(agent_id, provisional=spawn_id,
-                                    permitted=self._permit())
-            except (CommsError, OSError) as failure:
-                if not self._forget(sender, request_id, agent_id, spawn_id):
+            with self._admission_lock:
+                record = self._spawns.open(sender, request_id, digest, agent,
+                                           launch["name"])
+                spawn_id = record["spawnId"]
+                try:
+                    self._store.reserve(agent_id, provisional=spawn_id,
+                                        permitted=self._permit())
+                except (CommsError, OSError) as failure:
+                    if not self._forget(sender, request_id, agent_id,
+                                        spawn_id):
+                        raise CommsError(STORE_FAILED) from None
+                    if isinstance(failure, CommsError):
+                        if failure.code == IDENTITY_CLAIMED:
+                            raise CommsError(BAD_REQUEST) from None
+                        raise
                     raise CommsError(STORE_FAILED) from None
-                if isinstance(failure, CommsError):
-                    if failure.code == IDENTITY_CLAIMED:
-                        raise CommsError(BAD_REQUEST) from None
-                    raise
-                raise CommsError(STORE_FAILED) from None
             launch["env"] = dict(launch["env"] or {},
                                  **self._identity_env(sender, agent,
                                                       record["spawnId"]))

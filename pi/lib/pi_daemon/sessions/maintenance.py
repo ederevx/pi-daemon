@@ -43,13 +43,16 @@ class SessionMaintenance:
     def sweep(self, now=None):
         """One pass, in the order the artifacts depend on each other."""
         now = time.time() if now is None else now
-        if self._reaper is not None:
-            self._reaper.sweep(now)
+        # Each artifact owns its own failure: a reaper that raises cannot
+        # keep mailboxes from being reclaimed, and the reverse holds too.
         if self._expire_mailboxes is not None:
-            # A mailbox sweep that fails names itself and leaves the
-            # session pass below to run: neither owns the other's state.
             try:
                 self._expire_mailboxes(now)
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+        if self._reaper is not None:
+            try:
+                self._reaper.sweep(now)
             except Exception:
                 traceback.print_exc(file=sys.stderr)
         return self._store.prune_expired(now, preserve_file=self._preserve)
