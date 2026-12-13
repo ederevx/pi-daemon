@@ -870,6 +870,24 @@ export const registry = {
 };
 """
 
+# A harness that says why it cannot run here is asked before the file
+# loads, so the prerequisite is one blocked case, never a crash.
+PREFLIGHT_HARNESS_TS = """
+export const registry = {
+	async runAll() {
+		throw new Error("the file must not be loaded");
+	},
+};
+
+export function preflight() {
+	return "blocked: no peer is linked into this checkout";
+}
+"""
+
+PREFLIGHT_SPEC_TS = """
+throw new Error("the file must not be loaded");
+"""
+
 EMPTY_SPEC_TS = """
 export {};
 """
@@ -1162,6 +1180,22 @@ class TypeScriptSuiteTest(PoolFixture):
         self.assertIn("deadline", outcomes[0].error)
         with self.assertRaises(ValueError):
             result.read_result(outcomes[0])
+
+    def test_a_preflight_report_is_one_blocked_case(self):
+        if not self.node:
+            self.skipTest("this host has no node")
+        harness = self.write("harness.ts", PREFLIGHT_HARNESS_TS)
+        self.write("ready.test.ts", PREFLIGHT_SPEC_TS)
+        _, outcomes = self.run_pool(
+            self.suite(harness).jobs(("ready.test.ts",)))
+        self.assertEqual(outcomes[0].returncode, 0)
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (1, 0))
+        self.assertEqual(len(suite.skipped), 1)
+        entry = suite.skipped[0]
+        self.assertEqual(entry.kind, result.BLOCKED)
+        self.assertTrue(entry.executed)
+        self.assertTrue(entry.reason.startswith("blocked"))
 
     def test_a_worker_refuses_without_a_result_path(self):
         if not self.node:

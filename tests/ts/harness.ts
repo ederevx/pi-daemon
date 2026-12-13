@@ -16,6 +16,22 @@ interface TestCase {
   fn: TestFn;
 }
 
+/** One case this host could not exercise, and why. */
+interface SkippedCase {
+  name: string;
+  reason: string;
+  kind: "unsupported" | "blocked";
+  executed: boolean;
+}
+
+/** What this file measured, in the shape the pool's worker writes down. */
+interface Report {
+  ran: number;
+  passed: number;
+  failed: string[];
+  skipped: SkippedCase[];
+}
+
 /** Thrown by `skip`, so a host without the property still reports it. */
 class Skipped extends Error {}
 
@@ -23,13 +39,13 @@ class TestRegistry {
   private readonly cases: TestCase[] = [];
   private passed = 0;
   private readonly failures: string[] = [];
-  private readonly skipped: string[] = [];
+  private readonly skipped: SkippedCase[] = [];
 
   register(name: string, fn: TestFn): void {
     this.cases.push({ name, fn });
   }
 
-  async runAll(): Promise<void> {
+  async runAll(): Promise<Report> {
     for (const testCase of this.cases) {
       try {
         await testCase.fn();
@@ -37,7 +53,12 @@ class TestRegistry {
         console.log(`  ok   ${testCase.name}`);
       } catch (error) {
         if (error instanceof Skipped) {
-          this.skipped.push(`${testCase.name}: ${error.message}`);
+          this.skipped.push({
+            name: testCase.name,
+            reason: error.message,
+            kind: error.message.startsWith("blocked") ? "blocked" : "unsupported",
+            executed: true,
+          });
           console.log(`  skip ${testCase.name} (${error.message})`);
           continue;
         }
@@ -56,19 +77,21 @@ class TestRegistry {
       console.error(`Failed: ${this.failures.join(", ")}`);
     }
     if (this.skipped.length > 0) {
-      console.error(`Unsupported on this host: ${this.skipped.join("; ")}`);
+      console.error(
+        "Unsupported on this host: " +
+          this.skipped.map((entry) => `${entry.name}: ${entry.reason}`).join("; "),
+      );
     }
-    // One machine-readable line so the gate counts these cases instead of
-    // reporting the whole TypeScript step as a single opaque check.
-    console.log(
-      "pi-ts-summary " +
-        JSON.stringify({
-          ran: this.cases.length,
-          passed: this.passed,
-          failed: this.failures,
-          skipped: this.skipped,
-        }),
-    );
+    const report: Report = {
+      ran: this.cases.length,
+      passed: this.passed,
+      failed: [...this.failures],
+      skipped: [...this.skipped],
+    };
+    // One machine-readable line so a reader of this file's output counts
+    // these cases instead of reporting the whole suite as one check.
+    console.log("pi-ts-summary " + JSON.stringify(report));
+    return report;
   }
 
   get failed(): number {
@@ -150,6 +173,13 @@ export function cleanupScratch(): void {
 
 /** The host packages package.json declares as peers that do not resolve
  *  from this checkout: a module importing one cannot load. */
+export function preflight(): string | undefined {
+  const missing = unresolvedPeers();
+  if (missing.length === 0) return undefined;
+  return `blocked: ${missing.join(", ")} unresolved; link package.json's ` +
+    "peerDependencies from the pi install into node_modules/";
+}
+
 export function unresolvedPeers(): string[] {
   const manifest = JSON.parse(
     readFileSync(new URL("../../package.json", import.meta.url), "utf8"),

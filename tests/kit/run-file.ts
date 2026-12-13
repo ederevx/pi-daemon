@@ -42,6 +42,8 @@ type Harness = {
 	registry: { runAll: () => Promise<Report> };
 	isolateHost?: () => void;
 	cleanupScratch?: () => void;
+	/** Why this file cannot run here, or nothing; asked before it loads. */
+	preflight?: () => string | undefined;
 };
 
 /** The protocol name; the Python owner declares it, this side spells it. */
@@ -65,8 +67,13 @@ class FileWorker {
 		try {
 			harness = (await import(pathToFileURL(this.harnessPath).href)) as Harness;
 			harness.isolateHost?.();
-			await import(pathToFileURL(this.filePath).href);
-			report = await harness.registry.runAll();
+			const blocked = harness.preflight?.();
+			if (blocked !== undefined) {
+				report = this.blocked(blocked);
+			} else {
+				await import(pathToFileURL(this.filePath).href);
+				report = await harness.registry.runAll();
+			}
 		} catch (error) {
 			problem = error;
 		} finally {
@@ -80,6 +87,24 @@ class FileWorker {
 			flag: "wx",
 		});
 		return report.failed.length > 0 ? 1 : 0;
+	}
+
+	/** One case this host cannot exercise, reported rather than crashed. */
+	private blocked(reason: string): Report {
+		console.log(`pikit: ${this.filePath} blocked (${reason})`);
+		return {
+			ran: 1,
+			passed: 0,
+			failed: [],
+			skipped: [
+				{
+					name: this.filePath,
+					reason,
+					kind: "blocked",
+					executed: true,
+				},
+			],
+		};
 	}
 
 	/** Say why no document exists, so the log carries the diagnosis. */
