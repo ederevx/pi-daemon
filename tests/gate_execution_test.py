@@ -17,12 +17,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import run  # noqa: E402
-from kit import configuration, manifest, process, result  # noqa: E402
+from kit import capacity, configuration, manifest, process, result  # noqa: E402
+from kit import typescript  # noqa: E402
 from kit import pool as scheduler  # noqa: E402
 
 # Two jobs that report when they ran: each leaves its own start and end, and
@@ -82,14 +84,21 @@ class GateExecutionTests(unittest.TestCase):
         self.pool = self._pool("jobs")
 
     def _pool(self, name, jobs=None):
-        """A pool whose job trees have a root of their own."""
+        """A pool whose job trees have a root of their own.
+
+        A worker count is a request, never an override: the configured
+        ceiling still decides how many files this host runs at once.
+        """
         root = self.scratch.path(name)
         os.makedirs(root, exist_ok=True)
-        settings = self.settings
-        if jobs is not None:
-            settings = configuration.Configuration(jobs=jobs)
         return scheduler.TestPool(
-            process=process.Process(root, settings), settings=settings)
+            workers=jobs, process=process.Process(root, self.settings),
+            settings=self.settings)
+
+    def _require_two_workers(self):
+        """Skip a case whose subject is overlap this host cannot allow."""
+        if capacity.workers(2, settings=self.settings) < 2:
+            self.skipTest("this host allows one test file at a time")
 
     def tearDown(self):
         self.scratch.cleanup()
@@ -120,8 +129,7 @@ class GateExecutionTests(unittest.TestCase):
             self.assertEqual([], step.failed, step.name)
 
     def test_two_steps_meet_inside_one_queue(self):
-        # Two workers whatever this host's ambient cap says: the property is
-        # that one queue can overlap two steps, not that it was allowed to.
+        self._require_two_workers()
         self._run_rendezvous(self._pool("parallel", jobs=2))
         self.assertTrue(self._overlaps(), "one queue ran the two steps at once")
 
@@ -130,6 +138,9 @@ class GateExecutionTests(unittest.TestCase):
         self.assertFalse(self._overlaps(), "one worker ran them one at a time")
 
     def test_a_node_job_and_a_python_job_share_the_queue(self):
+        if not shutil.which("node"):
+            self.skipTest("this host has no node")
+        self._require_two_workers()
         suite = self.scratch.path("suite")
         directory = os.path.join(suite, "tests", "ts")
         os.makedirs(directory)
@@ -194,9 +205,11 @@ class GateExecutionTests(unittest.TestCase):
             error="containment close: RuntimeError: could not close")])
         self.assertEqual(1, step.ran)
         self.assertEqual(1, step.passed, "the document still measured a pass")
+        self.assertEqual([], step.failed, "no case of it failed")
         self.assertEqual(1, step.returncode, "a reported error is not a pass")
-        self.assertTrue(any("containment close" in name
-                            for name in step.failed), step.failed)
+        self.assertTrue(any("containment close" in note
+                            for note in step.infrastructure),
+                        step.infrastructure)
 
     def test_measured_passes_survive_a_registration_only_skip(self):
         step = self._suite(
@@ -217,8 +230,9 @@ class GateExecutionTests(unittest.TestCase):
             "passing", {"ran": 1, "passed": 1, "failed": [], "skipped": []}),
             crashed])
         self.assertEqual(1, step.ran)
-        self.assertEqual(1, step.passed)
-        self.assertEqual(["crashed.suite"], step.failed)
+        self.assertEqual(1, step.passed, "the crashed file measured nothing")
+        self.assertEqual([], step.failed)
+        self.assertTrue(step.infrastructure, "the crash is reported")
 
     def test_a_failed_probe_submits_no_file(self):
         suite = self.scratch.path("refused")
@@ -255,7 +269,7 @@ class GateExecutionTests(unittest.TestCase):
         step = run.TypeScriptStep("refused", suite, directory)
         self.assertEqual((), step.prepare(FailedProbe(), self.settings))
         step.accept((outcome,))
-        self.assertTrue(step.failed, "a failed probe fails the step")
+        self.assertTrue(step.infrastructure, "a failed probe fails the step")
         self.assertEqual([], step.blocked)
 
     def test_an_omitted_file_fails_the_step(self):
@@ -278,8 +292,62 @@ class GateExecutionTests(unittest.TestCase):
         self.assertIsNotNone(step.plan_error)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(step.report(self.pool, ()))
-        self.assertTrue(step.failed)
+        self.assertTrue(step.infrastructure)
 
+    def test_a_missing_node_is_one_blocked_prerequisite(self):
+        step = run.TypeScriptStep("suite", REPO,
+                                  os.path.join(REPO, "tests", "ts"))
+        with mock.patch.object(typescript.shutil, "which", lambda name: None):
+            self.assertEqual((), step.prepare(self.pool, self.settings))
+        step.accept(())
+        self.assertEqual(1, step.ran)
+        self.assertEqual(0, step.passed)
+        self.assertEqual([("extension suite",
+                           "no node executable found; set one or install Node")],
+                         step.blocked)
+        self.assertEqual([], step.unsupported)
+
+    def test_a_cleanup_failure_is_named_and_the_rest_is_reclaimed(self):
+        first = run.Step("one", [sys.executable, "-c", "pass"])
+        second = run.Step("two", [sys.executable, "-c", "pass"])
+        execution = run.GateExecution([first, second], self.pool, self.settings)
+        released = []
+        original = self.pool.process.cleanup
+
+        def refuse_once(outcome):
+            released.append(outcome)
+            if len(released) == 1:
+                raise PermissionError("a process still holds it")
+            return original(outcome)
+
+        self.pool.process.cleanup = refuse_once
+        with contextlib.redirect_stdout(io.StringIO()):
+            execution.run()
+        self.assertEqual(2, len(released), "every tree was attempted")
+        self.assertTrue(any("cleanup" in note for note in first.infrastructure),
+                        first.infrastructure)
+        kept = execution.outcomes[first][0].scratch_path
+        self.assertTrue(os.path.exists(kept), "a refused tree is not hidden")
+        shutil.rmtree(kept, ignore_errors=True)
+        self.assertFalse(os.path.exists(
+            execution.outcomes[second][0].scratch_path))
+
+    def test_an_interrupted_report_still_reclaims_every_tree(self):
+        class Exploding(run.Step):
+            """A step whose own report fails, as a defect in it would."""
+
+            def report(self, pool, outcomes):
+                raise RuntimeError("the report itself failed")
+
+        first = Exploding("boom", [sys.executable, "-c", "pass"])
+        second = run.Step("later", [sys.executable, "-c", "pass"])
+        execution = run.GateExecution([first, second], self.pool, self.settings)
+        with self.assertRaises(RuntimeError):
+            execution.run()
+        for step in (first, second):
+            for outcome in execution.outcomes[step]:
+                self.assertFalse(os.path.exists(outcome.scratch_path),
+                                 outcome.scratch_path)
 
 if __name__ == "__main__":
     unittest.main()

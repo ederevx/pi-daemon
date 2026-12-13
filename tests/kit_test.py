@@ -884,6 +884,15 @@ export function preflight() {
 }
 """
 
+# A harness that answers the suite-level question while holding a handle the
+# answer does not need: the probe must end on its own document.
+PROBE_HARNESS_TS = """
+export function suitePreflight(): string | undefined {
+	setInterval(() => {}, 1000);
+	return undefined;
+}
+"""
+
 PREFLIGHT_SPEC_TS = """
 throw new Error("the file must not be loaded");
 """
@@ -1099,6 +1108,8 @@ class TypeScriptSuiteTest(PoolFixture):
             self.scratch, harness, 120.0, executable=self.node)
 
     def test_jobs_run_one_file_each_under_the_hosts_node(self):
+        if not self.node:
+            self.skipTest("this host has no node")
         harness = self.write("harness.ts", HARNESS_TS)
         self.write("spec.test.ts", SPEC_TS)
         jobs = self.suite(harness).jobs(("spec.test.ts",), start=4)
@@ -1180,6 +1191,15 @@ class TypeScriptSuiteTest(PoolFixture):
         self.assertIn("deadline", outcomes[0].error)
         with self.assertRaises(ValueError):
             result.read_result(outcomes[0])
+
+    def test_a_probe_ends_on_its_own_answer(self):
+        if not self.node:
+            self.skipTest("this host has no node")
+        harness = self.write("probe-harness.ts", PROBE_HARNESS_TS)
+        _, outcomes = self.run_pool((self.suite(harness).preflight_job(),))
+        self.assertEqual("", outcomes[0].error)
+        self.assertEqual(0, outcomes[0].returncode)
+        self.assertEqual("", typescript.read_preflight(outcomes[0]))
 
     def test_a_preflight_report_is_one_blocked_case(self):
         if not self.node:
