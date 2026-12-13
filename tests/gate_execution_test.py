@@ -101,10 +101,10 @@ class GateExecutionTests(unittest.TestCase):
             workers=jobs, process=process.Process(root, self.settings),
             settings=self.settings)
 
-    def _require_two_workers(self):
-        """Skip a case whose subject is overlap this host cannot allow."""
-        if capacity.workers(2, settings=self.settings) < 2:
-            self.skipTest("this host allows one test file at a time")
+    def _require_workers(self, count):
+        """Skip a case whose subject is concurrency this host cannot allow."""
+        if capacity.workers(count, settings=self.settings) < count:
+            self.skipTest("this host runs one test file at a time")
 
     def tearDown(self):
         self.scratch.cleanup()
@@ -135,7 +135,7 @@ class GateExecutionTests(unittest.TestCase):
             self.assertEqual([], step.failed, step.name)
 
     def test_two_steps_meet_inside_one_queue(self):
-        self._require_two_workers()
+        self._require_workers(2)
         self._run_rendezvous(self._pool("parallel", jobs=2))
         self.assertTrue(self._overlaps(), "one queue ran the two steps at once")
 
@@ -146,7 +146,7 @@ class GateExecutionTests(unittest.TestCase):
     def test_a_node_job_and_a_python_job_share_the_queue(self):
         if not shutil.which("node"):
             self.skipTest("this host has no node")
-        self._require_two_workers()
+        self._require_workers(2)
         suite = self.scratch.path("suite")
         directory = os.path.join(suite, "tests", "ts")
         os.makedirs(directory)
@@ -205,9 +205,7 @@ class GateExecutionTests(unittest.TestCase):
         return step
 
     def _reported(self, step):
-        """What the top-level report says about one step, as text."""
-        with contextlib.redirect_stdout(io.StringIO()):
-            step.finish(step.report(None, ()))
+        """What the top-level report says about an already measured step."""
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             run.report([step], "run.py", None, None, NoSentinel())
@@ -225,8 +223,10 @@ class GateExecutionTests(unittest.TestCase):
         self.assertTrue(any("containment close" in note
                             for note in step.infrastructure),
                         step.infrastructure)
+        self.assertNotEqual(0, step.returncode, "the step still failed")
         reported = self._reported(step)
-        self.assertIn("failed: 1", reported)
+        self.assertIn("failed: 1 -",
+                      [line.strip() for line in reported.splitlines()])
         self.assertIn("tests: 1 ran, 1 passed, 0 failed", reported)
 
     def test_measured_passes_survive_a_registration_only_skip(self):
@@ -251,8 +251,10 @@ class GateExecutionTests(unittest.TestCase):
         self.assertEqual(1, step.passed, "the crashed file measured nothing")
         self.assertEqual([], step.failed)
         self.assertTrue(step.infrastructure, "the crash is reported")
+        self.assertNotEqual(0, step.returncode, "the step still failed")
         reported = self._reported(step)
-        self.assertIn("failed: 1", reported)
+        self.assertIn("failed: 1 -",
+                      [line.strip() for line in reported.splitlines()])
         self.assertIn("tests: 1 ran, 1 passed, 0 failed", reported)
         self.assertIn("crashed.suite", reported)
 
@@ -376,9 +378,20 @@ class GateExecutionTests(unittest.TestCase):
             for outcome in execution.outcomes[step]:
                 self.assertFalse(os.path.exists(outcome.scratch_path),
                                  outcome.scratch_path)
+    def test_an_unexplained_exit_is_still_one_failure(self):
+        step = run.Step("quiet", [sys.executable, "-c", "pass"], suite=True)
+        step.returncode = 7
+        step.ran = 1
+        self.assertTrue(step.failed or not step.infrastructure)
+        reported = self._reported(step)
+        self.assertIn("failed: 1 -",
+                      [line.strip() for line in reported.splitlines()])
+        self.assertIn("  - quiet: exited 7", reported)
+
     def test_a_reversed_completion_replays_in_manifest_order(self):
         if not shutil.which("node"):
             self.skipTest("this host has no node")
+        self._require_workers(3)
         suite = self.scratch.path("reversed")
         directory = os.path.join(suite, "tests", "ts")
         os.makedirs(directory)
@@ -387,28 +400,55 @@ class GateExecutionTests(unittest.TestCase):
         with open(os.path.join(suite, "package.json"), "w",
                   encoding="utf-8") as handle:
             handle.write('{"peerDependencies": {}}\n')
+        # Declared slowest first, and made to finish last first: each case
+        # appends its name once the one before it has, so the recorded
+        # completion order is the reverse of the manifest's by construction.
         names = ("slow.test.ts", "middle.test.ts", "quick.test.ts")
+        order = ("quick.test.ts", "middle.test.ts", "slow.test.ts")
+        ledger = self.scratch.path("completed.txt")
         with open(os.path.join(directory, "manifest.txt"), "w") as handle:
             handle.write("\n".join(names) + "\n")
-        for name, wait in zip(names, (400, 200, 0)):
+        for name, previous in zip(order, (None,) + order[:-1]):
+            wait = "" if previous is None else (
+                '  const deadline = Date.now() + 20000;\n'
+                '  while (!existsSync(%s)) {\n'
+                '    if (Date.now() > deadline) throw new Error("no %s");\n'
+                '    await new Promise((done) => setTimeout(done, 10));\n'
+                '  }\n' % (json.dumps(self.scratch.path(previous + ".done")),
+                            previous))
             with open(os.path.join(directory, name), "w") as handle:
                 handle.write(
                     'import { test } from "./harness.ts";\n'
-                    'test("waits", async () => {\n'
-                    '  await new Promise((done) => setTimeout(done, %d));\n'
-                    '});\n' % wait)
+                    'import { appendFileSync, existsSync, writeFileSync }'
+                    ' from "node:fs";\n'
+                    'test("completes", async () => {\n'
+                    '%s'
+                    '  appendFileSync(%s, %s);\n'
+                    '  writeFileSync(%s, "");\n'
+                    '});\n'
+                    % (wait, json.dumps(ledger), json.dumps(name + "\n"),
+                       json.dumps(self.scratch.path(name + ".done"))))
         step = run.TypeScriptStep("reversed", suite, directory)
         execution = run.GateExecution([step], self.pool, self.settings)
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             execution.run()
         output = printed.getvalue()
+        with open(ledger, encoding="utf-8") as handle:
+            completed = [line.strip() for line in handle if line.strip()]
+        self.assertEqual(list(order), completed,
+                         "the files finished out of manifest order")
         positions = [output.index(name) for name in names]
         self.assertEqual(sorted(positions), positions,
                          "the replay is in manifest order")
-        self.assertEqual(1, output.count("pi-ts-summary "),
-                         "one aggregate summary")
+        summaries = [line[len("pi-ts-summary "):]
+                     for line in output.splitlines()
+                     if line.startswith("pi-ts-summary ")]
+        self.assertEqual(1, len(summaries), summaries)
+        self.assertEqual({"ran": 3, "passed": 3, "failed": [], "skipped": []},
+                         json.loads(summaries[0]))
         self.assertEqual(3, step.passed)
+
 
 if __name__ == "__main__":
     unittest.main()
