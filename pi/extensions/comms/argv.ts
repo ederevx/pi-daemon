@@ -37,11 +37,10 @@ export class CommsArgv {
 
 	/** The mailbox hold the receiver owns: one page, from its cursor. */
 	static receive(params: CommsReceiveParams): string[] {
-		return [
-			"wait",
-			`--after=${params.after}`,
-			`--timeout-ms=${params.timeoutMs}`,
-		];
+		const argv = ["wait"];
+		if (params.after !== undefined) argv.push(`--after=${params.after}`);
+		argv.push(`--timeout-ms=${params.timeoutMs}`);
+		return argv;
 	}
 
 	static ack(params: CommsAckParams): string[] {

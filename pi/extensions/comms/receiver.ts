@@ -98,7 +98,7 @@ export class CommsReceiver {
 			const identity = this.cli.identity();
 			if (!identity) return;
 			const key = this.cursors.localKey();
-			const after = this.cursors.at(key) ?? 0;
+			const after = this.cursors.at(key);
 			const controller = new AbortController();
 			this.controller = controller;
 			let outcome: CommsOutcome | undefined;

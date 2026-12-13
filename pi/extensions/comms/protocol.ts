@@ -51,7 +51,7 @@ export interface CommsSendParams {
 /** The receiver's own hold on this session's mailbox: the one consumer of
  *  the receive path, bounded by the service's own timeout. */
 export interface CommsReceiveParams {
-	after: number;
+	after?: number;
 	timeoutMs: number;
 }
 

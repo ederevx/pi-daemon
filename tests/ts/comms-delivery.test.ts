@@ -409,6 +409,101 @@ test("delivery: an expired cursor restarts from the oldest surviving sequence", 
 	});
 });
 
+test("delivery: a session with no cursor holds without one", async () => {
+	const spec = scripted({
+		wait: [
+			{
+				stdout: { status: "timed-out", messages: [], cursor: { sequence: 0 } },
+				exit: 3,
+			},
+			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
+		],
+	});
+	await withEnv(spec.env, async () => {
+		const pi = new FakePi();
+		const { delivery } = harness(pi);
+		delivery.start();
+		const holds = () => recorded(spec.env.STUB_LOG)
+			.filter((line) => line[4] === "wait");
+		try {
+			await waitFor(() => holds().length >= 2,
+				"the retry after the empty wait started", 10000);
+		} finally {
+			await delivery.stop();
+		}
+		assert(holds().every((line) =>
+			!line.some((arg) => arg.startsWith("--after="))),
+			"no hold names a cursor the session never had");
+		assertEq(pi.messages.filter((message) =>
+			message.customType === COMMS_DELIVERY &&
+			String(message.content).includes("no longer retained")).length, 0,
+			"nothing is reported lost");
+	});
+});
+
+test("delivery: the first retained page carries the cursor forward", async () => {
+	const spec = scripted({
+		wait: [
+			{
+				stdout: {
+					status: "ok",
+					messages: [envelope("m79", 79, "first")],
+					cursor: { sequence: 79 },
+				},
+			},
+			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
+		],
+	});
+	await withEnv(spec.env, async () => {
+		const pi = new FakePi();
+		const { delivery } = harness(pi);
+		delivery.start();
+		const holds = () => recorded(spec.env.STUB_LOG)
+			.filter((line) => line[4] === "wait");
+		try {
+			await waitFor(() => holds().some((line) => line.includes("--after=79")),
+				"the hold after the first page started", 10000);
+		} finally {
+			await delivery.stop();
+		}
+		assert(holds()[0] && !holds()[0].some((arg) => arg.startsWith("--after=")),
+			"the first hold started without a cursor");
+		assertEq(pi.messages.filter((message) =>
+			message.customType === COMMS_DELIVERY &&
+			String(message.content).includes("no longer retained")).length, 0,
+			"the retained page is not a gap");
+	});
+});
+
+test("delivery: a recorded zero cursor is held from the beginning", async () => {
+	const spec = scripted({
+		wait: [
+			{
+				stdout: { status: "timed-out", messages: [], cursor: { sequence: 0 } },
+				exit: 3,
+			},
+			{ stderr: "pi-comms: usage: bad flag", exit: 1 },
+		],
+	});
+	await withEnv(spec.env, async () => {
+		const pi = new FakePi();
+		pi.appendEntry(COMMS_CURSOR, { mailbox: "@pi-test", sequence: 0 });
+		const { delivery } = harness(pi);
+		delivery.start();
+		try {
+			await waitFor(
+				() => recorded(spec.env.STUB_LOG).some((line) => line[4] === "wait"),
+				"the receiver's first hold started", 10000);
+		} finally {
+			await delivery.stop();
+		}
+		const holds = recorded(spec.env.STUB_LOG).filter((line) =>
+			line[4] === "wait");
+		assert(holds[0] && holds[0].includes("--after=0"),
+			"a cursor the session really holds is sent as it stands");
+	});
+});
+
 test("delivery: a permanent failure stops the receiver once, with the reason", async () => {
 	const spec = scripted({
 		wait: [{ stderr: "pi-comms: unauthorized: agent identity rejected", exit: 6 }],
@@ -1306,8 +1401,8 @@ test("delivery: an unreadable branch restores no cursor, so mail replays", async
 		}
 		const lines = recorded(spec.env.STUB_LOG).filter((line) =>
 			line[4] === "wait");
-		assert(lines[0] && lines[0].includes("--after=0"),
-			"an unreadable branch starts from the mailbox's beginning");
+		assert(lines[0] && !lines[0].some((arg) => arg.startsWith("--after=")),
+			"an unreadable branch starts without a cursor");
 	});
 });
 
