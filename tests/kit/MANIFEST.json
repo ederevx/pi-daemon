@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "files": {
+    "__init__.py": "884e5f52a28958c40d28747a1730aeb7dff4d07b44a4c36c15389530601f0445",
+    "capacity.py": "b6b82e5656afbf096c8554839be7afafcd78417fe6cf3321e30626802718c8ed",
+    "configuration.py": "ec47a1be110e0a9268e6c2c4084dbf65b8652521f0da00822478a6c3b01e0d64",
+    "environment.py": "61b81892ce8f446be42e62fee5f76a1d95dc1224af81e0f0d7f957daca654f1d",
+    "manifest.py": "8b4d361afc34bdc8df4d9749fb8d6d29ff27ac5db87e380144afd13bc971f7d1",
+    "pool.py": "865c4727b8272ac5e19eb5180f7b7ae82a9db852ab61fbf3abe04614b5ce484d",
+    "process.py": "6e4d2025e7cc8f9538d351a437c8d0a73e619b1cc16c6d29719cdfac9d917874",
+    "process_containment.py": "877c1b9b0b1c17fa9f8c73ac19229af1616ab4bd8ba84b5ed3a2657355e1e472",
+    "result.py": "3d4304b12d62842d7b6bf01a937d9d60c1822deca3d24bfac8943771c68d58d7",
+    "run-file.ts": "c2f1535be5322ac0e018766c1ef706fb859662e1dabd4da8de0152287d20974a",
+    "run-unittest.py": "34da067580ca2dcaa0dae6a51ed005621e4e7217f89e2fbbc68e0e7104384758",
+    "typescript.py": "0f0f318dd271a36f18d2c58d60d0d538c5e138e307d92f159974dfcfef1ba067",
+    "verify.py": "ef2781655ba9066abd22af5e66b0a3f656bbaafa0c9ed208e2172b9b511d313e",
+    "windows.py": "a840fe258f627f4983dd8fd5376c6fb7d9e6139a8d302754b19319e48b7e520b"
+  }
+}

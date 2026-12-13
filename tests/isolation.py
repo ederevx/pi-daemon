@@ -11,43 +11,33 @@ anything resolves a root from the environment.
 
 import os
 import shutil
+import sys
 import tempfile
 
-# Roots the suite owns. An inherited value names the live host's tree.
-ROOT_VARIABLES = (
-    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-    "TEMP", "TMP", "TMPDIR",
-    "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-    "PI_CODING_AGENT_DIR", "PI_DAEMON_STATE_DIR", "PI_DAEMON_RUNTIME_DIR",
-    "PI_SERVICES_DIR",
-)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Names of a live service, a hosted session or an agent: an inherited value
-# makes a test dial, signal or impersonate the host's daemon.
-CLEARED_VARIABLES = (
-    "PI_DAEMON_ENDPOINT",
-    "PI_HOSTED", "PI_HOSTED_SESSION",
-    "PI_DAEMON_RUN_ID", "PI_DAEMON_RUN_GENERATION",
-    "PI_COMMS_AGENT_ID", "PI_COMMS_SPAWN_ID",
-    "PI_DELEGATION_GATE", "PI_DELEGATION_BAND_PERCENT",
-    "PI_DELEGATION_LARGE_PERCENT",
-)
+from kit import environment  # noqa: E402
 
-# The tree layout the environment names, keyed by the root it serves.
-ROOTS = {
-    "home": ("HOME", "USERPROFILE"),
-    "appdata": ("APPDATA",),
-    "localappdata": ("LOCALAPPDATA",),
-    "temp": ("TEMP", "TMP", "TMPDIR"),
-    "runtime": ("XDG_RUNTIME_DIR",),
-    "state": ("XDG_STATE_HOME",),
-    "config": ("XDG_CONFIG_HOME",),
-    "data": ("XDG_DATA_HOME",),
-    "agent": ("PI_CODING_AGENT_DIR",),
+# The roots this suite owns beyond the policy every pi repository shares:
+# a daemon's own state, runtime and service directories.
+EXTRA_ROOTS = {
     "daemon-state": ("PI_DAEMON_STATE_DIR",),
     "daemon-runtime": ("PI_DAEMON_RUNTIME_DIR",),
     "services": ("PI_SERVICES_DIR",),
 }
+
+
+def policy():
+    """This suite's environment policy: the common roots plus its own."""
+    return environment.JobEnvironment(roots=EXTRA_ROOTS)
+
+
+# Roots the suite owns. An inherited value names the live host's tree.
+ROOT_VARIABLES = policy().root_variables()
+
+# Names of a live service, a hosted session or an agent: an inherited value
+# makes a test dial, signal or impersonate the host's daemon.
+CLEARED_VARIABLES = policy().cleared
 
 
 class ScratchEnvironment:
@@ -56,22 +46,19 @@ class ScratchEnvironment:
     def __init__(self, root=None):
         self.root = root or tempfile.mkdtemp(
             prefix="pdt-", dir=host_scratch())
+        self.policy = policy()
         self._saved = None
 
     def path(self, name):
         return os.path.join(self.root, name)
 
     def environment(self):
-        """The inherited environment with every owned root redirected."""
-        environment = dict(os.environ)
-        for name in CLEARED_VARIABLES:
-            environment.pop(name, None)
-        for directory, names in ROOTS.items():
-            target = self.path(directory)
-            os.makedirs(target, exist_ok=True)
-            for name in names:
-                environment[name] = target
-        return environment
+        """The inherited environment with every owned root redirected.
+
+        The policy itself belongs to the shared test kit, so a module run
+        on its own and a test file run by the pool isolate identically.
+        """
+        return self.policy.build(self.root)
 
     def apply(self):
         """Redo this process's own environment, for a module run alone."""
