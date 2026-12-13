@@ -60,4 +60,4 @@ if (!harnessPath || !resultPath) {
 	process.exit(UNRUNNABLE);
 }
 
-process.exitCode = await new SuiteProbe(harnessPath, resultPath).run();
+process.exit(await new SuiteProbe(harnessPath, resultPath).run());

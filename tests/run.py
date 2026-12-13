@@ -33,6 +33,7 @@ import socket
 import sys
 import tempfile
 import threading
+from dataclasses import replace
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "pi", "lib"))
@@ -44,6 +45,7 @@ from kit import verify  # noqa: E402
 verify.verify(os.path.join(REPO, "tests", "kit"))
 
 from kit import configuration  # noqa: E402
+from kit import manifest  # noqa: E402
 from kit import pool as scheduler  # noqa: E402
 from kit import process as supervisor  # noqa: E402
 from kit import result  # noqa: E402
@@ -84,56 +86,69 @@ class Step:
     The output is read because a `unittest` module exits zero while skipping
     tests, and a gate that trusts the exit code alone reports coverage it
     never had; a structured job writes its counts down instead, and those
-    are read as the document they are. Every job runs in the one pool and
-    the outcomes come back in job order, so the report is the same whatever
-    order the workers finished in.
+    documents are the step's counts, not a subtraction from its exit code.
     """
 
-    def __init__(self, name, command=(), suite=False):
+    def __init__(self, name, command=(), suite=False, exclusive=False):
         self.name = name
         self.command = tuple(command)
         self.suite = suite
+        # A step that schedules work of its own cannot share the run's
+        # queue: nested pools would start more jobs than the host allows.
+        self.exclusive = exclusive
         self.returncode = 0
         self.ran = 0
         self.failed = []
         self.unsupported = []
         self.blocked = []
         self.kept = None
+        self.plan_error = None
+        self._measured = []
+        self._passed = 0
+
+    def prepare(self, pool, settings):
+        """The jobs this step submits, numbered from zero.
+
+        A step whose own prerequisite is unavailable records the one case
+        that says so here and submits nothing: an incomplete run reports
+        what it could not do instead of failing for trying.
+        """
+        return self.jobs(settings)
 
     def jobs(self, settings):
         """The jobs this step runs, numbered from zero."""
         return (result.Job(index=0, name=self.name, command=self.command,
                            cwd=REPO, timeout_seconds=settings.timeout),)
 
-    def outcomes(self, pool, settings):
-        """Every job's outcome, in job order."""
-        return pool.run(self.jobs(settings))
-
-    def execute(self, pool, settings, index):
+    def report(self, pool, outcomes):
+        """Replay this step's outcomes, read them, release, and judge them."""
+        outcomes = tuple(outcomes)
         print(f"== {self.name} ==")
-        outcomes = ()
+        output = ""
         try:
-            outcomes = tuple(self.outcomes(pool, settings))
+            if self.plan_error is not None:
+                print("could not plan: %s" % (self.plan_error,))
+                self.failed.append(self.name)
             output = "".join(self._replay(outcome) for outcome in outcomes)
             self.accept(outcomes)
-            if self.suite and self.ran == 0 and not self.failed:
-                # A suite that reports no count is a step whose coverage
-                # nobody measured, whatever its exit code said.
-                self.failed.append("no test count reported")
-            print()
-            ok = self.returncode == 0 and not self.failed
-            print(f"{self.name}: ok" if ok
-                  else f"{self.name}: FAILED ({self.returncode})")
-            if not ok:
-                # The job trees go away with the run, so a failure's own
-                # output is copied out: a report that names a failure and
-                # cannot show it leaves the next reader to guess.
-                self.kept = _keep_logs(self.name, index, output)
-                print("output kept: " + self.kept)
         finally:
             for outcome in outcomes:
                 self._release(pool, outcome)
-        return self.returncode == 0 and not self.failed
+        if self.suite and self.ran == 0 and not self.failed:
+            # A suite that reports no count is a step whose coverage nobody
+            # measured, whatever its exit code said.
+            self.failed.append("no test count reported")
+        print()
+        ok = self.plan_error is None and self.returncode == 0 and not self.failed
+        print(f"{self.name}: ok" if ok
+              else f"{self.name}: FAILED ({self.returncode})")
+        if not ok:
+            # The job trees go away with the run, so a failure's own output
+            # is copied out: a report that names a failure and cannot show
+            # it leaves the next reader to guess.
+            self.kept = _keep_logs(self.name, len(self.failed), output)
+            print("output kept: " + self.kept)
+        return ok
 
     def accept(self, outcomes):
         """Read every outcome, in job order, into this step's counts."""
@@ -144,9 +159,32 @@ class Step:
                 self._measure(outcome)
             else:
                 self._read(self._log(outcome))
+        if self._measured:
+            # The documents are the counts; the step never derives them.
+            measured = result.combine(self._measured)
+            self.ran = measured.ran
+            self._passed = measured.passed
+            self.failed.extend(measured.failed)
+            for entry in measured.skipped:
+                self._classify(entry.name, entry.kind, entry.reason)
+            if self.summary:
+                print("pi-ts-summary " + json.dumps(self._summary(measured)))
         self.returncode = next(
-            (outcome.returncode if outcome.returncode is not None else 1
-             for outcome in outcomes if outcome.failed), 0)
+            (outcome.returncode or 1 for outcome in outcomes if outcome.failed),
+            0)
+
+    # A step whose documents other readers already counted may say so.
+    summary = False
+
+    def _summary(self, measured):
+        """One suite total, in the shape a text reader of this log parses."""
+        return {
+            "ran": measured.ran,
+            "passed": measured.passed,
+            "failed": list(measured.failed),
+            "skipped": ["%s: %s" % (entry.name, entry.reason)
+                        for entry in measured.skipped],
+        }
 
     def _replay(self, outcome):
         """One job's command and output, printed where it happened."""
@@ -173,36 +211,47 @@ class Step:
         """Give a job's tree back; a tree an unconfirmed process owns stays."""
         try:
             pool.process.cleanup(outcome)
-        except ValueError as error:
-            self.failed.append(str(error))
+        except (OSError, ValueError) as error:
+            self.failed.append("%s: cleanup: %s" % (outcome.job.name, error))
 
     def _measure(self, outcome):
-        """One job's own document: the counts it measured, not its exit code."""
+        """One job's own document, and any problem its process reported."""
         try:
             measured = result.read_result(outcome)
         except ValueError as error:
+            # No document: the job's own process is the only evidence there
+            # is, and it is a failure of the run either way.
             self.failed.append(outcome.job.name)
             print("  unreadable: %s" % (error,))
             return
-        self.ran += measured.ran
-        self.failed.extend(measured.failed)
-        for entry in measured.skipped:
-            self._classify(entry.name, entry.kind, entry.reason)
+        self._measured.append(measured)
+        if outcome.error:
+            # A document can be written and its process still misbehave: a
+            # suite that measured something is not a containment pass.
+            self.failed.append("%s: %s" % (outcome.job.name, outcome.error))
 
     def _answer(self, outcome):
-        """One suite-level answer: a case named for the suite, or nothing."""
+        """The one suite-level answer: a case named for the suite, or none."""
         try:
             reason = typescript.read_preflight(outcome)
         except ValueError as error:
             self.failed.append(outcome.job.name)
             print("  unreadable: %s" % (error,))
             return
-        if not reason:
-            return
-        self.ran += 1
-        kind = (result.BLOCKED if reason.startswith(BLOCKED)
-                else result.UNSUPPORTED)
-        self._classify(SUITE_CASE, kind, reason)
+        if outcome.error:
+            self.failed.append("%s: %s" % (outcome.job.name, outcome.error))
+        if reason:
+            self._blocked_suite(reason)
+
+    def _blocked_suite(self, reason):
+        """A suite-level prerequisite, as the suite's own measurement."""
+        self._measured.append(result.SuiteResult(
+            ran=1, passed=0, failed=(),
+            skipped=(result.Skipped(
+                name=SUITE_CASE, reason=reason,
+                kind=(result.BLOCKED if reason.startswith(BLOCKED)
+                      else result.UNSUPPORTED),
+                executed=True),)))
 
     def _read(self, output):
         for line in output.splitlines():
@@ -250,42 +299,15 @@ class Step:
     def passed(self):
         if not self.suite:
             return 1 if self.returncode == 0 else 0
+        if self._measured:
+            return self._passed
         return max(0, self.ran - len(self.failed)
                    - len(self.unsupported) - len(self.blocked))
 
 
-# The extension's own Node suite: this gate is its manifest, so a file that
-# is not listed here never runs.
-TYPESCRIPT_FILES = (
-    "daemon.test.ts",
-    "completion.test.ts",
-    "offload.test.ts",
-    "offload-owners.test.ts",
-    "offload-policy.test.ts",
-    "pre-daemon.test.ts",
-    "delegation.test.ts",
-    "remote-guard.test.ts",
-    "settings.test.ts",
-    "settings-kit.test.ts",
-    "settings-parity.test.ts",
-    "provisioning.test.ts",
-    "discovery.test.ts",
-    "comms-tools.test.ts",
-    "comms-session-tools.test.ts",
-    "comms-delivery.test.ts",
-    # The four gates composed: every handler order, both full walk orders.
-    "gate-composition.test.ts",
-    "settings-reconciler.test.ts",
-    "control.test.ts",
-    "shared-text.test.ts",
-    "tickets.test.ts",
-    "sessions.test.ts",
-    # Isolated from the process-wide state each test needs: this file drives
-    # its own publishers, and lifts every stop it sets.
-    "session-state.test.ts",
-)
-
-# The case that answers for a suite no host here can run as a whole.
+# The extension's own Node suite: its manifest, its harness, and the case
+# that answers for a suite no host here can run as a whole.
+MANIFEST = "manifest.txt"
 SUITE_CASE = "extension suite"
 
 
@@ -293,46 +315,109 @@ class TypeScriptStep(Step):
     """The extension's Node files, one job each, after one decision.
 
     Whether the suite can run here at all is a suite-level question: asked
-    before any file is submitted, a host without the extension's peers
-    reports one blocked case instead of one per file.
+    here, in the planning phase before any file is submitted, a host without
+    the extension's peers reports one blocked case instead of one per file.
     """
 
-    def __init__(self, name, root, harness, names):
+    summary = True
+
+    def __init__(self, name, root, directory):
         super().__init__(name, suite=True)
         self.root = root
-        self.harness = harness
-        self.names = tuple(names)
+        self.directory = directory
+        self.harness = os.path.join(directory, "harness.ts")
+        self.asked = ()
 
-    def outcomes(self, pool, settings):
-        suite, reason = self._suite(settings)
-        if suite is None:
-            # A prerequisite, not a verdict: no file can run without Node.
-            self.ran += 1
-            self._classify(SUITE_CASE, result.BLOCKED, reason)
-            return ()
-        asked = tuple(pool.run((suite.preflight_job(),)))
-        if not self._may_run(asked[0]):
-            return asked
-        return asked + tuple(pool.run(suite.jobs(self.names)))
-
-    def _suite(self, settings):
-        """This suite's job factory, or why this host has none."""
+    def prepare(self, pool, settings):
+        names = manifest.load(os.path.join(self.directory, MANIFEST),
+                              self.directory, typescript.SUFFIX)
         try:
-            return typescript.TypeScriptSuite(
-                self.root, self.harness, settings.timeout), None
+            suite = typescript.TypeScriptSuite(
+                self.root, self.harness, settings.timeout)
         except typescript.NodeUnavailable as error:
-            return None, str(error)
+            # A prerequisite, not a verdict: no file can run without Node.
+            self._blocked_suite(str(error))
+            return ()
+        self.asked = tuple(pool.run((suite.preflight_job(),)))
+        if not self._may_run(self.asked[0]):
+            return ()
+        return suite.jobs(names)
+
+    def report(self, pool, outcomes):
+        """The suite-level answer is printed where it was asked: first."""
+        return super().report(pool, self.asked + tuple(outcomes))
 
     def _may_run(self, outcome):
         """Whether this host may run the suite: any reason at all refuses.
 
-        A document that does not parse is a refusal here and a failure in
-        `accept`, so no file is ever submitted on a guess.
+        A probe whose process failed wrote nothing it may be trusted for,
+        and a document that does not parse is a refusal here and a failure
+        in `accept`, so no file is ever submitted on a guess.
         """
+        if outcome.failed:
+            return False
         try:
             return not typescript.read_preflight(outcome)
         except ValueError:
             return False
+
+
+class GateExecution:
+    """One run of the plan: plan it, run it in one queue, read it back.
+
+    Planning is a phase of its own because a suite-level prerequisite
+    decides whether its files are submitted at all. Execution is one dense
+    queue, so every runnable job shares the host's own ceiling instead of
+    each step getting a pool of its own; a step that schedules work of its
+    own runs alone after that queue has drained. Reading back is in plan
+    order, so the report never depends on which worker finished first.
+    """
+
+    def __init__(self, plan, pool, settings):
+        self.plan = tuple(plan)
+        self.pool = pool
+        self.settings = settings
+        self.outcomes = {}
+        self._shared = ()
+        self._slices = {}
+        self._exclusive = []
+
+    def execute(self):
+        """Plan every step, run the shared queue, then each exclusive step."""
+        self._plan()
+        if self._shared:
+            shared = self.pool.run(self._shared)
+            for step, (start, end) in self._slices.items():
+                self.outcomes[step] = tuple(shared[start:end])
+        for step, jobs in self._exclusive:
+            self.outcomes[step] = tuple(self.pool.run(jobs)) if jobs else ()
+        return self.outcomes
+
+    def report(self):
+        """Every step's own outcomes, replayed in plan order."""
+        for step in self.plan:
+            step.report(self.pool, self.outcomes.get(step, ()))
+
+    def _plan(self):
+        """Ask each step for its jobs, numbering the shared ones as they arrive."""
+        shared = []
+        for step in self.plan:
+            self.outcomes[step] = ()
+            try:
+                planned = tuple(step.prepare(self.pool, self.settings))
+            except (ValueError, OSError) as error:
+                # A step that cannot even say what it would run is that
+                # step's failure, named, not the run's.
+                step.plan_error = "%s: %s" % (type(error).__name__, error)
+                planned = ()
+            if step.exclusive:
+                self._exclusive.append((step, planned))
+                continue
+            start = len(shared)
+            for job in planned:
+                shared.append(replace(job, index=len(shared)))
+            self._slices[step] = (start, len(shared))
+        self._shared = tuple(shared)
 
 
 class Sentinel:
@@ -442,10 +527,9 @@ def preservation(before, after):
 
 
 def typescript_step():
-    """The extension's Node suite, as this gate declares it."""
+    """The extension's Node suite, as its own manifest declares it."""
     return TypeScriptStep("extension tests (TS)", REPO,
-                          os.path.join(REPO, "tests", "ts", "harness.ts"),
-                          TYPESCRIPT_FILES)
+                          os.path.join(REPO, "tests", "ts"))
 
 
 def steps():
@@ -482,11 +566,16 @@ def steps():
         Step("pi-rc relay tests",
              [python, "tests/pi_rc_relay_test.py", "-v"], suite=True),
         typescript_step(),
-        # The kit this gate runs everything else with, and the report's own
-        # reader: a gate cannot claim a property its own engine fails.
-        Step("test kit tests", [python, "tests/kit_test.py"], suite=True),
+        # These three schedule work of their own, so they run after the
+        # shared queue: a pool inside a job would start more than the host
+        # allows.
+        Step("test kit tests", [python, "tests/kit_test.py"], suite=True,
+             exclusive=True),
         Step("suite isolation test", [python, "tests/isolation_test.py", "-v"],
              suite=True),
+        Step("gate execution tests",
+             [python, "tests/gate_execution_test.py"], suite=True,
+             exclusive=True),
         Step("gate report tests", [python, "tests/gate_report_test.py", "-v"],
              suite=True),
         # Its own harness: it reports integration outcomes, not test counts.
@@ -580,10 +669,11 @@ def main(arguments):
     try:
         ran_steps = []
         plan = [typescript_step()] if requested.typescript_only else steps()
+        execution = GateExecution(plan, pool, settings)
         try:
-            for index, step in enumerate(plan):
-                ran_steps.append(step)
-                step.execute(pool, settings, index)
+            execution.execute()
+            ran_steps = list(plan)
+            execution.report()
         finally:
             # Capture the host's state whatever the steps did: a step that
             # raised must not also cost the preservation comparison.
