@@ -37,7 +37,7 @@ export class SessionWaitFeed {
 		private readonly name: string,
 		private readonly deliver: (text: string) => void,
 		private readonly peer: string,
-		private readonly started = performance.now(),
+		private readonly startedAt = performance.now(),
 		private readonly lineChars = 200,
 		private readonly initialNodeId?: string,
 	) {}
@@ -145,7 +145,7 @@ export class SessionWaitFeed {
 	}
 
 	private age(): number {
-		return Math.round((performance.now() - this.started) / 1000);
+		return Math.round((performance.now() - this.startedAt) / 1000);
 	}
 
 	/** What the result line says about the state the run ended in. */

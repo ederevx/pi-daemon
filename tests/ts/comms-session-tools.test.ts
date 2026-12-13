@@ -268,6 +268,8 @@ test("comms_session_wait: the run's completion settles the wait", async () => {
 			"silence is not a report");
 		assertEq(result.structuredContent.state, "idle", "the last state");
 		assertEq(result.structuredContent.status, "settled", "settled");
+		assertEq(result.structuredContent.started, true,
+			"the observed run started");
 	});
 });
 
@@ -286,7 +288,7 @@ test("comms_session_wait: an interrupted run aborts rather than settling", async
 
 test("comms_session_wait: an idle session that does nothing holds until the deadline", async () => {
 	const idle = { status: "timed-out", name: "pi-a", nodeId: "node-a",
-		state: "idle", started: true, reason: "not-started",
+		state: "idle", started: false, reason: "not-started",
 		cursor: cursorAt(0, 1, 1) };
 	const env = invocation(undefined, 0,
 		scripted({ page: idle, exit: 3 }, { page: idle, exit: 3 }));
@@ -296,6 +298,8 @@ test("comms_session_wait: an idle session that does nothing holds until the dead
 		assert(!result.isError, "a wait that ran out is not an error");
 		assertEq(result.structuredContent.status, "timed-out", "timed out");
 		assert(result.structuredContent.cursor, "the cursor continues it");
+		assertEq(result.structuredContent.started, false,
+			"the requested run has not started");
 	});
 });
 
@@ -424,6 +428,14 @@ test("comms_session_wait: zero takes exactly one observation", async () => {
 		assertEq(JSON.stringify(result.structuredContent.cursor),
 			JSON.stringify(cursorAt(1, 5)), "its cursor continues the wait");
 	});
+});
+
+test("SessionWaitFeed: started is the observed run's boolean", () => {
+	const feed = new SessionWaitFeed("pi-a", () => {}, "pi-a");
+	assertEq(feed.started, false, "no run observed yet");
+	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
+		state: "busy", started: true });
+	assertEq(feed.started, true, "the observed run has started");
 });
 
 test("SessionWaitFeed: the result names the run, not the peer's idleness", () => {
