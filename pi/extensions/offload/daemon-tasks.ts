@@ -63,7 +63,7 @@ export class DaemonTasks {
 		return this.client.wait(id, 0);
 	}
 
-	/** One non-blocking status probe for `result` with wait=0. A ticket
+	/** One non-blocking status probe for `result` with waitSeconds=0. A ticket
 	 *  already complete is marked consumed here so its armed delivery
 	 *  watcher never steers a duplicate. */
 	async probe(id: string): Promise<Ticket> {

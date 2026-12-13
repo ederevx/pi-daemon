@@ -120,7 +120,7 @@ through it.
 ```bash
 pi-comms --agent me node               # identity and what the service answers
 pi-comms --agent me send reviewer --text "the rebuild branch is green"
-pi-comms --agent me wait --timeout-ms 600000   # the next mail for me
+pi-comms --agent me wait --timeout-seconds 600   # the next mail for me
 pi-comms --agent me spawn --task "audit the gate" /work/repo
 ```
 

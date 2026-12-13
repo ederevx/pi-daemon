@@ -13,7 +13,7 @@ import type {
 } from "./protocol.ts";
 
 /** The CLI's own wait spelling: the service bounds its hold in
- *  milliseconds, so a caller's whole seconds are converted to them here. */
+ *  milliseconds, so the caller hands this the budget it already converted. */
 export interface CommsSessionWaitArgv {
 	name: string;
 	/** The node hosting the session. */

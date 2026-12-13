@@ -21,7 +21,7 @@
 #   receipt REQUEST_ID                    what became of one send
 #   replay [--after SEQ] [--limit N] [--all]
 #                                         read the mailbox from a cursor
-#   wait [--after SEQ] [--limit N] [--timeout-ms MS]
+#   wait [--after SEQ] [--limit N] [--timeout-seconds SEC]
 #                                         hold until mail arrives
 #   ack MESSAGE_ID...                     acknowledge delivered mail
 #   session list [--all]                  the sessions this node hosts
@@ -32,7 +32,7 @@
 #                                         host it here
 #   session input NAME TEXT               type into a hosted session
 #   session stop NAME                     end one hosted session
-#   session wait NAME [--cursor JSON] [--timeout-ms MS]
+#   session wait NAME [--cursor JSON] [--timeout-seconds SEC]
 #                                         hold until the session moves, then
 #                                         report what it did
 #   spawn [--agent-id ID] [--name NAME] [--env K=V]... DIR -- ARGV...
@@ -395,14 +395,35 @@ def _run_replay_all(command, options):
     return pages
 
 
+def _add_wait_bound(parser):
+    """A wait's bound: whole seconds for a person, milliseconds for a
+    caller that already holds a budget in the service's own unit."""
+    bound = parser.add_mutually_exclusive_group()
+    bound.add_argument("--timeout-seconds", type=int, metavar="SECONDS")
+    bound.add_argument("--timeout-ms", type=int, help=argparse.SUPPRESS)
+    return parser
+
+
+def _wait_bound_ms(options):
+    """The bound the daemon is asked for, or None when none was given."""
+    if options.timeout_ms is not None:
+        return options.timeout_ms
+    if options.timeout_seconds is None:
+        return None
+    if options.timeout_seconds < 0:
+        raise Declined("--timeout-seconds takes a bound of zero or more")
+    return options.timeout_seconds * 1000
+
+
 def _run_wait(command, options):
     params = {}
     if options.after is not None:
         params["cursor"] = command.cursor(options.after)
     if options.limit is not None:
         params["limit"] = options.limit
-    if options.timeout_ms is not None:
-        params["timeoutMs"] = options.timeout_ms
+    bound = _wait_bound_ms(options)
+    if bound is not None:
+        params["timeoutMs"] = bound
     return command.call("comms.wait", params)
 
 
@@ -479,8 +500,9 @@ def _run_session(command, options):
             params["cursor"] = json.loads(options.cursor)
         except ValueError:
             raise Declined("--cursor takes the cursor object as JSON")
-    if options.timeout_ms is not None:
-        params["timeoutMs"] = options.timeout_ms
+    bound = _wait_bound_ms(options)
+    if bound is not None:
+        params["timeoutMs"] = bound
     # The state-only wait: the run record answers settlement, the
     # conversation is never read.
     return command.call("comms.session.observe", params)
@@ -616,8 +638,7 @@ def _parser():
     wait = commands.add_parser("wait", help="hold until mail arrives")
     wait.add_argument("--after", type=int, metavar="SEQ")
     wait.add_argument("--limit", type=int, metavar="N")
-    wait.add_argument("--timeout-ms", type=int, default=None,
-                      metavar="MS")
+    _add_wait_bound(wait)
 
     ack = commands.add_parser("ack", help="acknowledge delivered mail")
     ack.add_argument("ids", nargs="+", metavar="MESSAGE_ID")
@@ -663,7 +684,7 @@ def _parser():
     waiting = sessions.add_parser("wait", help="hold until a session moves")
     waiting.add_argument("name", metavar="NAME")
     waiting.add_argument("--cursor", metavar="JSON")
-    waiting.add_argument("--timeout-ms", type=int, metavar="MS")
+    _add_wait_bound(waiting)
 
     peer = commands.add_parser("peer", help="peer administration")
     peers = peer.add_subparsers(dest="peer_command", metavar="<action>")

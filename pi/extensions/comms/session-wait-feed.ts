@@ -183,7 +183,7 @@ export class SessionWaitFeed {
 	 *  between them is trimmed to fit. */
 	result(result: SessionWaitResult, maxChars: number): string {
 		const head = `${result.name} ${result.status} after ` +
-			`${Math.round(result.waitedMs / 1000)}s.`;
+			`${result.waitedSeconds}s.`;
 		const tail = SessionWaitFeed.sentence(result);
 		const trailer = result.cursor
 			? [`cursor: ${JSON.stringify(result.cursor)}`] : [];

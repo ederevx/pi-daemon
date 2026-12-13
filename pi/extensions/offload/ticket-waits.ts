@@ -98,7 +98,7 @@ export class TicketWaits {
 		}
 	}
 
-	/** The result wait=0 path: one status list, with individual probes
+	/** The result waitSeconds=0 path: one status list, with individual probes
 	 *  for missing ids. Does not wait for ticket completion. */
 	private async probe(ids: readonly string[]): Promise<GroupOutcome> {
 		const listed = new Map<string, FeedTicket>();

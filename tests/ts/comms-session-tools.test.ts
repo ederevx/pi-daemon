@@ -491,17 +491,31 @@ test("SessionWaitFeed: the result names the run, not the peer's idleness", () =>
 	feed.observe({ status: "ok", name: "pi-a", nodeId: "node-a",
 		state: "busy", started: true });
 	const settled = feed.result({
-		status: "settled", name: "pi-a", started: true, waitedMs: 3000,
+		status: "settled", name: "pi-a", started: true, waitedSeconds: 3,
 	}, 2000);
 	assert(settled.includes("The observed run settled."),
 		"the requested run is the subject");
 	assert(!settled.includes("peer is idle"),
 		"a later busy publication is not reported as idleness");
 	const aborted = feed.result({
-		status: "aborted", name: "pi-a", started: true, waitedMs: 3000,
+		status: "aborted", name: "pi-a", started: true, waitedSeconds: 3,
 	}, 2000);
 	assert(aborted.includes("The observed run was aborted."),
 		"an abort is the run's own verdict");
+});
+
+test("comms_session_wait: the bound stops where a timer would expire at once", async () => {
+	const env = invocation({ status: "ok", name: "pi-a", started: true });
+	await withEnv(env, async () => {
+		const pis = new FakePi();
+		await call("comms_session_wait", { name: "pi-a", timeoutSeconds: 0 }, {},
+			{}, pis);
+		const bound = pis.tools.get("comms_session_wait")
+			.parameters.properties.timeoutSeconds;
+		// Node converts a longer delay to about one millisecond, so the schema
+		// stops at the largest whole second under its signed 32-bit limit.
+		assertEq(bound.maximum, 2147483, "the largest bound a timer holds");
+	});
 });
 
 test("comms_session_wait: state and progress stream to the window while it holds", async () => {
@@ -678,7 +692,7 @@ test("SessionWaitFeed: the result fits the bound it is given", () => {
 	}
 	for (const max of [0, 40, 200, 1000]) {
 		const text = feed.result({
-			status: "timed-out", name: "pi-a", started: true, waitedMs: 4000,
+			status: "timed-out", name: "pi-a", started: true, waitedSeconds: 4,
 		}, max);
 		assert(text.length <= Math.max(max, 200),
 			`fits a ${max}-character bound`);
@@ -828,7 +842,7 @@ test("SessionWaitFeed: a timeout after activity does not claim nothing changed",
 	feed.observe(activityAt(10, "bash", "pytest", 1, 5));
 	const text = feed.result({
 		status: "timed-out", name: "pi-a", state: "busy", started: true,
-		waitedMs: 30000,
+		waitedSeconds: 30,
 	}, 4000);
 	assert(text.includes("The wait bound passed. The run is busy."),
 		"the bound passed while the run worked");
@@ -884,7 +898,7 @@ test("SessionWaitFeed: the final text keeps the verdict and the cursor", () => {
 	}
 	const cursor = cursorAt(1, 9);
 	const text = feed.result({
-		status: "settled", name: "pi-a", started: true, waitedMs: 3000,
+		status: "settled", name: "pi-a", started: true, waitedSeconds: 3,
 		cursor,
 	}, 400);
 	assert(text.includes("The observed run settled."),

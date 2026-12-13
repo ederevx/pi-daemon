@@ -129,6 +129,20 @@ class MailTests(unittest.TestCase):
         self.assertEqual(waited.returncode, 3, waited.stderr)
         self.assertEqual(output(waited)["status"], "timed-out")
 
+    def test_a_wait_takes_its_bound_in_whole_seconds(self):
+        waited = self.fixture.run("wait", "--timeout-seconds", "0", agent="bob")
+        self.assertEqual(waited.returncode, 3, waited.stderr)
+        self.assertEqual(output(waited)["status"], "timed-out")
+
+    def test_a_wait_takes_one_bound_in_one_unit(self):
+        both = self.fixture.run("wait", "--timeout-seconds", "1",
+                                "--timeout-ms", "1000", agent="bob")
+        self.assertEqual(both.returncode, 1, both.stderr)
+        self.assertIn("not allowed with", both.stderr)
+        negative = self.fixture.run("wait", "--timeout-seconds=-1", agent="bob")
+        self.assertEqual(negative.returncode, 1, negative.stderr)
+        self.assertIn("zero or more", negative.stderr)
+
     def test_replay_reads_a_page_from_a_cursor(self):
         self.send("first")
         self.send("second")

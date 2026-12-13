@@ -163,7 +163,8 @@ export interface SessionWaitResult {
 	verdict?: string;
 	/** Whether the run the wait names had started when it last looked. */
 	started: boolean;
-	waitedMs: number;
+	/** How long this call waited, in whole seconds. */
+	waitedSeconds: number;
 }
 
 /** The tool one observed run is running, bounded and already sanitized.

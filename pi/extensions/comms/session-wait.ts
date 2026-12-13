@@ -92,6 +92,10 @@ export class CommsSessionWaitTool {
 				})),
 				timeoutSeconds: Type.Optional(Type.Integer({
 					minimum: 0,
+					// Node's timers hold a signed 32-bit delay and expire at
+					// once beyond it, so the bound stops at the largest whole
+					// second it can carry.
+					maximum: 0x7fffffff / 1000 | 0,
 					description: "Bound the entire call, in whole seconds. " +
 						"Zero takes one observation.",
 				})),
@@ -133,7 +137,7 @@ export class CommsSessionWaitTool {
 						content: [{ type: "text", text }],
 						details: {
 							state: feed.state,
-							waitedMs: Math.round(hold.elapsed()),
+							waitedSeconds: Math.round(hold.elapsed() / 1000),
 						},
 					});
 				} catch {
@@ -290,7 +294,7 @@ export class CommsSessionWaitTool {
 				? end.reason ?? "unavailable" : end.reason,
 			verdict: end.verdict,
 			started: feed?.started ?? false,
-			waitedMs: Math.round(hold?.elapsed() ?? 0),
+			waitedSeconds: Math.round((hold?.elapsed() ?? 0) / 1000),
 		};
 		const text = feed
 			? feed.result(result, BoundedText.TEXT_CHARS)
