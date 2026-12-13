@@ -35,7 +35,13 @@ import threading
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "pi", "lib"))
 
-import isolation
+from kit import verify  # noqa: E402
+
+# What this gate runs must be the kit its owner published, decided before
+# any module of it - or of the suite that uses it - is imported.
+verify.verify(os.path.join(REPO, "tests", "kit"))
+
+import isolation  # noqa: E402
 import pi_platform
 import pi_services
 
