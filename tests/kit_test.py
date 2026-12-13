@@ -996,6 +996,55 @@ class Fixture(unittest.TestCase):
         pass
 """
 
+UNITTEST_SETUP_CLASS_SKIP = """
+import unittest
+
+
+class Fixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("class fixture skipped")
+
+    def test_never_runs(self):
+        pass
+"""
+
+UNITTEST_SETUP_MODULE_SKIP = """
+import unittest
+
+
+def setUpModule():
+    raise unittest.SkipTest("module fixture skipped")
+
+
+class Fixture(unittest.TestCase):
+    def test_never_runs(self):
+        pass
+"""
+
+UNITTEST_SKIPPED_SUBTESTS = """
+import unittest
+
+
+class Fixture(unittest.TestCase):
+    def test_examples(self):
+        for value in (1, 2):
+            with self.subTest(value=value):
+                self.skipTest("not on this host")
+"""
+
+UNITTEST_SKIP_AND_FAILURE = """
+import unittest
+
+
+class Fixture(unittest.TestCase):
+    def test_examples(self):
+        with self.subTest(step="skip"):
+            self.skipTest("not on this host")
+        with self.subTest(step="fail"):
+            self.fail("deliberate")
+"""
+
 UNITTEST_MODULE_SKIP = """
 import unittest
 
@@ -1222,6 +1271,40 @@ class UnittestWorkerTest(PoolFixture):
         self.assertEqual(suite.failed, ())
         self.assertEqual([entry.executed for entry in suite.skipped],
                          [True, True])
+
+    def test_a_class_fixture_skip_is_unexecuted(self):
+        self.write("test_setupclassskip.py", UNITTEST_SETUP_CLASS_SKIP)
+        _, outcomes = self.run_pool([self.job("test_setupclassskip.py")])
+        self.assertEqual(outcomes[0].returncode, 0)
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (0, 0))
+        self.assertEqual([entry.executed for entry in suite.skipped], [False])
+
+    def test_a_module_fixture_skip_is_unexecuted(self):
+        self.write("test_setupmoduleskip.py", UNITTEST_SETUP_MODULE_SKIP)
+        _, outcomes = self.run_pool([self.job("test_setupmoduleskip.py")])
+        self.assertEqual(outcomes[0].returncode, 0)
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (0, 0))
+        self.assertEqual([entry.executed for entry in suite.skipped], [False])
+
+    def test_two_skipped_subtests_count_once(self):
+        self.write("test_skippedsubtests.py", UNITTEST_SKIPPED_SUBTESTS)
+        _, outcomes = self.run_pool([self.job("test_skippedsubtests.py")])
+        self.assertEqual(outcomes[0].returncode, 0)
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (1, 0))
+        self.assertEqual(len(suite.skipped), 1)
+        self.assertTrue(suite.skipped[0].executed)
+
+    def test_a_failed_subtest_takes_precedence_over_a_skip(self):
+        self.write("test_skipandfailure.py", UNITTEST_SKIP_AND_FAILURE)
+        _, outcomes = self.run_pool([self.job("test_skipandfailure.py")])
+        self.assertEqual(outcomes[0].returncode, 1)
+        suite = result.read_result(outcomes[0])
+        self.assertEqual((suite.ran, suite.passed), (1, 0))
+        self.assertEqual(len(suite.failed), 1)
+        self.assertEqual(suite.skipped, ())
 
     def test_a_module_that_skips_itself_reports_an_unexecuted_skip(self):
         self.write("test_moduleskip.py", UNITTEST_MODULE_SKIP)

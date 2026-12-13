@@ -40,15 +40,25 @@ class WorkerResult(unittest.TextTestResult):
         self.fixture_errors = []
         self._current = None
         self._current_failed = False
+        self._skip_reasons = []
 
     def startTest(self, test):
         self._current = test
         self._current_failed = False
+        self._skip_reasons = []
         super().startTest(test)
 
     def stopTest(self, test):
+        # The case's verdict is only known now: a skip that arrived before
+        # a failure loses to it, and a skip declared before any case began
+        # belongs to a fixture, not to a case that ran.
+        if self._skip_reasons and not self._current_failed:
+            self.skipped_cases.append(result.Skipped(
+                name=str(test), reason="; ".join(self._skip_reasons),
+                kind=result.UNSUPPORTED, executed=True))
         super().stopTest(test)
         self._current = None
+        self._skip_reasons = []
 
     def addSuccess(self, test):
         super().addSuccess(test)
@@ -60,9 +70,13 @@ class WorkerResult(unittest.TextTestResult):
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
-        self.skipped_cases.append(result.Skipped(
-            name=str(test), reason=reason, kind=result.UNSUPPORTED,
-            executed=True))
+        if self._current is None:
+            # A class or module fixture skipped itself: nothing ran.
+            self.skipped_cases.append(result.Skipped(
+                name=str(test), reason=reason, kind=result.UNSUPPORTED,
+                executed=False))
+            return
+        self._skip_reasons.append(reason)
 
     def addUnexpectedSuccess(self, test):
         super().addUnexpectedSuccess(test)
