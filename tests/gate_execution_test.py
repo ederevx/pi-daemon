@@ -382,7 +382,8 @@ class GateExecutionTests(unittest.TestCase):
         step = run.Step("quiet", [sys.executable, "-c", "pass"], suite=True)
         step.returncode = 7
         step.ran = 1
-        self.assertTrue(step.failed or not step.infrastructure)
+        self.assertEqual([], step.failed)
+        self.assertEqual([], step.infrastructure)
         reported = self._reported(step)
         self.assertIn("failed: 1 -",
                       [line.strip() for line in reported.splitlines()])
