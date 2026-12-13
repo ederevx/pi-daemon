@@ -98,11 +98,14 @@ class Step:
         self.exclusive = exclusive
         self.returncode = 0
         self.ran = 0
-        self.failed = []
         self.unsupported = []
         self.blocked = []
         self.kept = None
         self.plan_error = None
+        # Case failures a suite measured, and everything else that went
+        # wrong: a run reports both, and only the first is a test result.
+        self.failed = []
+        self.infrastructure = []
         self._measured = []
         self._passed = 0
 
@@ -115,31 +118,37 @@ class Step:
         """
         return self.jobs(settings)
 
+    def held(self):
+        """Outcomes this step owns outside the batch the run hands back."""
+        return ()
+
     def jobs(self, settings):
         """The jobs this step runs, numbered from zero."""
         return (result.Job(index=0, name=self.name, command=self.command,
                            cwd=REPO, timeout_seconds=settings.timeout),)
 
     def report(self, pool, outcomes):
-        """Replay this step's outcomes, read them, release, and judge them."""
+        """Replay this step's outcomes, read them, and judge them.
+
+        The trees belong to the run, not to the step: `GateExecution`
+        releases them, so a step that raises here leaves nothing behind.
+        """
         outcomes = tuple(outcomes)
         print(f"== {self.name} ==")
         output = ""
-        try:
-            if self.plan_error is not None:
-                print("could not plan: %s" % (self.plan_error,))
-                self.failed.append(self.name)
-            output = "".join(self._replay(outcome) for outcome in outcomes)
-            self.accept(outcomes)
-        finally:
-            for outcome in outcomes:
-                self._release(pool, outcome)
-        if self.suite and self.ran == 0 and not self.failed:
+        if self.plan_error is not None:
+            print("could not plan: %s" % (self.plan_error,))
+            self.infrastructure.append("could not plan: %s" % (self.plan_error,))
+        output = "".join(self._replay(outcome) for outcome in outcomes)
+        self.accept(outcomes)
+        if self.suite and self.ran == 0 and not self.failed \
+                and not self.infrastructure:
             # A suite that reports no count is a step whose coverage nobody
             # measured, whatever its exit code said.
-            self.failed.append("no test count reported")
+            self.infrastructure.append("no test count reported")
         print()
-        ok = self.plan_error is None and self.returncode == 0 and not self.failed
+        ok = (self.returncode == 0 and not self.failed
+              and not self.infrastructure)
         print(f"{self.name}: ok" if ok
               else f"{self.name}: FAILED ({self.returncode})")
         if not ok:
@@ -207,39 +216,34 @@ class Step:
             text += "%s: %s\n" % (outcome.job.name, outcome.error)
         return text if not text or text.endswith("\n") else text + "\n"
 
-    def _release(self, pool, outcome):
-        """Give a job's tree back; a tree an unconfirmed process owns stays."""
-        try:
-            pool.process.cleanup(outcome)
-        except (OSError, ValueError) as error:
-            self.failed.append("%s: cleanup: %s" % (outcome.job.name, error))
-
     def _measure(self, outcome):
         """One job's own document, and any problem its process reported."""
         try:
             measured = result.read_result(outcome)
         except ValueError as error:
             # No document: the job's own process is the only evidence there
-            # is, and it is a failure of the run either way.
-            self.failed.append(outcome.job.name)
+            # is, and no case of it was measured at all.
+            self.infrastructure.append("unreadable: %s" % (error,))
             print("  unreadable: %s" % (error,))
             return
         self._measured.append(measured)
         if outcome.error:
             # A document can be written and its process still misbehave: a
             # suite that measured something is not a containment pass.
-            self.failed.append("%s: %s" % (outcome.job.name, outcome.error))
+            self.infrastructure.append(
+                "%s: %s" % (outcome.job.name, outcome.error))
 
     def _answer(self, outcome):
         """The one suite-level answer: a case named for the suite, or none."""
         try:
             reason = typescript.read_preflight(outcome)
         except ValueError as error:
-            self.failed.append(outcome.job.name)
+            self.infrastructure.append("unreadable: %s" % (error,))
             print("  unreadable: %s" % (error,))
             return
         if outcome.error:
-            self.failed.append("%s: %s" % (outcome.job.name, outcome.error))
+            self.infrastructure.append(
+                "%s: %s" % (outcome.job.name, outcome.error))
         if reason:
             self._blocked_suite(reason)
 
@@ -249,9 +253,7 @@ class Step:
             ran=1, passed=0, failed=(),
             skipped=(result.Skipped(
                 name=SUITE_CASE, reason=reason,
-                kind=(result.BLOCKED if reason.startswith(BLOCKED)
-                      else result.UNSUPPORTED),
-                executed=True),)))
+                kind=result.BLOCKED, executed=True),)))
 
     def _read(self, output):
         for line in output.splitlines():
@@ -347,6 +349,10 @@ class TypeScriptStep(Step):
         """The suite-level answer is printed where it was asked: first."""
         return super().report(pool, self.asked + tuple(outcomes))
 
+    def held(self):
+        """The probe's own outcome: the run releases it with the batch."""
+        return self.asked
+
     def _may_run(self, outcome):
         """Whether this host may run the suite: any reason at all refuses.
 
@@ -381,6 +387,16 @@ class GateExecution:
         self._shared = ()
         self._slices = {}
         self._exclusive = []
+        self._pending = {}
+        self._released = set()
+
+    def run(self):
+        """Plan, run, read back, and leave no job tree behind."""
+        try:
+            self.execute()
+            self.report()
+        finally:
+            self._release_pending()
 
     def execute(self):
         """Plan every step, run the shared queue, then each exclusive step."""
@@ -388,21 +404,56 @@ class GateExecution:
         if self._shared:
             shared = self.pool.run(self._shared)
             for step, (start, end) in self._slices.items():
-                self.outcomes[step] = tuple(shared[start:end])
+                self._hold(step, tuple(shared[start:end]))
         for step, jobs in self._exclusive:
-            self.outcomes[step] = tuple(self.pool.run(jobs)) if jobs else ()
+            self._hold(step, tuple(self.pool.run(jobs)) if jobs else ())
         return self.outcomes
 
     def report(self):
         """Every step's own outcomes, replayed in plan order."""
         for step in self.plan:
-            step.report(self.pool, self.outcomes.get(step, ()))
+            try:
+                step.report(self.pool, self._pending.get(step, ()))
+            finally:
+                self._forget(step)
+
+    def _hold(self, step, outcomes):
+        """Take ownership of the trees this step's jobs left behind."""
+        self.outcomes[step] = outcomes
+        self._pending[step] = outcomes
+
+    def _forget(self, step):
+        """Release one step's trees, and give up ownership of them."""
+        for outcome in self._pending.pop(step, ()) + tuple(step.held()):
+            self._release(step, outcome)
+
+    def _release_pending(self):
+        """Release whatever an interrupted report left behind, one at a time."""
+        for step in list(self._pending):
+            self._forget(step)
+
+    def _release(self, step, outcome):
+        """One job's tree back to the pool; a failure is that step's, named.
+
+        One cleanup owner, and every tree attempted: a release that raises
+        must neither hide the failure that interrupted the run nor stop the
+        trees behind it from being reclaimed.
+        """
+        if id(outcome) in self._released:
+            return
+        self._released.add(id(outcome))
+        try:
+            self.pool.process.cleanup(outcome)
+        except (OSError, ValueError) as error:
+            step.infrastructure.append(
+                "%s: cleanup: %s" % (outcome.job.name, error))
 
     def _plan(self):
         """Ask each step for its jobs, numbering the shared ones as they arrive."""
         shared = []
         for step in self.plan:
             self.outcomes[step] = ()
+            self._pending[step] = ()
             try:
                 planned = tuple(step.prepare(self.pool, self.settings))
             except (ValueError, OSError) as error:
@@ -574,7 +625,7 @@ def steps():
         Step("suite isolation test", [python, "tests/isolation_test.py", "-v"],
              suite=True),
         Step("gate execution tests",
-             [python, "tests/gate_execution_test.py"], suite=True,
+             [python, "tests/gate_execution_test.py", "-v"], suite=True,
              exclusive=True),
         Step("gate report tests", [python, "tests/gate_report_test.py", "-v"],
              suite=True),
@@ -590,8 +641,11 @@ def steps():
 
 def report(ran_steps, invocation, before, after, sentinel):
     """Print the gate's own measurement, and say what it does not cover."""
+    infrastructure = [(step, note) for step in ran_steps
+                      for note in step.infrastructure]
     failed_steps = [step for step in ran_steps
-                    if step.returncode != 0 or step.failed]
+                    if step.returncode != 0 or step.failed
+                    or step.infrastructure]
     unsupported = [(step, case) for step in ran_steps
                    for case in step.unsupported]
     blocked = [(step, case) for step in ran_steps for case in step.blocked]
@@ -599,14 +653,18 @@ def report(ran_steps, invocation, before, after, sentinel):
     checks = [step for step in ran_steps if not step.suite]
     silent = [step for step in ran_steps
               if step.returncode != 0 and not step.failed]
-    failures = sum(len(step.failed) for step in ran_steps) + len(silent)
+    case_failures = sum(len(step.failed) for step in ran_steps)
+    failures = (case_failures + len(infrastructure) + len(silent))
     passed = sum(step.passed for step in ran_steps)
     print("== validation report ==")
     print("command: " + invocation)
     print("passed: %d" % passed)
     print("failed: %d%s" % (failures, " - " if failures else ""))
+    for step, note in infrastructure:
+        print("  - %s: %s" % (step.name, note))
     for step in failed_steps:
-        print("  - %s: exited %s" % (step.name, step.returncode))
+        if step.returncode or not step.infrastructure:
+            print("  - %s: exited %s" % (step.name, step.returncode))
     print("unsupported: %d%s" % (len(unsupported), " - " if unsupported else ""))
     for step, (identifier, reason) in unsupported:
         print("  - %s: %s - %s" % (step.name, identifier, reason))
@@ -620,7 +678,7 @@ def report(ran_steps, invocation, before, after, sentinel):
           % (sum(step.passed for step in checks), len(checks)))
     print("tests: %d ran, %d passed, %d failed"
           % (tests, sum(step.passed for step in ran_steps if step.suite),
-             sum(len(step.failed) for step in ran_steps)))
+             case_failures))
     state, detail = preservation(before, after)
     print("host preservation: %s - %s" % (state, detail))
     if sentinel.connections:
@@ -671,9 +729,8 @@ def main(arguments):
         plan = [typescript_step()] if requested.typescript_only else steps()
         execution = GateExecution(plan, pool, settings)
         try:
-            execution.execute()
             ran_steps = list(plan)
-            execution.report()
+            execution.run()
         finally:
             # Capture the host's state whatever the steps did: a step that
             # raised must not also cost the preservation comparison.
