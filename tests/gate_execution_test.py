@@ -61,6 +61,12 @@ raise SystemExit(1)
 """
 
 
+class NoSentinel:
+    """A sentinel whose directory nothing dialed."""
+
+    connections = ()
+
+
 class Scratch:
     """A directory this case owns, under the host's scratch root."""
 
@@ -198,6 +204,15 @@ class GateExecutionTests(unittest.TestCase):
         step.accept([self._document(name, document)])
         return step
 
+    def _reported(self, step):
+        """What the top-level report says about one step, as text."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            step.finish(step.report(None, ()))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            run.report([step], "run.py", None, None, NoSentinel())
+        return printed.getvalue()
+
     def test_a_supervisor_error_fails_a_step_whose_child_exited_zero(self):
         step = run.Step("suite", ["true"], suite=True)
         step.accept([self._document(
@@ -210,6 +225,9 @@ class GateExecutionTests(unittest.TestCase):
         self.assertTrue(any("containment close" in note
                             for note in step.infrastructure),
                         step.infrastructure)
+        reported = self._reported(step)
+        self.assertIn("failed: 1", reported)
+        self.assertIn("tests: 1 ran, 1 passed, 0 failed", reported)
 
     def test_measured_passes_survive_a_registration_only_skip(self):
         step = self._suite(
@@ -233,6 +251,10 @@ class GateExecutionTests(unittest.TestCase):
         self.assertEqual(1, step.passed, "the crashed file measured nothing")
         self.assertEqual([], step.failed)
         self.assertTrue(step.infrastructure, "the crash is reported")
+        reported = self._reported(step)
+        self.assertIn("failed: 1", reported)
+        self.assertIn("tests: 1 ran, 1 passed, 0 failed", reported)
+        self.assertIn("crashed.suite", reported)
 
     def test_a_failed_probe_submits_no_file(self):
         suite = self.scratch.path("refused")
@@ -321,8 +343,14 @@ class GateExecutionTests(unittest.TestCase):
             return original(outcome)
 
         self.pool.process.cleanup = refuse_once
-        with contextlib.redirect_stdout(io.StringIO()):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
             execution.run()
+        output = printed.getvalue()
+        self.assertNotIn("one: ok", output,
+                         "a refused cleanup is never announced as success")
+        self.assertIn("one: FAILED", output)
+        self.assertIn("cleanup", output)
         self.assertEqual(2, len(released), "every tree was attempted")
         self.assertTrue(any("cleanup" in note for note in first.infrastructure),
                         first.infrastructure)
@@ -348,6 +376,39 @@ class GateExecutionTests(unittest.TestCase):
             for outcome in execution.outcomes[step]:
                 self.assertFalse(os.path.exists(outcome.scratch_path),
                                  outcome.scratch_path)
+    def test_a_reversed_completion_replays_in_manifest_order(self):
+        if not shutil.which("node"):
+            self.skipTest("this host has no node")
+        suite = self.scratch.path("reversed")
+        directory = os.path.join(suite, "tests", "ts")
+        os.makedirs(directory)
+        shutil.copy(os.path.join(REPO, "tests", "ts", "harness.ts"),
+                    os.path.join(directory, "harness.ts"))
+        with open(os.path.join(suite, "package.json"), "w",
+                  encoding="utf-8") as handle:
+            handle.write('{"peerDependencies": {}}\n')
+        names = ("slow.test.ts", "middle.test.ts", "quick.test.ts")
+        with open(os.path.join(directory, "manifest.txt"), "w") as handle:
+            handle.write("\n".join(names) + "\n")
+        for name, wait in zip(names, (400, 200, 0)):
+            with open(os.path.join(directory, name), "w") as handle:
+                handle.write(
+                    'import { test } from "./harness.ts";\n'
+                    'test("waits", async () => {\n'
+                    '  await new Promise((done) => setTimeout(done, %d));\n'
+                    '});\n' % wait)
+        step = run.TypeScriptStep("reversed", suite, directory)
+        execution = run.GateExecution([step], self.pool, self.settings)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            execution.run()
+        output = printed.getvalue()
+        positions = [output.index(name) for name in names]
+        self.assertEqual(sorted(positions), positions,
+                         "the replay is in manifest order")
+        self.assertEqual(1, output.count("pi-ts-summary "),
+                         "one aggregate summary")
+        self.assertEqual(3, step.passed)
 
 if __name__ == "__main__":
     unittest.main()
