@@ -519,8 +519,18 @@ test("daemon: a tree switch aborts the hold the branch it left was waiting on", 
   const log = join(scratchDir(), "tree-switch-wait.log");
   const gate = join(scratchDir(), "tree-switch-gate");
   writeFileSync(gate, "");
+  // A declared hold the CLI parses as an integer: an undefined one reaches
+  // it as `--timeout-ms=undefined` and stops the receiver for good.
+  const agentDir = join(scratchDir(), "tree-switch-agent");
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
+    piDaemon: {
+      comms: { holdSeconds: 45 },
+    },
+  }) + "\n");
   const env = {
     XDG_STATE_HOME: scratchDir(),
+    PI_CODING_AGENT_DIR: agentDir,
     PI_COMMS_AGENT_ID: "pi-test",
     PI_COMMS_BIN: stub(),
     STUB_LOG: log,
@@ -593,6 +603,8 @@ test("daemon: a tree switch aborts the hold the branch it left was waiting on", 
         "the landed branch resumes its own cursor");
       assert(holds[1].includes("--agent") && holds[1].includes("pi-test"),
         "and it holds this session's own mailbox");
+      assert(holds.every((args) => args.includes("--timeout-ms=45000")),
+        "both holds ask for the configured duration in milliseconds");
     } finally {
       try {
         for (const handler of pi.shutdownHandlers) {

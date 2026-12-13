@@ -1170,7 +1170,7 @@ test("settings: the receiver's tuning arrives in milliseconds", async () => {
 			comms: {
 				holdSeconds: 45,
 				retryInitialSeconds: 2,
-				retryMaxSeconds: 30,
+				retryMaxSeconds: 37,
 			},
 		},
 	}) + "\n");
@@ -1179,7 +1179,7 @@ test("settings: the receiver's tuning arrives in milliseconds", async () => {
 			new CommsPolicy(new SettingsStore()).settings());
 		assertEq(wired.holdMs, 45_000, "the hold reaches the loop in ms");
 		assertEq(wired.retryInitialMs, 2_000, "the first retry in ms");
-		assertEq(wired.retryMaxMs, 30_000, "the retry ceiling in ms");
+		assertEq(wired.retryMaxMs, 37_000, "the retry ceiling in ms");
 	});
 });
 
