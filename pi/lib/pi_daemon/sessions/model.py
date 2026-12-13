@@ -23,6 +23,11 @@ class SessionRecord:
         self.owner = dict(self.owner or {})
         self.child = dict(self.child or {})
         self.selection_pending = bool(self.selection_pending)
+        # What the running session is doing, kept off FIELDS: a command
+        # preview is display for whoever observes the session, never durable
+        # evidence, so neither to_dict nor the run-state file carries it.
+        self.activity = None
+        self.activity_base = None
 
     @classmethod
     def from_dict(cls, data):

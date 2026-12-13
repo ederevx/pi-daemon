@@ -82,6 +82,7 @@ import type { ExecOptions } from "@earendil-works/pi-coding-agent";
 
 import { EndpointResolver } from "../services/discovery.ts";
 import { RunStatePublisher, type IdleOrigin } from "../session-state/publisher.ts";
+import type { ActivityOptions } from "../session-state/activity.ts";
 import { HandoverHold } from "./handover.ts";
 import { RuntimeLayout, resolvePiRc } from "./paths.ts";
 import { ProcessRunner } from "./process-runner.ts";
@@ -335,6 +336,39 @@ export class RcBackground {
 	/** A model turn begins: the number it takes is what a reap offer binds to. */
 	beginModelTurn(): number {
 		return RunStatePublisher.shared.beginTurn();
+	}
+
+	/** Configure what a hosted session may report about the tool it runs. */
+	configureActivity(options: ActivityOptions): void {
+		RunStatePublisher.shared.configureActivity(options);
+	}
+
+	/** A run ended or a runtime was replaced: nothing is running. */
+	resetActivity(): void {
+		RunStatePublisher.shared.resetActivity();
+	}
+
+	/** One tool call begins: it becomes what this session is doing. */
+	beginActivity(callId: string, tool: string, input: unknown,
+		ctx?: any): void {
+		const session = this.hostedSession();
+		if (!session) return;
+		if (ctx && !ctx?.sessionManager?.getSessionFile?.()) return;
+		RunStatePublisher.shared.beginActivity(callId, tool, input);
+	}
+
+	/** One tool call finalized, whether it ran, was blocked or aborted. */
+	endActivity(callId: string): void {
+		RunStatePublisher.shared.endActivity(callId);
+	}
+
+	/** One tool call begins or ends a blocking hold, which is what
+	 *  separates `waiting` from `busy` in the published state. */
+	async setWaiting(waiting: boolean, callId?: string): Promise<void> {
+		const session = this.hostedSession();
+		if (!session) return;
+		RunStatePublisher.shared.setWaiting(waiting, callId);
+		await this.setState(waiting ? "waiting" : "busy");
 	}
 
 	/** Publish whether the model is working so other terminals can see

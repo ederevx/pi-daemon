@@ -2965,3 +2965,126 @@ class ReloadRoundTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ActivityTests(unittest.TestCase):
+    """What a hosted session may publish about the tool it is running."""
+
+    def setUp(self):
+        self.base = roots()
+        self.store, self.config = store_for(self.base)
+
+    def snapshot(self):
+        return self.store.wait_snapshot("pi-a")
+
+    def test_activity_is_bound_to_the_accepted_run(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.assertTrue(self.store.publish(
+            "pi-a", "busy", 2, activity={"id": 1, "tool": "bash",
+                                         "detail": "make"},
+            activity_present=True))
+        activity = self.snapshot()["activity"]
+        self.assertEqual(activity["detail"], "make")
+        self.assertEqual(activity["run"], 1, "the daemon attributes the run")
+
+    def test_a_sample_advances_the_sequence_but_never_the_run(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1, None, None, 1)
+        self.assertTrue(self.store.publish(
+            "pi-a", "busy", 2, None, None, 1,
+            activity={"id": 2, "tool": "read", "detail": "a.ts"},
+            activity_present=True, activity_base=1))
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["seq"], 2)
+        self.assertEqual(snapshot["run"], 1, "a sample starts no run")
+        self.assertEqual(snapshot["activity"]["id"], 2)
+
+    def test_a_sample_outside_its_base_is_refused(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.assertFalse(self.store.publish(
+            "pi-a", "busy", 2, activity={"id": 3, "tool": "bash"},
+            activity_present=True, activity_base=0))
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_a_sample_cannot_reopen_a_settled_run(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1)
+        self.store.publish("pi-a", "idle", 2, None, None, None, None,
+                           "settled")
+        self.assertFalse(self.store.publish(
+            "pi-a", "busy", 3, activity={"id": 4, "tool": "bash"},
+            activity_present=True, activity_base=2))
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_a_sample_of_another_turn_is_refused(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1, None, None, 1)
+        self.assertFalse(self.store.publish(
+            "pi-a", "busy", 2, None, None, 2,
+            activity={"id": 5, "tool": "bash"},
+            activity_present=True, activity_base=1))
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_an_idle_and_a_new_turn_clear_the_command(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1, None, None, 1,
+                           activity={"id": 1, "tool": "bash"},
+                           activity_present=True)
+        self.store.publish("pi-a", "idle", 2, None, None, 1)
+        self.assertIsNone(self.snapshot()["activity"])
+        self.store.publish("pi-a", "busy", 3, None, None, 1,
+                           activity={"id": 2, "tool": "read"},
+                           activity_present=True)
+        self.store.publish("pi-a", "busy", 4, None, None, 2)
+        self.assertIsNone(self.snapshot()["activity"],
+                          "a new turn names nothing running")
+
+    def test_an_explicit_clear_empties_the_record(self):
+        reserve(self.store)
+        self.store.publish("pi-a", "busy", 1, None, None, 1,
+                           activity={"id": 1, "tool": "bash"},
+                           activity_present=True)
+        self.assertTrue(self.store.publish(
+            "pi-a", "busy", 2, None, None, 1, activity=None,
+            activity_present=True, activity_base=1))
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_a_replacement_generation_starts_without_activity(self):
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy", 1,
+                           activity={"id": 1, "tool": "bash"},
+                           activity_present=True)
+        self.store.finish(record.id, "exit", 0)
+        reserve(self.store)
+        self.assertIsNone(self.snapshot()["activity"])
+
+    def test_a_command_preview_never_reaches_a_durable_record(self):
+        record, _ = reserve(self.store)
+        marker = "sentinel-command-preview"
+        self.store.publish("pi-a", "busy", 1,
+                           activity={"id": 1, "tool": "bash",
+                                     "detail": marker},
+                           activity_present=True)
+        state_file = os.path.join(self.base[0], "runs", record.id + ".json")
+        with open(state_file, "r", encoding="utf-8") as handle:
+            self.assertNotIn(marker, handle.read(),
+                             "the run-state file holds no command")
+        with open(os.path.join(self.base[0], "sessions.json"),
+                  encoding="utf-8") as handle:
+            self.assertNotIn(marker, handle.read(),
+                             "the registry holds no command")
+
+    def test_recovery_does_not_restore_a_command(self):
+        record, _ = reserve(self.store)
+        self.store.publish("pi-a", "busy", 1,
+                           activity={"id": 1, "tool": "bash",
+                                     "detail": "make"},
+                           activity_present=True)
+        reloaded, _ = store_for(self.base)
+        self.assertIsNone(reloaded.wait_snapshot("pi-a")["activity"],
+                          "a preview is live-only state")
+        self.assertEqual(reloaded.wait_snapshot("pi-a")["seq"], 1,
+                         "the sequence is what recovery restores")
+        self.assertEqual(record.name, "pi-a")

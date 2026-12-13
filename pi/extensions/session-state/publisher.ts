@@ -36,6 +36,12 @@
  * and nothing about how a host launches the client.
  */
 
+import {
+	RunActivity,
+	type ActivityOptions,
+	type PublishedActivity,
+} from "./activity.ts";
+
 export type StateExec = (args: string[]) => Promise<unknown>;
 
 export type RunState = "busy" | "idle" | "waiting";
@@ -64,6 +70,18 @@ interface RunLifecycle {
 	stopped: boolean;
 	/** The model turns this process has begun. */
 	turn: number;
+	/** The invocation numbers the activity record counts. */
+	nextActivityId?: number;
+	/** What this runtime is running, when a surface configured it. */
+	activity?: RunActivity;
+	/** The last launch, so a sampled activity may reuse it. */
+	exec?: StateExec;
+	session?: string;
+	state?: RunState;
+	/** The newest accepted ordinary publication: a sample's fence. */
+	base?: number;
+	/** Whether the serving daemon answers activity in a publication. */
+	supported?: boolean;
 }
 
 export class RunStatePublisher implements RunStateSink {
@@ -93,7 +111,45 @@ export class RunStatePublisher implements RunStateSink {
 	/** A model turn begins: its number is what an offer binds to. */
 	beginTurn(): number {
 		this.state.turn += 1;
+		// A turn begins with no command: what the last one ran is history.
+		this.state.activity?.reset();
 		return this.state.turn;
+	}
+
+	/** Configure what this runtime may publish, once per surface install. */
+	configureActivity(options: ActivityOptions): void {
+		this.state.activity?.close();
+		this.state.activity = new RunActivity(
+			options,
+			() => this.state.nextActivityId =
+				(this.state.nextActivityId ?? 0) + 1,
+			(activity) => this.launchActivity(activity),
+		);
+	}
+
+	/** One tool call begins in this session. */
+	beginActivity(callId: string, tool: string, input: unknown): void {
+		this.state.activity?.begin(callId, tool, input);
+	}
+
+	/** One tool call finalized, however it ended. */
+	endActivity(callId: string): void {
+		this.state.activity?.end(callId);
+	}
+
+	/** One tool call blocks on another agent or a ticket, or stops. */
+	setWaiting(waiting: boolean, callId?: string): void {
+		this.state.activity?.waiting(callId, waiting);
+	}
+
+	/** Whether a call is blocked, which is what `waiting` reports. */
+	blocked(): boolean {
+		return this.state.activity?.blocked() ?? false;
+	}
+
+	/** A run ended or a runtime was replaced: nothing is running. */
+	resetActivity(): void {
+		this.state.activity?.reset();
 	}
 
 	/** session_shutdown: only a quit ends the process. A reload, a new
@@ -104,6 +160,7 @@ export class RunStatePublisher implements RunStateSink {
 	stop(reason?: string): void {
 		if (reason === undefined || reason === "quit") {
 			this.state.stopped = true;
+			this.state.activity?.close();
 		}
 	}
 
@@ -124,22 +181,82 @@ export class RunStatePublisher implements RunStateSink {
 		origin?: IdleOrigin,
 	): Promise<void> {
 		if (this.state.stopped) return Promise.resolve();
+		const seq = this.state.seq++;
+		this.state.exec = exec;
+		this.state.session = session;
+		this.state.state = state;
 		const args = [
-			"state", session, state, "--seq", String(this.state.seq++),
+			"state", session, state, "--seq", String(seq),
 			"--turn", String(this.state.turn),
 			"--pid", String(process.pid),
 		];
 		if (aborted) args.push("--aborted");
 		if (state === "idle" && origin) args.push("--origin", origin);
+		if (state === "idle") this.state.activity?.reset();
+		const activity = this.state.activity?.current();
+		if (activity && this.state.supported) {
+			args.push("--activity", JSON.stringify(activity));
+			this.state.activity?.consumed();
+		}
 		// A host that throws before it launches the client must not abort the
 		// publish's caller, either: the caller is a turn that is about to work.
 		try {
 			return Promise.resolve(exec(args)).then(
-				() => undefined,
+				(result) => this.receipt(result, seq),
 				() => undefined,
 			);
 		} catch {
 			return Promise.resolve();
+		}
+	}
+
+	/** Read what the daemon said about one publication: a daemon that names
+	 *  its activity version accepts samples, and an accepted ordinary
+	 *  publication becomes the fence a sample is checked against. */
+	private receipt(result: unknown, seq: number): void {
+		const answer = RunStatePublisher.answer(result);
+		if (answer?.activityVersion !== 1) return;
+		this.state.supported = true;
+		if (answer.accepted && seq > (this.state.base ?? -1)) {
+			this.state.base = seq;
+		}
+	}
+
+	/** Publish one sampled activity on its own, fenced by the ordinary
+	 *  publication it belongs to so a late sample cannot reopen a run. */
+	private launchActivity(activity: PublishedActivity | undefined): void {
+		const state = this.state;
+		const current = state.state;
+		if (state.stopped || !state.supported || state.exec === undefined ||
+			state.session === undefined || state.base === undefined ||
+			(current !== "busy" && current !== "waiting")) return;
+		const args = [
+			"state", state.session, current, "--seq", String(state.seq++),
+			"--turn", String(state.turn),
+			"--pid", String(process.pid),
+			"--activity", activity ? JSON.stringify(activity) : "null",
+			"--activity-base", String(state.base),
+		];
+		try {
+			Promise.resolve(state.exec(args)).then(
+				() => undefined, () => undefined);
+		} catch {
+			// A sample is display only: a failed launch changes nothing.
+		}
+	}
+
+	/** One publication's machine-readable answer, when the client gave one. */
+	private static answer(result: unknown): {
+		activityVersion?: number;
+		accepted?: boolean;
+	} | undefined {
+		const stdout = (result as { stdout?: unknown } | null)?.stdout;
+		if (typeof stdout !== "string") return undefined;
+		try {
+			const parsed = JSON.parse(stdout.trim());
+			return parsed !== null && typeof parsed === "object" ? parsed : undefined;
+		} catch {
+			return undefined;
 		}
 	}
 }

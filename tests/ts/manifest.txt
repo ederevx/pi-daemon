@@ -27,3 +27,5 @@ sessions.test.ts
 # Isolated from the process-wide state each test needs: this file drives
 # its own publishers, and lifts every stop it sets.
 session-state.test.ts
+# The activity owner has its own sampling timer; it drives its own clock.
+session-activity.test.ts

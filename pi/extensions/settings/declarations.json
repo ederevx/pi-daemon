@@ -162,6 +162,32 @@
       ]
     },
     {
+      "id": "comms.waitLiveLines",
+      "label": "Wait tail lines",
+      "description": "How many lines a session wait shows as it streams",
+      "kind": "number",
+      "integer": true,
+      "default": 9,
+      "floor": 1
+    },
+    {
+      "id": "comms.waitHistoryLines",
+      "label": "Wait history lines",
+      "description": "How many lines one session wait keeps; never below the tail",
+      "kind": "number",
+      "integer": true,
+      "default": 40,
+      "floor": 1,
+      "floorOf": "comms.waitLiveLines"
+    },
+    {
+      "id": "comms.activityArguments",
+      "label": "Show tool arguments in session waits",
+      "description": "Include selected command and path previews in the activity a local or linked peer sees",
+      "kind": "flag",
+      "default": true
+    },
+    {
       "id": "comms.holdSeconds",
       "label": "Receive hold (seconds)",
       "description": "How long a receive call holds before returning; 0 returns at once",

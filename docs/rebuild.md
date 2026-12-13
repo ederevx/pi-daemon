@@ -187,6 +187,12 @@ gc-reap-ack | daemon-purge | extensions-reload | shutdown
 * `state` publishes `busy`, `idle` or `waiting` with optional `seq`,
   `pid` and `aborted`; the record accepts it only from the live
   generation, only forward in `seq`, and only from the recorded `pid`.
+  `activity` carries one sampled tool invocation - `id`, `tool` and an
+  optional `detail` - and `activityBase` names the accepted sequence a
+  sample belongs to: a sample is kept only inside that run and turn, so a
+  late one never reopens a settled state. A preview is live-only: it is
+  never written to the registry or the run-state file. The answer names
+  `activityVersion` so a publisher samples only where it is understood.
 * `run-state` answers the durable record even when the name is no longer
   hosted, with `name`, `open`, `state`, `run`, `seq`, `ended`, `history`
   and `file`.

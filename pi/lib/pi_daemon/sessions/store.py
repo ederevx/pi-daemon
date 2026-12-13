@@ -463,17 +463,20 @@ class SessionStore:
             return record
 
     def publish(self, name, state, seq=None, pid=None, aborted=None,
-                turn=None, now=None, origin=None):
+                turn=None, now=None, origin=None, activity=None,
+                activity_present=False, activity_base=None):
         """A run-state publish, accepted only for the current generation."""
         now = time.time() if now is None else now
         key = self._publish_locked(name, state, seq, pid, aborted, turn,
-                                   origin, now)
+                                   origin, now, activity, activity_present,
+                                   activity_base)
         if key is not None:
             self._changed(key)
         return key is not None
 
     def _publish_locked(self, name, state, seq, pid, aborted, turn, origin,
-                        now):
+                        now, activity=None, activity_present=False,
+                        activity_base=None):
         """Store one publish under the lock, naming the key it landed on."""
         with self._lock:
             record = self._sessions.get(name)
@@ -485,6 +488,10 @@ class SessionStore:
             if pid is not None and (int(pid) <= 0 or
                                     int(pid) != record.pid()):
                 return None
+            if activity_base is not None:
+                return self._activity_locked(
+                    record, current, state, seq, turn, activity,
+                    activity_present, activity_base, now)
             if seq is not None:
                 stamp = int(seq)
                 last = int(current.get("seq") or 0)
@@ -498,11 +505,19 @@ class SessionStore:
                     current["turn"] = int(turn)
                     current["seen"] = now
                     current["changed"] = now
+                    record.activity = None
                     self._write_run_state(record.id, current)
                     self._write_document()
                     return record.id
             previous = current.get("state")
-            if state == "busy" and previous not in ("busy", "waiting"):
+            new_run = state == "busy" and previous not in ("busy", "waiting")
+            new_turn = turn is not None and \
+                int(turn) > int(current.get("turn") or 0)
+            # A command belongs to the run and turn that reported it: an
+            # idle, a new run or a new turn leaves none named.
+            if state == "idle" or new_run or new_turn:
+                record.activity = None
+            if new_run:
                 current["run"] = int(current.get("run") or 0) + 1
                 current["aborted"] = False
             # An abort names the run a settled idle finished; a legacy idle
@@ -531,6 +546,13 @@ class SessionStore:
                     }
             current["state"] = state
             current["announced"] = True
+            # The ordinary publication a later sample is fenced by.
+            if seq is not None:
+                record.activity_base = int(seq)
+            if activity_present and state in ("busy", "waiting"):
+                record.activity = None if activity is None else dict(
+                    activity, run=int(current.get("run") or 0),
+                    generation=record.generation)
             if seq is not None:
                 current["seq"] = int(seq)
                 current["stamped"] = True
@@ -540,6 +562,35 @@ class SessionStore:
             record.child["state"] = state
             self._write_document()
             return record.id
+
+    def _activity_locked(self, record, current, state, seq, turn, activity,
+                         activity_present, activity_base, now):
+        """One sampled activity, accepted only inside the run it samples.
+
+        A sample is display, not evidence: it is fenced by the ordinary
+        publication it belongs to, so a sample that arrives after the run
+        settled or after a new turn began is dropped instead of reopening a
+        state the daemon already decided.
+        """
+        if (not activity_present or seq is None or turn is None or
+                record.activity_base != int(activity_base) or
+                current.get("state") != state or
+                state not in ("busy", "waiting") or
+                current.get("ended") or
+                int(turn) != int(current.get("turn") or 0) or
+                int(seq) <= int(current.get("seq") or 0)):
+            return None
+        current["seq"] = int(seq)
+        current["stamped"] = True
+        current["seen"] = now
+        current["changed"] = now
+        record.activity = None if activity is None else dict(
+            activity, run=int(current.get("run") or 0),
+            generation=record.generation)
+        # The sequence a wait continues from moved, so it is persisted; the
+        # command itself stays live-only and the registry does not change.
+        self._write_run_state(record.id, current)
+        return record.id
 
     def announce(self, name, file, argv=None):
         with self._lock:
@@ -646,6 +697,8 @@ class SessionStore:
             state["ended"] = verdict
             state["open"] = False
             state["changed"] = now
+            record.activity = None
+            record.activity_base = None
             self._write_run_state(key, state)
             record.phase = "exited"
             record.child = {"state": state.get("state"), "clients": 0}
@@ -910,6 +963,8 @@ class SessionStore:
                 if state.get("completion") else None,
                 "ended": dict(state["ended"])
                 if state.get("ended") else None,
+                "activity": dict(record.activity)
+                if record.activity is not None else None,
             }
 
     def set_change_listener(self, listener):

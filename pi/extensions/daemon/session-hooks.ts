@@ -32,6 +32,8 @@ export class SessionHooks {
 				);
 			}
 			await this.app.announce(ctx);
+			// A runtime that replaces another starts with nothing running.
+			this.app.resetActivity();
 			// A fresh runtime and an in-process reload both open on idle; only
 			// the origin tells them apart from a run that really settled.
 			await this.app.setState("idle", false, ctx,
@@ -50,6 +52,7 @@ export class SessionHooks {
 		});
 		this.pi.on("before_agent_start", async (_event, ctx) => {
 			await this.app.announce(ctx);
+			this.app.resetActivity();
 			await this.app.setState("busy", false, ctx);
 		});
 		// A run pi starts on its own - a `triggerTurn` message from this
@@ -66,6 +69,17 @@ export class SessionHooks {
 			this.app.beginModelTurn();
 			await this.app.setState("busy", false, ctx);
 		});
+		// Every tool the run executes is what this session reports it is
+		// doing. `tool_call` carries the input, so the record can name the
+		// command; `tool_execution_end` fires for every finalized call,
+		// including one a gate blocked and one that never ran.
+		this.pi.on("tool_call", (event, ctx) => {
+			this.app.beginActivity(event.toolCallId, event.toolName,
+				event.input, ctx);
+		});
+		this.pi.on("tool_execution_end", (event) => {
+			this.app.endActivity(event.toolCallId);
+		});
 		// A run reports idle only once it has really settled: retries,
 		// compaction recovery and queued follow-ups continue the run after
 		// agent_end without re-firing before_agent_start, so publishing there
@@ -73,6 +87,7 @@ export class SessionHooks {
 		// The event itself carries no payload, so the abort has to be read
 		// off the run it just finished.
 		this.pi.on("agent_settled", async (_event, ctx) => {
+			this.app.resetActivity();
 			await this.app.setState("idle", settledAborted(ctx), ctx, "settled");
 		});
 		this.pi.on("session_shutdown", async (event) => {

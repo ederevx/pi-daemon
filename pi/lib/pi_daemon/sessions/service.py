@@ -278,7 +278,8 @@ class SessionService:
     # -- run state ---------------------------------------------------------
 
     def state(self, name, state, seq=None, pid=None, aborted=None,
-              turn=None, origin=None):
+              turn=None, origin=None, activity=None, activity_present=False,
+              activity_base=None):
         if state not in STATES:
             raise ValueError("an unknown run state")
         if pid is not None and pid <= 0:
@@ -291,8 +292,14 @@ class SessionService:
         record = self._record(name, live=True)
         accepted = self._store.publish(record.name, state, seq=seq, pid=pid,
                                        aborted=aborted, turn=turn,
-                                       origin=origin, now=time.time())
-        return {"name": record.name, "accepted": accepted}
+                                       origin=origin, now=time.time(),
+                                       activity=activity,
+                                       activity_present=activity_present,
+                                       activity_base=activity_base)
+        # The receipt names the activity contract this daemon speaks: a
+        # publisher enables samples only for a daemon that answers it.
+        return {"name": record.name, "accepted": accepted,
+                "activityVersion": 1}
 
     def run_state(self, name):
         canonical = self._store.resolve(name)

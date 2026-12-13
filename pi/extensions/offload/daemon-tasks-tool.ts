@@ -57,14 +57,15 @@ export class DaemonTasksTool {
 				})),
 				wait: Type.Optional(Type.Number({ description: "Seconds to actively wait for result (result; default 0)" })),
 			}),
-			execute: async (_toolCallId, params, signal, onUpdate, ctx) =>
-				this.execute(params, signal, onUpdate, ctx),
+			execute: async (toolCallId, params, signal, onUpdate, ctx) =>
+				this.execute(toolCallId, params, signal, onUpdate, ctx),
 			renderResult: (result, options, theme, context) =>
 				this.view.render(result, options, theme, context),
 		});
 	}
 
 	private async execute(
+		toolCallId: string,
 		params: any,
 		signal: AbortSignal | undefined,
 		onUpdate: any,
@@ -81,12 +82,14 @@ export class DaemonTasksTool {
 				return this.status(params);
 			case "result":
 				return await this.waits.result(params, {
+					toolCallId,
 					signal,
 					onUpdate,
 					yieldNow: () => Boolean(ctx?.hasPendingMessages?.()),
 				});
 			case "watch":
 				return await this.waits.watch(params, {
+					toolCallId,
 					signal,
 					onUpdate,
 					yieldNow: () => Boolean(ctx?.hasPendingMessages?.()),

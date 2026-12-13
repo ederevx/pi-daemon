@@ -163,6 +163,19 @@ export interface SessionWaitResult {
 	waitedMs: number;
 }
 
+/** The tool one observed run is running, bounded and already sanitized.
+ *  Only a session that publishes activity reports one. */
+export interface SessionActivity {
+	/** Distinguishes two invocations of the same command. */
+	id: number;
+	/** The invoked tool's name. */
+	tool: string;
+	/** The selected argument, when the publisher shows one. */
+	detail?: string;
+	/** The run the hosting daemon attributed this activity to. */
+	run: number;
+}
+
 /** One state observation, held by the service until the run it names
  *  changes. */
 export interface SessionObservation {
@@ -178,6 +191,8 @@ export interface SessionObservation {
 	exit?: number;
 	/** `settled` or `aborted` once the run's completion is recorded. */
 	outcome?: "settled" | "aborted";
+	/** What the observed run is running, when its publisher reports it. */
+	activity?: SessionActivity;
 	cursor?: CommsSessionCursor;
 	maxWaitMs?: number;
 }

@@ -21,7 +21,10 @@ another session to its own settlement.
 - **Command offloading** - `bash` becomes a daemon-owned ticket, with
   `daemon_tasks` for result, watch, status, cancel, and remove.
 - **Run following** - `comms_session_wait` follows a hosted or peer
-  session's own run record until that run settles; a worker posts its
+  session's own run record until that run settles, streaming the tool that
+  run is executing and whether it is busy on it or blocked waiting - a
+  sampled activity, so a burst of short calls may be coalesced, and a
+  command preview only where its publisher enables one. A worker posts its
   progress as reserved-payload mail, which streams into the waiting call
   without steering it, and its report as ordinary mail, which does steer
   it; nothing polls or watches a conversation file.
@@ -229,7 +232,10 @@ with the built-in default as the fallback.
 | `reloadSignalGraceSeconds` | `2` | Wait for an in-session reload signal before typing `/reload`. |
 | `comms.enabled` | `true` | The agent-comms receiver, delivery and acknowledgement gate. |
 | `comms.previewChars` | `96` | Length of the collapsed one-line message preview; at least `12`. |
-| `comms.waitUpdateSeconds` | `1` | How often a foreground wait refreshes its tool window. |
+| `comms.waitUpdateSeconds` | `1` | How often a foreground wait refreshes its tool window; the activity sampler uses it too. |
+| `comms.waitLiveLines` | `9` | How many lines a session wait shows as it streams; at least `1`. |
+| `comms.waitHistoryLines` | `40` | How many lines one session wait keeps; never below the live tail. |
+| `comms.activityArguments` | `true` | Report a selected command or path preview in the activity a local or linked peer sees; off names the tool alone. |
 | `comms.holdSeconds` | `60` | How long a receive call holds before returning; `0` returns at once. |
 | `comms.retryInitialSeconds` | `1` | The receiver's first delay after a failing hold. |
 | `comms.retryMaxSeconds` | `30` | The receiver's retry ceiling, never below the initial delay. |
@@ -369,14 +375,20 @@ sessions are never purged. Deleting a conversation is the GC's job.
   throughout and a hosted session resumes when it is attached again.
 - **`comms_session_wait`** - follow one hosted or peer session until its
   run settles: the tool holds on that session's run record (not on a
-  conversation file) and answers `settled`, `aborted`, `ended` or
-  `cursor-expired` with the latest state, the elapsed time and a cursor
-  another call continues from. `cursor-expired` says the requested run's
-  completion is no longer retained, so its outcome is unknown - the peer
-  may still be running. `timeoutMs` bounds the whole call and answers
-  `timed-out` with what it last saw; `0` takes exactly one observation.
-  A caller abort or a queued message answers `detached` and takes nothing
-  from the run, which keeps going either way.
+  conversation file) and streams, beside the state, the tool that run is
+  running - `busy · bash npm test`, `waiting · comms_session_wait pi-b` -
+  as a sampled snapshot, so a short call may be coalesced away and a
+  finished command drops out of the header. It answers `settled`,
+  `aborted`, `ended` or `cursor-expired` with the latest state, the
+  elapsed time and a cursor another call continues from.
+  `cursor-expired` says the requested run's completion is no longer
+  retained, so its outcome is unknown - the peer may still be running.
+  `timeoutMs` bounds the whole call and answers `timed-out` with what it
+  last saw; `0` takes exactly one observation. A caller abort or a queued
+  message answers `detached` and takes nothing from the run, which keeps
+  going either way. Only the observed run's own activity is ever shown: a
+  successor run, a replacement generation or an older daemon that reports
+  none supplies nothing.
 - **Progress mail** - a worker reports progress with the reserved payload
   `{"type": "pi-agent-comms-progress", "version": 1, "text": "..."}` under
   `kind: progress`, sent with `comms_send`. It streams into any wait

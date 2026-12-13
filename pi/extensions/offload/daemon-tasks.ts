@@ -37,9 +37,12 @@ export class DaemonTasks {
 	}
 
 	/** Publishes a run-state for this session (pi-rc state <key> <state>),
-	 *  fire-and-forget: one cheap pi-rc exec, all errors swallowed. */
-	setSessionState(state: RunState): void {
-		void this.client.setState(SessionKey.of(), state).catch(() => {});
+	 *  fire-and-forget: one cheap pi-rc exec, all errors swallowed. A
+	 *  blocking wait names the invocation it holds, so the record shows
+	 *  which call the session is waiting on. */
+	setSessionState(state: RunState, callId?: string): void {
+		void this.client.setState(SessionKey.of(), state, false, callId)
+			.catch(() => {});
 	}
 
 	async submit(

@@ -23,6 +23,8 @@ export interface WaitParams {
 }
 
 export interface WaitCall {
+	/** The tool invocation this wait belongs to, so the record names it. */
+	toolCallId?: string;
 	signal?: AbortSignal;
 	onUpdate?: AgentToolUpdateCallback<any>;
 	yieldNow(): boolean;
@@ -51,7 +53,7 @@ export class TicketWaits {
 		const release = new TicketRelease(this.tasks, ids);
 		const bound = mode === "all" ? Infinity : params.wait ?? 0;
 		const blocking = bound > 0;
-		if (blocking) this.tasks.setSessionState("waiting");
+		if (blocking) this.tasks.setSessionState("waiting", call.toolCallId);
 		try {
 			const outcome = blocking
 				? await this.block(ids, mode, bound, call)
@@ -63,7 +65,7 @@ export class TicketWaits {
 			if (!(error instanceof WaitCancelled)) throw error;
 			return release.unavailable(mode === "all" ? "watch" : "wait");
 		} finally {
-			if (blocking) this.tasks.setSessionState("busy");
+			if (blocking) this.tasks.setSessionState("busy", call.toolCallId);
 		}
 	}
 

@@ -97,13 +97,15 @@ export class CommsSessionWaitTool {
 				})),
 			}, { additionalProperties: false }),
 			annotations: { readOnlyHint: true, openWorldHint: true },
-			execute: async (_id, params, signal, update, ctx) =>
-				this.wait(params as CommsSessionWaitParams, signal, update, ctx),
+			execute: async (id, params, signal, update, ctx) =>
+				this.wait(id, params as CommsSessionWaitParams, signal, update,
+					ctx),
 		});
 	}
 
 	/** Follow one run until it settles, ends, or the call stops short. */
 	private async wait(
+		callId: string,
 		params: CommsSessionWaitParams,
 		signal: AbortSignal | undefined,
 		onUpdate: CommsToolUpdate | undefined,
@@ -116,7 +118,13 @@ export class CommsSessionWaitTool {
 			return this.answer(params, CommsSessionWaitTool.detached(
 				refused, params.cursor), undefined);
 		}
-		const hold = new CommsHold(signal, ctx, this.options);
+		// This invocation is the one the record names while it holds, so the
+		// peer sees which wait is blocking rather than an anonymous one.
+		const hold = new CommsHold(signal, ctx, {
+			...this.options,
+			setWaitState: (waiting) =>
+				this.options.setWaitState?.(waiting, callId),
+		});
 		const feed = new SessionWaitFeed(
 			params.name,
 			(text) => {
@@ -134,8 +142,13 @@ export class CommsSessionWaitTool {
 			},
 			params.agentId ?? params.name,
 			hold.startedAt,
-			this.options.previewChars,
 			params.cursor?.nodeId,
+			{
+				lineChars: this.options.previewChars,
+				liveLines: this.options.waitLiveLines,
+				historyLines: this.options.waitHistoryLines,
+			},
+			params.cursor,
 		);
 		const unsubscribe = this.options.subscribeProgress?.((notice) => {
 			if (!feed.accepts(notice)) return;

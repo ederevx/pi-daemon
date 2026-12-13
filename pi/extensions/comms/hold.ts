@@ -8,7 +8,9 @@
  */
 
 export interface CommsHoldOptions {
-	setWaitState?: (waiting: boolean) => void;
+	/** Report that this invocation blocks, or stops blocking, so the state a
+	 *  peer sees names the call it is waiting on. */
+	setWaitState?: (waiting: boolean, callId?: string) => void;
 	/** The tool window's update cadence, resolved from the settings. */
 	waitUpdateMs: number;
 }

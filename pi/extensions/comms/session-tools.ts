@@ -19,12 +19,16 @@ import { CommsSessionReachTool } from "./session-reach.ts";
 import { CommsSessionWaitTool } from "./session-wait.ts";
 
 /** What the composition wires in: the hold's options, the progress feed
- *  it subscribes to, and the width one streamed line keeps. */
+ *  it subscribes to, the width one streamed line keeps, and how many lines
+ *  the tail shows and the hold keeps. */
 export interface CommsSessionOptions extends CommsHoldOptions {
 	/** Hand every progress line the receiver ingests to one listener. */
 	subscribeProgress?: (listener: ProgressListener) => () => void;
 	/** The most characters one streamed line keeps. */
 	previewChars: number;
+	/** Lines the tail shows and the hold keeps. */
+	waitLiveLines: number;
+	waitHistoryLines: number;
 }
 
 export class CommsSessionTools {

@@ -1,6 +1,8 @@
 """The sessions domain's control operations, validation and error projection."""
 
+import json
 import os
+import re
 import threading
 
 from ..wire import NO_DIR, error_reply
@@ -12,6 +14,8 @@ NAME_LIMIT = 200
 # The legacy daemon's handover wire limit, measured in characters.
 MESSAGE_LIMIT = 8192
 DIMENSION_LIMIT = 65535
+# A published activity is one display line: no control bytes, ever.
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class SessionOperations:
@@ -207,8 +211,13 @@ class SessionOperations:
         if aborted is True and (value != "idle" or
                                 origin not in (None, "settled")):
             raise ValueError("aborted only describes a settled idle state")
+        activity_present = "activity" in request
+        activity = self._activity(request.get("activity")) \
+            if activity_present else None
+        base = _optional_int(request.get("activityBase"), "activityBase")
         return self._project(self._service.state, _name(request), value,
-                             seq, pid, aborted, turn, origin)
+                             seq, pid, aborted, turn, origin, activity,
+                             activity_present, base)
 
     # -- conversations -----------------------------------------------------
 
@@ -285,6 +294,38 @@ class SessionOperations:
                 mode, "control shutdown%s" % _by(request)))
 
     # -- internals ---------------------------------------------------------
+
+    def _activity(self, value):
+        """The one activity shape a publisher may send, allowlisted.
+
+        A command preview is display, so it is rebuilt from the fields this
+        daemon knows and never carried through as sent: an unknown additive
+        field is dropped rather than stored, and the run and generation are
+        the daemon's to attribute, never the client's to claim.
+        """
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("activity must be an object or null")
+        identifier = value.get("id")
+        if isinstance(identifier, bool) or not isinstance(identifier, int) \
+                or identifier < 0:
+            raise ValueError("activity.id must be a nonnegative integer")
+        tool = value.get("tool")
+        if not isinstance(tool, str) or not tool.strip() or \
+                CONTROL.search(tool):
+            raise ValueError("activity.tool must be one line of text")
+        detail = value.get("detail")
+        if detail is not None and (not isinstance(detail, str) or
+                                   not detail.strip() or
+                                   CONTROL.search(detail)):
+            raise ValueError("activity.detail must be one line of text")
+        activity = {"id": identifier, "tool": tool.strip()}
+        if detail is not None:
+            activity["detail"] = detail.strip()
+        if len(json.dumps(activity)) > self._config.comms_payload_bytes:
+            raise ValueError("activity is larger than one payload")
+        return activity
 
     def _cols(self, request):
         return _dimension(request.get("cols"), self._config.default_cols)

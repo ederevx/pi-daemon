@@ -36,8 +36,11 @@ export class TicketClient {
 	 *  best-effort: never throws, cosmetic when the daemon is down. The
 	 *  publisher module owns the seq stamp, the abort flag and the
 	 *  stop-at-a-quit rule shared with the backgrounding extension. */
-	async setState(session: string, state: string,
-		aborted = false): Promise<void> {
+	async setState(session: string, state: string, aborted = false,
+		callId?: string): Promise<void> {
+		// A blocking wait names its own invocation before the state that
+		// reports it, so the record is never `waiting` without a reason.
+		RunStatePublisher.shared.setWaiting(state === "waiting", callId);
 		await RunStatePublisher.shared.publish(
 			(args) => this.piRc.exec(args),
 			session, state as RunState, aborted);

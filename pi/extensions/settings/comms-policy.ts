@@ -20,6 +20,9 @@ export interface CommsSettings {
 	enabled: boolean;
 	previewChars: number;
 	waitUpdateSeconds: number;
+	waitLiveLines: number;
+	waitHistoryLines: number;
+	activityArguments: boolean;
 	holdSeconds: number;
 	retryInitialSeconds: number;
 	retryMaxSeconds: number;
@@ -27,7 +30,8 @@ export interface CommsSettings {
 
 /** The keys the comms section itself owns. */
 export type CommsKey =
-	"enabled" | "previewChars" | "waitUpdateSeconds" | "holdSeconds"
+	"enabled" | "previewChars" | "waitUpdateSeconds" | "waitLiveLines"
+	| "waitHistoryLines" | "activityArguments" | "holdSeconds"
 	| "retryInitialSeconds" | "retryMaxSeconds";
 
 const COMMS_IDS = DAEMON_SETTINGS
@@ -41,7 +45,8 @@ export const COMMS_FLOORS = Object.freeze(
 	Object.fromEntries(COMMS_IDS
 		.filter((id) => declaration(id).floor !== undefined)
 		.map((id) => [id.slice("comms.".length), declaration(id).floor])),
-) as Record<Exclude<CommsKey, "enabled" | "holdSeconds">, number>;
+) as Record<Exclude<CommsKey, "enabled" | "activityArguments" | "holdSeconds">,
+	number>;
 
 /** The stored millisecond spellings each duration replaced. */
 export const COMMS_LEGACY = Object.freeze(
@@ -84,6 +89,9 @@ export class CommsPolicy {
 			enabled: value("enabled") as boolean,
 			previewChars: value("previewChars") as number,
 			waitUpdateSeconds: value("waitUpdateSeconds") as number,
+			waitLiveLines: value("waitLiveLines") as number,
+			waitHistoryLines: value("waitHistoryLines") as number,
+			activityArguments: value("activityArguments") as boolean,
 			holdSeconds: value("holdSeconds") as number,
 			retryInitialSeconds: value("retryInitialSeconds") as number,
 			retryMaxSeconds: value("retryMaxSeconds") as number,

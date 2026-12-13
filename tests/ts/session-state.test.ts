@@ -169,3 +169,110 @@ test("session-state: a constructed publisher is isolated", async () => {
 	await publisher().publish(exec, "pi-g", "busy");
 	assertEq(calls[0][4], "0", "its own counter, unstopped");
 });
+
+/** A daemon that answers a publication with the activity contract. */
+function answering(accepted: (seq: number) => boolean = () => true): {
+	calls: string[][];
+	exec: (args: string[]) => Promise<unknown>;
+} {
+	const calls: string[][] = [];
+	return {
+		calls,
+		exec: async (args: string[]) => {
+			calls.push(args);
+			const seq = Number(args[args.indexOf("--seq") + 1]);
+			return { code: 0, stdout: JSON.stringify({
+				activityVersion: 1, accepted: accepted(seq) }) };
+		},
+	};
+}
+
+/** Let a zero-length sample interval fire. */
+function settle(): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+/** One publisher whose activity samples are immediate. */
+function sampling(previewChars = 64): RunStatePublisher {
+	const writer = publisher();
+	writer.configureActivity({ previewChars, intervalMs: 0, arguments: true });
+	return writer;
+}
+
+test("session-state: a sample is fenced by the publication it belongs to", async () => {
+	const { calls, exec } = answering();
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	assertEq(calls[0].includes("--activity"), false,
+		"the first publish is coarse: the daemon has not answered yet");
+	writer.beginActivity("call-1", "bash", { command: "make" });
+	await settle();
+	const sample = calls[calls.length - 1];
+	assert(sample.includes("--activity"), "the sample names the tool");
+	assert(sample.includes("--activity-base"), "and the fence it belongs to");
+	const base = sample[sample.indexOf("--activity-base") + 1];
+	assertEq(base, calls[0][calls[0].indexOf("--seq") + 1],
+		"the fence is the accepted ordinary sequence");
+	assert(sample[sample.indexOf("--activity") + 1].includes("make"),
+		"the command rides along");
+});
+
+test("session-state: a daemon that does not answer never gets a sample", async () => {
+	const calls: string[][] = [];
+	const writer = sampling();
+	await writer.publish(async (args: string[]) => {
+		calls.push(args);
+	}, "pi-a", "busy");
+	writer.beginActivity("call-1", "bash", { command: "make" });
+	await settle();
+	assertEq(calls.length, 1, "no sample is launched");
+	assertEq(calls[0].includes("--activity"), false, "and nothing is named");
+});
+
+test("session-state: an ordinary publish carries the running command", async () => {
+	const { calls, exec } = answering();
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	writer.beginActivity("call-1", "read", { path: "a.ts" });
+	await writer.publish(exec, "pi-a", "busy");
+	const carried = calls[calls.length - 1];
+	assert(carried.includes("--activity"), "the publish names the tool");
+	assert(carried[carried.indexOf("--activity") + 1].includes("a.ts"),
+		"and its argument");
+	await settle();
+	assertEq(calls.length, 2, "the sample it consumed is not repeated");
+});
+
+test("session-state: an idle publish names no activity", async () => {
+	const { calls, exec } = answering();
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	writer.beginActivity("call-1", "bash", { command: "make" });
+	writer.resetActivity();
+	await writer.publish(exec, "pi-a", "idle", false, "settled");
+	const idle = calls[calls.length - 1];
+	assertEq(idle.includes("--activity"), false, "an idle names nothing running");
+});
+
+test("session-state: a settlement cancels a pending sample", async () => {
+	const { calls, exec } = answering();
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	writer.beginActivity("call-1", "bash", { command: "make" });
+	writer.resetActivity();
+	await settle();
+	assertEq(calls.length, 1, "no sample outlives the run it described");
+});
+
+test("session-state: a refused publish cannot become a fence", async () => {
+	const { calls, exec } = answering((seq) => seq === 0);
+	const writer = sampling();
+	await writer.publish(exec, "pi-a", "busy");
+	await writer.publish(exec, "pi-a", "busy");
+	writer.beginActivity("call-1", "bash", { command: "make" });
+	await settle();
+	const sample = calls[calls.length - 1];
+	assertEq(sample[sample.indexOf("--activity-base") + 1],
+		calls[0][calls[0].indexOf("--seq") + 1],
+		"the fence stays the accepted sequence");
+});

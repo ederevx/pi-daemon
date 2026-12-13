@@ -29,6 +29,13 @@ export class CommsSurface {
 			);
 			const commsLog = new CommsMessageLog(this.pi, commsPolicy.previewChars);
 			commsLog.registerRenderer(this.pi);
+			// What a hosted session reports about the tool it runs, and the
+			// cadence it samples it at, both come from the policy.
+			this.app.configureActivity({
+				previewChars: commsPolicy.previewChars,
+				intervalMs: commsPolicy.waitUpdateSeconds * 1000,
+				arguments: commsPolicy.activityArguments,
+			});
 			const commsAcks = new CommsAcknowledgements(commsCli, commsLog, this.pi);
 			const commsDelivery = new CommsDelivery(
 				commsCli, commsLog, this.pi, commsAcks,
@@ -36,12 +43,14 @@ export class CommsSurface {
 			new CommsTools(commsCli, commsLog, { acks: commsAcks })
 				.register(this.pi);
 			new CommsSessionTools(commsCli, {
-				setWaitState: (waiting) => {
-					void this.app.setState(waiting ? "waiting" : "busy");
+				setWaitState: (waiting, callId) => {
+					void this.app.setWaiting(waiting, callId);
 				},
 				// setInterval measures its delay in milliseconds.
 				waitUpdateMs: commsPolicy.waitUpdateSeconds * 1000,
 				previewChars: commsPolicy.previewChars,
+				waitLiveLines: commsPolicy.waitLiveLines,
+				waitHistoryLines: commsPolicy.waitHistoryLines,
 				subscribeProgress: (listener) =>
 					commsDelivery.subscribeProgress(listener),
 			}).register(this.pi);

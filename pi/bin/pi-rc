@@ -1345,6 +1345,9 @@ def cmd_state(args, client):
 	pid = None
 	turn = None
 	origin = None
+	activity_present = False
+	activity = None
+	activity_base = None
 	rest = []
 	i = 0
 	while i < len(args):
@@ -1381,6 +1384,29 @@ def cmd_state(args, client):
 			origin = args[i + 1]
 			i += 2
 			continue
+		# --activity names the tool the session runs: one JSON object, or
+		# `null` to clear it. An ordinary publication also carries it; a
+		# sample of one already published carries --activity-base instead,
+		# the accepted sequence it belongs to.
+		if args[i] == "--activity" and i + 1 < len(args):
+			if activity_present:
+				usage_error("--activity may be supplied once")
+			try:
+				activity = json.loads(args[i + 1])
+			except ValueError:
+				usage_error("--activity takes a JSON object or null")
+			if activity is not None and not isinstance(activity, dict):
+				usage_error("--activity takes a JSON object or null")
+			activity_present = True
+			i += 2
+			continue
+		if args[i] == "--activity-base" and i + 1 < len(args):
+			try:
+				activity_base = int(args[i + 1])
+			except ValueError:
+				usage_error("--activity-base takes an integer")
+			i += 2
+			continue
 		rest.append(args[i])
 		i += 1
 	if len(rest) != 2:
@@ -1407,9 +1433,21 @@ def cmd_state(args, client):
 		req["turn"] = turn
 	if origin is not None:
 		req["origin"] = origin
+	if activity_present:
+		req["activity"] = activity
+	if activity_base is not None:
+		req["activityBase"] = activity_base
 	resp = client.control(req)
 	if not resp.get("ok"):
 		die("state failed: %s" % resp.get("error"))
+	# A publisher learns from this one line whether the daemon serving it
+	# accepts an activity, so it samples only where that is answered: a
+	# daemon that does not know the contract says nothing here, and an
+	# interactive call stays silent.
+	if (seq is not None and turn is not None and pid is not None
+			and resp.get("activityVersion") == 1):
+		print(json.dumps({"activityVersion": 1,
+						  "accepted": bool(resp.get("accepted"))}))
 
 
 def cmd_run_state(args, client):

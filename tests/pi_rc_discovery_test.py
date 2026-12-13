@@ -495,3 +495,73 @@ def normal_all_reply():
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class StateCommandTests(unittest.TestCase):
+    """`pi-rc state` and the activity argument a publisher samples with."""
+
+    SEQUENCE = ("--seq", "5", "--turn", "1", "--pid", str(os.getpid()))
+
+    def publish(self, extra, answer=None):
+        client = mock.Mock()
+        client.control.return_value = answer if answer is not None else {
+            "ok": True, "accepted": True, "activityVersion": 1}
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            pi_rc.cmd_state(["pi-a", "busy", *self.SEQUENCE, *extra], client)
+        return client.control.call_args[0][0], stdout.getvalue()
+
+    def test_state_forwards_activity_as_an_object(self):
+        request, _out = self.publish(
+            ["--activity", '{"id": 7, "tool": "bash", "detail": "make ü"}'])
+        self.assertEqual(request["activity"],
+                         {"id": 7, "tool": "bash", "detail": "make ü"})
+
+    def test_state_forwards_an_explicit_clear(self):
+        request, _out = self.publish(["--activity", "null"])
+        self.assertIn("activity", request)
+        self.assertIsNone(request["activity"])
+
+    def test_state_without_activity_keeps_the_legacy_request(self):
+        request, out = self.publish([])
+        self.assertNotIn("activity", request)
+        self.assertNotIn("activityBase", request)
+        self.assertIn("activityVersion", out,
+                      "a stamped publish carries the receipt")
+
+    def test_an_unstamped_publish_prints_no_receipt(self):
+        client = mock.Mock()
+        client.control.return_value = {"ok": True, "accepted": True,
+                                       "activityVersion": 1}
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            pi_rc.cmd_state(["pi-a", "busy"], client)
+        self.assertEqual(stdout.getvalue(), "",
+                         "an interactive call stays silent")
+
+    def test_state_forwards_the_fence_of_a_sample(self):
+        request, _out = self.publish(
+            ["--activity", '{"id": 1, "tool": "read"}',
+             "--activity-base", "4"])
+        self.assertEqual(request["activityBase"], 4)
+
+    def test_state_rejects_malformed_activity_before_control(self):
+        client = mock.Mock()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                pi_rc.cmd_state(["pi-a", "busy", *self.SEQUENCE,
+                                 "--activity", "{oops"], client)
+        self.assertFalse(client.control.called, "nothing reached the daemon")
+
+    def test_state_reports_support_only_when_advertised(self):
+        _request, out = self.publish(
+            ["--activity", "null"],
+            answer={"ok": True, "accepted": True})
+        self.assertEqual(out, "",
+                         "a daemon without the contract says nothing")
+
+    def test_an_old_daemon_keeps_the_state_command_usable(self):
+        request, out = self.publish([], answer={"ok": True,
+                                                "accepted": True})
+        self.assertEqual(request["state"], "busy")
+        self.assertEqual(out, "")

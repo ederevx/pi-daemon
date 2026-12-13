@@ -245,6 +245,21 @@ class SessionWire:
             page["verdict"] = seal.get("verdict")
             page["signal"] = seal.get("signal")
             page["exit"] = seal.get("exit")
+        # Only the exact run this page answers may name what it is doing: a
+        # record keeps a completion beside a successor's live state, and a
+        # successor's command is not this run's evidence.
+        activity = snapshot.get("activity")
+        if (status == "ok" and not outcome and snapshot["hosted"] and
+                not snapshot["ended"] and
+                snapshot["state"] in ("busy", "waiting") and
+                snapshot["generation"] == plan["generation"] and
+                int(snapshot["run"]) == plan["targetRun"] and
+                isinstance(activity, dict) and
+                activity.get("generation") == plan["generation"] and
+                activity.get("run") == plan["targetRun"]):
+            page["activity"] = {field: activity[field]
+                                for field in ("id", "tool", "detail", "run")
+                                if field in activity}
         return page
 
     def _run_cursor(self, snapshot, target):
