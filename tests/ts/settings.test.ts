@@ -44,6 +44,7 @@ import {
 	CommsPolicy,
 	COMMS_FLOORS,
 } from "../../pi/extensions/settings/comms-policy.ts";
+import { deliveryFromSeconds } from "../../pi/extensions/comms/receiver.ts";
 import { SettingCodec } from "../../pi/extensions/settings/kit/codec.ts";
 import type { DaemonSettingsView } from "../../pi/extensions/settings/view.ts";
 import { default as factory } from "../../pi/extensions/daemon.ts";
@@ -1158,6 +1159,27 @@ test("settings: a value under the floor is refused, not clamped",
 			"Preview length (characters): enter a value of at least 12",
 			"the floor message names the unit-bearing label");
 		assert(!existsSync(join(dir, "settings.json")), "nothing persisted");
+	});
+});
+
+test("settings: the receiver's tuning arrives in milliseconds", async () => {
+	const dir = join(scratchDir(), "comms-units");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({
+		piDaemon: {
+			comms: {
+				holdSeconds: 45,
+				retryInitialSeconds: 2,
+				retryMaxSeconds: 30,
+			},
+		},
+	}) + "\n");
+	await withEnv({ ...ALL_ENV, PI_CODING_AGENT_DIR: dir }, () => {
+		const wired = deliveryFromSeconds(
+			new CommsPolicy(new SettingsStore()).settings());
+		assertEq(wired.holdMs, 45_000, "the hold reaches the loop in ms");
+		assertEq(wired.retryInitialMs, 2_000, "the first retry in ms");
+		assertEq(wired.retryMaxMs, 30_000, "the retry ceiling in ms");
 	});
 });
 

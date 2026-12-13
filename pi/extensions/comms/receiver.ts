@@ -24,6 +24,21 @@ export interface DeliveryPolicy {
 	retryMaxMs: number;
 }
 
+/** The declared tuning, in the milliseconds this loop and its holds measure
+ *  by. `setTimeout`, the backoff and `--timeout-ms` all take milliseconds,
+ *  while the settings declare whole seconds. */
+export function deliveryFromSeconds(settings: {
+	holdSeconds: number;
+	retryInitialSeconds: number;
+	retryMaxSeconds: number;
+}): DeliveryPolicy {
+	return {
+		holdMs: settings.holdSeconds * 1000,
+		retryInitialMs: settings.retryInitialSeconds * 1000,
+		retryMaxMs: settings.retryMaxSeconds * 1000,
+	};
+}
+
 export class CommsReceiver {
 	/** The loop's identity token; late outcomes of a stopped loop are
 	 *  discarded the moment their await returns. */

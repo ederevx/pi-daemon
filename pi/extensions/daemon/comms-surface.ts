@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { CommsCli } from "../comms/client.ts";
 import { CommsAcknowledgements } from "../comms/acknowledgements.ts";
 import { CommsDelivery } from "../comms/delivery.ts";
+import { deliveryFromSeconds } from "../comms/receiver.ts";
 import { CommsSessionTools } from "../comms/session-tools.ts";
 import { CommsMessageLog } from "../comms/message-log.ts";
 import { CommsTools } from "../comms/tools.ts";
@@ -30,11 +31,8 @@ export class CommsSurface {
 			commsLog.registerRenderer(this.pi);
 			const commsAcks = new CommsAcknowledgements(commsCli, commsLog, this.pi);
 			const commsDelivery = new CommsDelivery(
-				commsCli, commsLog, this.pi, commsAcks, {
-					holdMs: commsPolicy.holdMs,
-					retryInitialMs: commsPolicy.retryInitialMs,
-					retryMaxMs: commsPolicy.retryMaxMs,
-				});
+				commsCli, commsLog, this.pi, commsAcks,
+				deliveryFromSeconds(commsPolicy));
 			new CommsTools(commsCli, commsLog, { acks: commsAcks })
 				.register(this.pi);
 			new CommsSessionTools(commsCli, {
