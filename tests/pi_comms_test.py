@@ -143,6 +143,22 @@ class MailTests(unittest.TestCase):
         self.assertEqual(negative.returncode, 1, negative.stderr)
         self.assertIn("zero or more", negative.stderr)
 
+    def test_a_message_lifetime_is_whole_seconds(self):
+        held = self.fixture.run("send", "bob", "hello", "--ttl-seconds", "0",
+                                agent="alice")
+        self.assertEqual(held.returncode, 1, held.stderr)
+        self.assertIn("above zero", held.stderr)
+        fractional = self.fixture.run("send", "bob", "hello",
+                                      "--ttl-seconds=1.5", agent="alice")
+        self.assertEqual(fractional.returncode, 1, fractional.stderr)
+        self.assertEqual(fractional.stdout, "", "nothing was sent")
+
+    def test_the_socket_bound_is_whole_seconds(self):
+        fractional = self.fixture.run("--socket-timeout-seconds=1.5", "wait",
+                                      agent="bob")
+        self.assertEqual(fractional.returncode, 1, fractional.stderr)
+        self.assertIn("invalid int value", fractional.stderr)
+
     def test_replay_reads_a_page_from_a_cursor(self):
         self.send("first")
         self.send("second")

@@ -6,7 +6,7 @@
 # the listener through the service directory, binds one identity at
 # `rpc.hello`, and prints the service's answer unchanged:
 #
-#   pi-comms [--agent ID] [--endpoint FILE] [--timeout SEC]
+#   pi-comms [--agent ID] [--endpoint FILE] [--socket-timeout-seconds SEC]
 #            [--at NODE_ID] [--format json|text] <command> [args]
 #
 # `--at` runs the command where a configured peer is, as this agent, and
@@ -347,6 +347,10 @@ def _params_from(options, target=None):
             reference["nodeId"] = options.node
         params["to"] = reference
     if options.ttl is not None:
+        # The mailbox refuses a lifetime that is not above zero, so refuse it
+        # here, where the argument is still the caller's own mistake.
+        if options.ttl <= 0:
+            raise Declined("--ttl-seconds takes a lifetime above zero")
         params["ttlSeconds"] = options.ttl
     return params
 
@@ -599,8 +603,9 @@ def _parser():
     parser.add_argument("--endpoint", metavar="FILE",
                         help="the comms endpoint file (default: the "
                              "agent-comms descriptor)")
-    parser.add_argument("--timeout", type=float, default=5.0,
-                        metavar="SEC", help="the socket bound per request")
+    parser.add_argument("--socket-timeout-seconds", dest="timeout",
+                        type=int, default=5, metavar="SECONDS",
+                        help="the socket bound per request")
     parser.add_argument("--format", choices=("json", "text"), default="json")
     parser.add_argument("--at", metavar="NODE_ID",
                         help="run the command where that peer is (default: "
@@ -618,7 +623,8 @@ def _parser():
                          help="JSON payload text, or - for stdin")
         sub.add_argument("--text", help="a plain string payload")
         sub.add_argument("--kind", default="message", metavar="KIND")
-        sub.add_argument("--ttl", type=float, metavar="SEC")
+        sub.add_argument("--ttl-seconds", dest="ttl", type=int,
+                         metavar="SECONDS")
         sub.add_argument("--request-id", metavar="ID",
                          help="reuse this id to retry one send safely")
         return sub
