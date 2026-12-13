@@ -43,19 +43,19 @@ export class DaemonTasksTool {
 				"A command whose point is to wait - a `sleep` or a polling " +
 					"loop - is refused for submit too: submit real work and let " +
 					"its result steer in, or block with `daemon_tasks result " +
-					"<id> wait=<seconds>`.",
+					"<id> waitSeconds=<seconds>`.",
 			],
 			parameters: Type.Object({
 				action: StringEnum(["submit", "status", "result", "watch", "cancel", "remove", "list"] as const),
 				command: Type.Optional(Type.String({ description: "Shell command (submit)" })),
 				cwd: Type.Optional(Type.String({ description: "Working directory (submit; default session cwd)" })),
-				timeout: Type.Optional(Type.Number({ description: "Daemon-side timeout in seconds (submit)" })),
+				timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0, description: "Daemon-side timeout in whole seconds (submit)" })),
 				id: Type.Optional(Type.String({ description: "Ticket id (status/result/watch/cancel)" })),
 				ids: Type.Optional(Type.Array(Type.String(), {
 					maxItems: TicketIds.MAX,
 					description: "Ticket ids for a multi-ticket result/watch (up to 8; ids wins over id)",
 				})),
-				wait: Type.Optional(Type.Number({ description: "Seconds to actively wait for result (result; default 0)" })),
+				waitSeconds: Type.Optional(Type.Integer({ minimum: 0, description: "Whole seconds to actively wait for result (result; default 0)" })),
 			}),
 			execute: async (toolCallId, params, signal, onUpdate, ctx) =>
 				this.execute(toolCallId, params, signal, onUpdate, ctx),
@@ -115,7 +115,7 @@ export class DaemonTasksTool {
 				"a ticket whose point is to wait has no work for the " +
 				"daemon to own - submit real work and let its result " +
 				"steer in, or block with daemon_tasks result <id> " +
-				"wait=<seconds>.",
+				"waitSeconds=<seconds>.",
 			);
 		}
 		const id = await this.tasks.submit(
@@ -123,7 +123,7 @@ export class DaemonTasksTool {
 			params.cwd || ctx?.cwd || process.cwd(),
 			params.command,
 			{},
-			params.timeout,
+			params.timeoutSeconds,
 		);
 		return {
 			content: [{

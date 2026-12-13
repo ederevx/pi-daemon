@@ -137,7 +137,9 @@ export interface CommsSessionWaitParams {
 	/** The cursor `comms_input` or an earlier wait returned; its absence
 	 *  starts the wait now. */
 	cursor?: CommsSessionCursor;
-	timeoutMs?: number;
+	/** How long the whole call may run, in whole seconds; zero takes one
+	 *  observation. */
+	timeoutSeconds?: number;
 }
 
 /** How one wait ended: the caller's own early stop is `detached`. */

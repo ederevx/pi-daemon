@@ -383,10 +383,10 @@ sessions are never purged. Deleting a conversation is the GC's job.
   elapsed time and a cursor another call continues from.
   `cursor-expired` says the requested run's completion is no longer
   retained, so its outcome is unknown - the peer may still be running.
-  `timeoutMs` bounds the whole call and answers `timed-out` with what it
-  last saw; `0` takes exactly one observation. A caller abort or a queued
-  message answers `detached` and takes nothing from the run, which keeps
-  going either way. Only the observed run's own activity is ever shown: a
+  `timeoutSeconds` bounds the whole call, in seconds, and answers
+  `timed-out` with what it last saw; `0` takes exactly one observation. A
+  caller abort or a queued message answers `detached` and takes nothing from
+  the run, which keeps going either way. Only the observed run's own activity is ever shown: a
   successor run, a replacement generation or an older daemon that reports
   none supplies nothing.
 - **Progress mail** - a worker reports progress with the reserved payload

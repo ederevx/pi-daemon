@@ -90,10 +90,10 @@ export class CommsSessionWaitTool {
 					seq: Type.Integer({ minimum: 0 }),
 					targetRun: Type.Integer({ minimum: 1 }),
 				})),
-				timeoutMs: Type.Optional(Type.Integer({
+				timeoutSeconds: Type.Optional(Type.Integer({
 					minimum: 0,
-					description: "Bound the entire call. Zero takes one " +
-						"observation.",
+					description: "Bound the entire call, in whole seconds. " +
+						"Zero takes one observation.",
 				})),
 			}, { additionalProperties: false }),
 			annotations: { readOnlyHint: true, openWorldHint: true },
@@ -184,17 +184,26 @@ export class CommsSessionWaitTool {
 	): Promise<WaitEnd> {
 		let cursor = params.cursor;
 		let nodeId: string | undefined;
+		// The CLI's wire flag and the hold's own deadline take
+		// milliseconds; the call is bounded in seconds.
+		const budgetMs = params.timeoutSeconds === undefined
+			? undefined : params.timeoutSeconds * 1000;
 		// Zero is one observation, not a deadline that would cut it short.
-		const once = params.timeoutMs === 0;
-		let deadline = params.timeoutMs === undefined || once ? undefined
-			: hold.startedAt + params.timeoutMs;
+		const once = budgetMs === 0;
+		let deadline = budgetMs === undefined || once ? undefined
+			: hold.startedAt + budgetMs;
 		if (deadline !== undefined) hold.setDeadline(deadline);
 		for (;;) {
 			const timeoutMs = once ? 0
 				: deadline === undefined ? undefined
 					: Math.max(0, Math.round(deadline - performance.now()));
 			const outcome = await this.cli.run(CommsSessionWaitTool.NAME,
-				CommsArgv.sessionWait({ ...params, cursor, timeoutMs }),
+				CommsArgv.sessionWait({
+					node: params.node,
+					name: params.name,
+					cursor,
+					timeoutMs,
+				}),
 				{ signal });
 			if (hold.expired()) return { status: "timed-out", cursor, nodeId };
 			if (signal.aborted) return { status: "detached", cursor, nodeId };

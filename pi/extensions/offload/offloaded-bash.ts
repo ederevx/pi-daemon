@@ -46,7 +46,7 @@ export class OffloadedBash implements BashOperations {
 				`[pi-daemon] refused \`sleep\`: a handed-off command is already ` +
 				`daemon-owned, so its result is steered in automatically - keep ` +
 				`calling tools instead. To block for a ticket, call ` +
-				`daemon_tasks result <id> wait=<seconds> (daemon_tasks list ` +
+				`daemon_tasks result <id> waitSeconds=<seconds> (daemon_tasks list ` +
 				`finds the id).\n`));
 			return { exitCode: 1 };
 		}
@@ -92,7 +92,7 @@ export class OffloadedBash implements BashOperations {
 		onData(Buffer.from(
 			`[pi-daemon] ticket ${id} taken by the daemon; the result is ` +
 			`steered in automatically.\n` +
-			`Block with daemon_tasks result ${id} wait=<seconds>, or keep ` +
+			`Block with daemon_tasks result ${id} waitSeconds=<seconds>, or keep ` +
 			`calling commands.\n`));
 		return { exitCode: 0 };
 	};

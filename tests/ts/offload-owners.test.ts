@@ -216,7 +216,7 @@ test("offload owners: one delivery polls in 300s rounds, then steers", async () 
       "ticket-output": output("out"),
     });
     const answer = await host.run("daemon_tasks",
-      { action: "submit", command: "echo hi", timeout: 7 });
+      { action: "submit", command: "echo hi", timeoutSeconds: 7 });
     assertEq(answer.content[0].text,
       "ticket t-1 queued: echo hi\nThe result will be delivered automatically " +
       "when it finishes; daemon_tasks status/result t-1 checks or fetches it sooner.");
@@ -239,15 +239,15 @@ test("offload owners: one delivery polls in 300s rounds, then steers", async () 
 });
 
 test("offload owners: which calls silence an armed delivery", async () => {
-  const result = (wait: number) => (host: Host) =>
-    host.run("daemon_tasks", { action: "result", id: "t-1", wait });
+  const result = (waitSeconds: number) => (host: Host) =>
+    host.run("daemon_tasks", { action: "result", id: "t-1", waitSeconds });
   const cases: Array<[string, boolean, (host: Host) => Promise<unknown>, number]> = [
     ["shutdown", true, (h) => h.emit("session_shutdown", { reason: "reload" }), 0],
     ["cancel", true, (h) => h.run("daemon_tasks", { action: "cancel", id: "t-1" }), 0],
     ["an observed wait", true, result(5), 0],
     // A list hit is not a probe, so it leaves the delivery armed.
-    ["a listed wait=0", true, result(0), 1],
-    ["a probed wait=0", false, result(0), 0],
+    ["a listed waitSeconds=0", true, result(0), 1],
+    ["a probed waitSeconds=0", false, result(0), 0],
   ];
   for (const [name, listed, act, delivered] of cases) {
     let release = (_part: Part): void => {};
@@ -375,7 +375,7 @@ test("offload owners: an ambiguous submit adopts the newest match or refuses", a
     const adopted = await bash();
     assert(adopted.content[0].text.includes(
       "[pi-daemon] ticket t-3 taken by the daemon; the result is steered in " +
-      "automatically.\nBlock with daemon_tasks result t-3 wait=<seconds>, or keep " +
+      "automatically.\nBlock with daemon_tasks result t-3 waitSeconds=<seconds>, or keep " +
       "calling commands."), adopted.content[0].text);
     assertEq(adopted.details.toolCompletion.payload.ticket, "t-3");
     assertEq(host.named("ticket-list")[0].join(" "), "ticket-list h");

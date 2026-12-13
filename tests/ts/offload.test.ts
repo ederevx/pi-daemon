@@ -338,7 +338,7 @@ test("offload: daemon_tasks status/result/list/cancel/remove/reset", async () =>
   const status = await runTool<{ content: Array<{ text: string }> }>(tools, { action: "status", id: "t-1" });
   assertMatches(status.content[0].text, /ticket t-1/);
 
-  const result = await runTool<{ content: Array<{ text: string }> }>(tools, { action: "result", id: "t-1", wait: 1 });
+  const result = await runTool<{ content: Array<{ text: string }> }>(tools, { action: "result", id: "t-1", waitSeconds: 1 });
   assertMatches(result.content[0].text, /still running|ticket t-1/);
 
   const listed = await runTool<{ content: Array<{ text: string }> }>(tools, { action: "list" });
@@ -372,7 +372,7 @@ test("offload: result wait completes by active polling with live status", async 
   const updates: Array<{ content?: Array<{ text?: string }> }> = [];
   const result = await runToolIO<{ content: Array<{ text: string }> }>(
     tools,
-    { action: "result", id: "t-1", wait: 5 },
+    { action: "result", id: "t-1", waitSeconds: 5 },
     { onUpdate: (u) => updates.push(u as { content: Array<{ text?: string }> }) },
   );
   // The poll loop returned the finished ticket instead of the bound.
@@ -390,7 +390,7 @@ test("offload: a pre-aborted signal releases the result wait without blocking ro
   controller.abort();
   const result = await runToolIO<{ content: Array<{ text: string }> }>(
     tools,
-    { action: "result", id: "t-1", wait: 30 },
+    { action: "result", id: "t-1", waitSeconds: 30 },
     { signal: controller.signal },
   );
   assertMatches(result.content[0].text, /ended before ticket status/);
@@ -405,7 +405,7 @@ test("offload: a queued user message yields the result wait", async () => {
   const tools = pi.tools.get("daemon_tasks");
   const result = await runToolIO<{ content: Array<{ text: string }> }>(
     tools,
-    { action: "result", id: "t-1", wait: 30 },
+    { action: "result", id: "t-1", waitSeconds: 30 },
     { ctx: { hasPendingMessages: () => true } },
   );
   assertMatches(result.content[0].text, /ended before ticket status/);
@@ -479,7 +479,7 @@ test("offload: bash defers with a success claim and the watcher steers the resul
   // knows the result is steered in anyway.
   const claim = out.content?.[0]?.text ?? "";
   assertMatches(claim, /ticket t-1 taken by the daemon/);
-  assertMatches(claim, /daemon_tasks result t-1 wait=<seconds>/);
+  assertMatches(claim, /daemon_tasks result t-1 waitSeconds=<seconds>/);
   const submit = pi.execCalls.find((c) => c.args.includes("--timeout"));
   assert(submit !== undefined, "ticket-submit carries --timeout");
   const idx = submit!.args.indexOf("--timeout");
@@ -542,7 +542,7 @@ test("offload: a sleep command is refused before the daemon sees it", async () =
   assertEq(out.isError, true, "rendered as an error");
   const text = out.content?.[0]?.text ?? "";
   assertMatches(text, /refused `sleep`/);
-  assertMatches(text, /daemon_tasks result <id> wait=<seconds>/);
+  assertMatches(text, /daemon_tasks result <id> waitSeconds=<seconds>/);
   assertEq(pi.execCalls.length, 0, "the daemon never sees the sleep");
   assertEq(pi.sent.length, 0, "no ticket and no delivery watcher");
 });
@@ -797,7 +797,7 @@ test("offload: result ids returns on the first completion and cards the late tic
   await runTool(tools, { action: "submit", command: "echo one" });
   await runTool(tools, { action: "submit", command: "echo two" });
   const result = await runTool<{ content: Array<{ text: string }> }>(
-    tools, { action: "result", ids: ["t-1", "t-2"], wait: 5 },
+    tools, { action: "result", ids: ["t-1", "t-2"], waitSeconds: 5 },
   );
   pi.holdWait.delete("t-1");
   pi.holdWait.delete("t-2");
@@ -821,7 +821,7 @@ test("offload: a pre-aborted multi-id result does no blocking round", async () =
   const controller = new AbortController();
   controller.abort();
   const result = await runToolIO<{ content: Array<{ text: string }> }>(
-    tools, { action: "result", ids: ["t-1", "t-2"], wait: 30 },
+    tools, { action: "result", ids: ["t-1", "t-2"], waitSeconds: 30 },
     { signal: controller.signal },
   );
   assertMatches(result.content[0].text, /ended before ticket status/i);
@@ -835,7 +835,7 @@ test("offload: a queued message yields a multi-id result without blocking rounds
   pi.track("t-1", ["running"]);
   pi.track("t-2", ["running"]);
   const result = await runToolIO<{ content: Array<{ text: string }> }>(
-    tools, { action: "result", ids: ["t-1", "t-2"], wait: 30 },
+    tools, { action: "result", ids: ["t-1", "t-2"], waitSeconds: 30 },
     { ctx: { hasPendingMessages: () => true } },
   );
   assertMatches(result.content[0].text, /ended before ticket status/i);
@@ -852,7 +852,7 @@ test("offload: a cancelled single result wait reports status unavailable", async
   const controller = new AbortController();
   controller.abort();
   const result = await runToolIO<{ content: Array<{ text: string }> }>(
-    tools, { action: "result", id: "t-1", wait: 30 }, { signal: controller.signal },
+    tools, { action: "result", id: "t-1", waitSeconds: 30 }, { signal: controller.signal },
   );
   assertEq(result.content[0].text,
     "pi-daemon: the wait for t-1 ended before ticket status was available; " +
@@ -876,7 +876,7 @@ test("offload: a huge log stays within the per-tick read and snapshot bounds", a
     content: Array<{ text: string }>;
     details?: { statusUnavailable?: boolean };
   }>(
-    tools, { action: "result", id: "t-1", wait: 30 },
+    tools, { action: "result", id: "t-1", waitSeconds: 30 },
     {
       signal: controller.signal,
       onUpdate: (u) => {
@@ -934,7 +934,7 @@ test("offload: a deadline cancels a pending status request without a replacement
   const result = await runToolIO<{
     content: Array<{ text: string }>;
     details: { statusUnavailable?: boolean };
-  }>(tools, { action: "result", id: "t-1", wait: 0.2 }, {});
+  }>(tools, { action: "result", id: "t-1", waitSeconds: 1 }, {});
   assertEq(result.details.statusUnavailable, true,
     "the deadline reports status unavailable");
   const lists = pi.execCalls.filter(
@@ -967,7 +967,7 @@ test("offload: a UTF-8 character split across chunks renders intact", async () =
   pi.track("t-1", ["running", "done"]);
   pi.logs.set("t-1", Buffer.from("caf\u00e9\n", "utf8"));
   const updates: string[] = [];
-  await runToolIO(tools, { action: "result", id: "t-1", wait: 5 }, {
+  await runToolIO(tools, { action: "result", id: "t-1", waitSeconds: 5 }, {
     onUpdate: (u) =>
       updates.push((u as { content: Array<{ text: string }> }).content[0].text),
   });
@@ -1004,7 +1004,7 @@ test("offload: a failed final fetch re-arms delivery via unconsume", async () =>
   pi.append("t-1", "late-output");
   pi.failOutputOnce.add("t-1");
   await assertReject(
-    () => runTool(tools, { action: "result", id: "t-1", wait: 5 }),
+    () => runTool(tools, { action: "result", id: "t-1", waitSeconds: 5 }),
     "a failed output fetch rejects the single-ticket result",
   );
   await waitFor(
@@ -1019,13 +1019,13 @@ test("offload: ids wins over id, dedupes, and caps the fan-out", async () => {
   pi.track("t-1", ["done"]);
   pi.track("t-2", ["done"]);
   const result = await runTool<{ content: Array<{ text: string }> }>(
-    tools, { action: "result", id: "t-9", ids: ["t-1", "t-1", "t-2"], wait: 5 },
+    tools, { action: "result", id: "t-9", ids: ["t-1", "t-1", "t-2"], waitSeconds: 5 },
   );
   assertMatches(result.content[0].text, /ticket t-1 done/);
   assertMatches(result.content[0].text, /ticket t-2 done/);
   assert(!result.content[0].text.includes("t-9"), "ids wins over id");
   await assertReject(
-    () => runTool(tools, { action: "result", ids: ["t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9"], wait: 1 }),
+    () => runTool(tools, { action: "result", ids: ["t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9"], waitSeconds: 1 }),
     "more than eight ids is refused",
   );
   await assertReject(

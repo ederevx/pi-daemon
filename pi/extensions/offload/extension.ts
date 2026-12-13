@@ -79,7 +79,7 @@ export class OffloadExtension {
 					"ticket whose result is steered in automatically, so keep calling tools " +
 					"instead of sleeping or polling - a `sleep` call is refused; to block for " +
 					"a ticket before the next step, call daemon_tasks result <id> " +
-					"wait=<seconds>.",
+					"waitSeconds=<seconds>.",
 			],
 		});
 		completions.attach(bashTool);

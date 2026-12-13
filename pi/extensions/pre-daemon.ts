@@ -120,7 +120,7 @@ export class PreDaemonTool {
 			"- Delivered agent-comms mail arrives in this session by itself: the daemon's receiver holds the mailbox and wakes you with the message even while you work, and every sent or received message is logged in the conversation as it moves. The receiver is the mailbox's only consumer; there is no model-facing mailbox read.",
 			"- An agent-comms message you were given owes an acknowledgement reply FIRST, before anything else: comms_ack answers the sender and records the service acknowledgement. Ordinary tools stay blocked until it completes; declared prerequisite escapes remain reachable.",
 			"- Call pre_daemon once per session before daemon_tasks, daemon_gc_reap, any comms_* tool, or peers, and before bash when offloading is enabled. When offloading is disabled, bash runs locally without this prerequisite.",
-			"- Every bash call is already daemon-owned and non-blocking; pass the bash timeout to bound it daemon-side, and use daemon_tasks result <id> wait=<seconds> only to block for a result deliberately.",
+			"- Every bash call is already daemon-owned and non-blocking; pass the bash timeout to bound it daemon-side, and use daemon_tasks result <id> waitSeconds=<seconds> only to block for a result deliberately.",
 			"- A blocking result wait is interruptible and steerable: Escape or a queued message releases it; the ticket keeps running and still delivers on completion.",
 			"- Call daemon_gc_reap only when pi-daemon asks this idle detached session to reap, or when you are deliberately done.",
 			"- ssh from this session is for moving files only (scp, sftp, rsync); the remote-work guard refuses a remote shell or remote work.",

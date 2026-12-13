@@ -19,7 +19,7 @@ import { TicketRelease, type ToolAnswer } from "./ticket-release.ts";
 export interface WaitParams {
 	id?: string;
 	ids?: string[];
-	wait?: number;
+	waitSeconds?: number;
 }
 
 export interface WaitCall {
@@ -51,7 +51,7 @@ export class TicketWaits {
 	): Promise<ToolAnswer> {
 		const ids = TicketIds.of(params);
 		const release = new TicketRelease(this.tasks, ids);
-		const bound = mode === "all" ? Infinity : params.wait ?? 0;
+		const bound = mode === "all" ? Infinity : params.waitSeconds ?? 0;
 		const blocking = bound > 0;
 		if (blocking) this.tasks.setSessionState("waiting", call.toolCallId);
 		try {

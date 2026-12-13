@@ -314,7 +314,7 @@ test("comms_session_wait: an idle session that does nothing holds until the dead
 		scripted({ page: idle, exit: 3 }, { page: idle, exit: 3 }));
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait",
-			{ name: "pi-a", timeoutMs: 50 });
+			{ name: "pi-a", timeoutSeconds: 1 });
 		assert(!result.isError, "a wait that ran out is not an error");
 		assertEq(result.structuredContent.status, "timed-out", "timed out");
 		assert(result.structuredContent.cursor, "the cursor continues it");
@@ -468,7 +468,7 @@ test("comms_session_wait: zero takes exactly one observation", async () => {
 		{ ...scripted({ page: busy }), STUB_DELAY: "0.1" });
 	await withEnv(env, async () => {
 		const result = await call("comms_session_wait",
-			{ name: "pi-a", timeoutMs: 0 });
+			{ name: "pi-a", timeoutSeconds: 0 });
 		assertEq(recorded(env.STUB_LOG).length, 1, "one request, not a loop");
 		assertEq(result.structuredContent.status, "timed-out",
 			"a one-shot look is a timeout, never a settlement");

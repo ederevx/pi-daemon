@@ -7,10 +7,20 @@ import type {
 	CommsReachParams,
 	CommsReceiveParams,
 	CommsSendParams,
-	CommsSessionWaitParams,
+	CommsSessionCursor,
 	CommsSessionsParams,
 	CommsSpawnParams,
 } from "./protocol.ts";
+
+/** The CLI's own wait spelling: the service bounds its hold in
+ *  milliseconds, so a caller's whole seconds are converted to them here. */
+export interface CommsSessionWaitArgv {
+	name: string;
+	/** The node hosting the session. */
+	node?: string;
+	cursor?: CommsSessionCursor;
+	timeoutMs?: number;
+}
 
 /** The argv for each command, without the global `--format json` prefix. */
 export class CommsArgv {
@@ -99,7 +109,7 @@ export class CommsArgv {
 			`--text=${params.text}`];
 	}
 
-	static sessionWait(params: CommsSessionWaitParams): string[] {
+	static sessionWait(params: CommsSessionWaitArgv): string[] {
 		const argv = [...CommsArgv.at(params.node), "session", "wait",
 			params.name];
 		if (params.cursor !== undefined) {
