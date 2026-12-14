@@ -19,6 +19,7 @@ setup cannot leave scratch behind or hide the tree it did create.
 import os
 import shutil
 import signal
+import stat
 import tempfile
 import threading
 import time
@@ -46,6 +47,22 @@ def _signal_name(returncode):
 def _describe(error):
     """One problem, in the form the report shows it."""
     return "%s: %s" % (type(error).__name__, error)
+
+
+def _remove_read_only(function, path, exc_info):
+    """Retry removal of a Windows read-only regular file."""
+    error = exc_info[1]
+    if function is not os.unlink or not isinstance(error, PermissionError) \
+            or getattr(error, "winerror", None) != 5:
+        raise error
+    status = os.lstat(path)
+    attributes = status.st_file_attributes
+    if not stat.S_ISREG(status.st_mode) \
+            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT \
+            or not attributes & stat.FILE_ATTRIBUTE_READONLY:
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
 
 
 class Process:
@@ -200,7 +217,10 @@ class Process:
         if os.path.islink(directory):
             raise ValueError("refusing to remove a link: %s" % (directory,))
         try:
-            shutil.rmtree(path)
+            if os.name == "nt":
+                shutil.rmtree(path, onerror=_remove_read_only)
+            else:
+                shutil.rmtree(path)
         except BaseException:
             with self._lock:
                 self._allocations.add(path)

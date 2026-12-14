@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -602,6 +603,19 @@ class ContainmentTest(PoolFixture):
             with self.assertRaises(PermissionError):
                 one.cleanup(outcome)
         self.assertTrue(os.path.isdir(outcome.scratch_path))
+        one.cleanup(outcome)
+        self.assertFalse(os.path.exists(outcome.scratch_path))
+
+    @unittest.skipUnless(os.name == "nt", "the read-only attribute is Windows-only")
+    def test_cleanup_removes_read_only_file(self):
+        one = self.runner()
+        outcome = one.execute(self.job(0, "file", "import sys; sys.exit(0)"))
+        target = os.path.join(outcome.scratch_path, "read-only")
+        with open(target, "w") as handle:
+            handle.write("")
+        os.chmod(target, stat.S_IREAD)
+        self.assertTrue(
+            os.lstat(target).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
         one.cleanup(outcome)
         self.assertFalse(os.path.exists(outcome.scratch_path))
 
