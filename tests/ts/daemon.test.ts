@@ -1080,9 +1080,10 @@ test("daemon: daemon_gc_reap acknowledges and shuts the session down", async () 
       const ack = pi.execCalls.find((call) =>
         call.args.includes("gc-reap-ack"));
       assert(ack !== undefined, "tool answered the daemon's offer");
-      assertEq(ack.args[1], "gctool",
+      assertEq(ack.args[ack.args.length - 2], "gctool",
         "ack uses the short hosted session name");
-      assertEq(ack.args[2], "tool-1", "ack echoes the offer id");
+      assertEq(ack.args[ack.args.length - 1], "tool-1",
+        "ack echoes the offer id");
     });
   });
 });

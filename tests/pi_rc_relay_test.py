@@ -407,6 +407,8 @@ class PosixTerminalPresentationTest(unittest.TestCase):
     """The POSIX seam writes the presentation to the local tty, bounded."""
 
     def setUp(self):
+        if sys.platform == "win32":
+            self.skipTest("POSIX terminal presentation is unavailable on Windows")
         if not hasattr(os, "openpty"):
             self.skipTest("blocked: the platform has no pty")
         self.master, self.slave = os.openpty()
