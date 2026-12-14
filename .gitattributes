@@ -1,3 +1,5 @@
 /tests/kit/** -text
 /tests/kit.sha256 -text
 /pi/extensions/settings/kit/** -text
+*.sh text eol=lf
+/pi/bin/pi-wrapper text eol=lf
