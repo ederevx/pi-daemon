@@ -108,8 +108,10 @@
 #                                       (attached and busy sessions stay; the
 #                                       automatic reaper only ever asks)
 #   pi-rc transcript-gc                 what the retention window would
-#                                       delete now, one JSON object per
-#                                       line (nothing is removed)
+#                                       delete now (backed conversations,
+#                                       plus every aged /resume entry when
+#                                       transcriptGcUnbacked is on), one JSON
+#                                       object per line (nothing is removed)
 #   pi-rc transcript-gc --apply <file>  delete exactly the reviewed
 #                                       candidates, rechecking each one at
 #                                       its removal

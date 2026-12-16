@@ -124,9 +124,13 @@ class ServiceConfig:
     gc_idle_hours: float = _declared_float("gc_idle_hours")
     transcript_gc_automatic: bool = _declared_bool("transcript_gc_automatic")
     # The operator's acceptance that the timer, not a review, deletes the
-    # aged conversations this daemon hosted. It never widens which ones:
-    # a conversation no stopped record backs stays untouched.
+    # aged conversations this daemon hosted. It never widens which ones;
+    # transcript_gc_unbacked does.
     transcript_gc_exclusive: bool = _declared_bool("transcript_gc_exclusive")
+    # The operator's declaration that pi's /resume store is the daemon's to
+    # clean: a conversation no stopped record backs becomes a candidate too.
+    # It never schedules a sweep; the two flags above still own the timer.
+    transcript_gc_unbacked: bool = _declared_bool("transcript_gc_unbacked")
     transcript_gc_interval: float = 3600.0
     transcript_gc_batch: int = 32
     comms_message_ttl: float = 120.0

@@ -247,6 +247,21 @@ class RetentionTest(unittest.TestCase):
         service.start()
         return service
 
+    def unbacked(self, **overrides):
+        """A daemon whose own store backs nothing, declared to clean pi's
+        /resume entries too; the fixture's record is another daemon's."""
+        store = SessionStore(os.path.join(self.root, "unbacked.json"),
+                             os.path.join(self.root, "unbacked-runs"),
+                             self.settings).load()
+        service = TranscriptService(
+            ServiceConfig(transcript_gc_unbacked=True, **overrides),
+            self.root, store.live_files, lambda name: None, None,
+            store.stopped_holder, store.collect_unheld, store.prune_records,
+            store.held_files)
+        service.start()
+        self.addCleanup(service.stop)
+        return store, service
+
     def back(self, name, file=None):
         """A stopped record backing a conversation: the daemon's evidence
         that it owns the file it would delete."""
@@ -345,6 +360,135 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(retention.apply(review, self.NOW)["deleted"], [])
         self.assertEqual(retention.sweep(self.NOW)["deleted"], [])
         self.assertTrue(os.path.isfile(self.file))
+
+    def test_a_declared_unbacked_sweep_takes_a_resume_conversation(self):
+        self.require_removal()
+        self.aged(168)
+        sidecar = self.file + ".idx"
+        with open(sidecar, "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        _store, service = self.unbacked()
+        wire = os.path.join("--home-wire--", "wire.jsonl")
+        review = service.retention().preview(self.NOW)
+        self.assertEqual(self.paths(review), [wire])
+        self.assertEqual(service.retention().apply(review, self.NOW)["deleted"],
+                         [wire])
+        self.assertFalse(os.path.exists(self.file))
+        self.assertFalse(os.path.exists(sidecar))
+        self.assertIsNotNone(self.store.get("pi-wire"))
+        fresh = conversation(self.root, "fresh")
+        stamp = self.NOW * 10 ** 9 - 168 * self.HOUR_NS + 1
+        os.utime(fresh, ns=(stamp, stamp))
+        self.assertEqual(service.retention().preview(self.NOW), [])
+
+    def test_the_unbacked_declaration_keeps_a_held_conversation(self):
+        self.require_removal()
+        self.aged(400)
+        store, service = self.unbacked()
+        review = service.retention().preview(self.NOW)
+        store.reserve("pi-live", "/home/wire", ["pi"], 80, 24, {},
+                      self.file, [], {})
+        self.assertEqual(service.retention().preview(self.NOW), [])
+        self.assertEqual(service.retention().apply(review, self.NOW)["deleted"],
+                         [])
+        self.assertTrue(os.path.isfile(self.file))
+
+    def test_the_unbacked_declaration_keeps_an_unsealed_runs_conversation(self):
+        self.require_removal()
+        self.aged(400)
+        store, service = self.unbacked()
+        record, _created = store.reserve(
+            "pi-live", "/home/wire", ["pi"], 80, 24, {}, self.file, [], {})
+        store.publish("pi-live", "busy")
+        store.recover("i-2", skip=[record.id])
+        self.assertEqual(service.retention().sweep(self.NOW)["deleted"], [])
+        self.assertTrue(os.path.isfile(self.file))
+
+    def test_a_launch_still_choosing_holds_every_unbacked_conversation(self):
+        self.require_removal()
+        self.aged(400)
+        store, service = self.unbacked()
+        review = service.retention().preview(self.NOW)
+        store.reserve("pi-pick", "/home/wire", ["pi", "--resume"], 80, 24,
+                      {}, None, [], {})
+        self.assertEqual(service.retention().apply(review, self.NOW)["deleted"],
+                         [])
+        self.assertTrue(os.path.isfile(self.file))
+
+    def test_the_unbacked_declaration_keeps_linked_conversations(self):
+        self.require_removal()
+        slug = os.path.join(self.root, "--home-wire--")
+        twin = os.path.join(slug, "twin.jsonl")
+        os.link(self.file, twin)
+        self.aged(400)
+        _store, service = self.unbacked()
+        self.assertEqual(service.retention().preview(self.NOW), [])
+        os.unlink(twin)
+        alias = os.path.join(slug, "alias.jsonl")
+        with open(alias, "w", encoding="utf-8") as handle:
+            handle.write(HEADER)
+            handle.writelines(ENTRIES)
+        os.utime(alias, ns=(self.NOW * 10 ** 9 - 400 * self.HOUR_NS,) * 2)
+        directory = os.path.join(self.root, "--alias--")
+        os.mkdir(directory)
+        inside = os.path.join(directory, "nested.jsonl")
+        with open(inside, "w", encoding="utf-8") as handle:
+            handle.write(HEADER)
+            handle.writelines(ENTRIES)
+        os.utime(inside, ns=(self.NOW * 10 ** 9 - 400 * self.HOUR_NS,) * 2)
+        real = os.path.islink
+
+        def linked(path):
+            if os.path.abspath(path) in (alias, directory):
+                return True
+            return real(path)
+
+        with mock.patch("os.path.islink", side_effect=linked):
+            self.assertEqual(
+                self.paths(service.retention().preview(self.NOW)),
+                [os.path.join("--home-wire--", "wire.jsonl")])
+
+    def test_a_zero_window_keeps_unbacked_conversations(self):
+        self.require_removal()
+        self.aged(1000)
+        _store, service = self.unbacked()
+        review = service.retention().preview(self.NOW)
+        _other, zero = self.unbacked(gc_idle_hours=0.0)
+        self.assertEqual(zero.retention().preview(self.NOW), [])
+        self.assertEqual(zero.retention().apply(review, self.NOW)["deleted"],
+                         [])
+        self.assertTrue(os.path.isfile(self.file))
+
+    def test_the_unbacked_declaration_never_arms_the_timer(self):
+        for overrides in ({"transcript_gc_unbacked": True},
+                          {"transcript_gc_unbacked": True,
+                           "transcript_gc_automatic": True},
+                          {"transcript_gc_unbacked": True,
+                           "transcript_gc_exclusive": True}):
+            service = self.serve(**overrides)
+            try:
+                self.assertEqual(service.retention()._interval, 0)
+            finally:
+                service.stop()
+        _store, armed = self.unbacked(transcript_gc_automatic=True,
+                                      transcript_gc_exclusive=True)
+        self.assertGreater(armed.retention()._interval, 0)
+        self.require_removal()
+        self.aged(400)
+        self.assertEqual(
+            armed.retention().sweep(self.NOW)["deleted"],
+            [os.path.join("--home-wire--", "wire.jsonl")])
+
+    def test_the_unbacked_declaration_still_prunes_a_backed_record(self):
+        self.require_removal()
+        self.aged(200)
+        service = self.serve(transcript_gc_unbacked=True)
+        self.addCleanup(service.stop)
+        review = service.retention().preview(self.NOW)
+        self.assertEqual(len(review), 1)
+        self.assertEqual(service.retention().apply(review, self.NOW)["deleted"],
+                         [os.path.join("--home-wire--", "wire.jsonl")])
+        self.assertEqual(self.store.snapshot(include_stopped=True), [])
 
     def test_a_declared_root_still_keeps_a_live_conversation(self):
         self.aged(1000)

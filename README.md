@@ -228,11 +228,12 @@ with the built-in default as the fallback.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it, together with those records; a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
+| `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it (or, with `transcriptGcUnbacked`, when none does), together with those records; otherwise a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
 | `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
 | `mailboxIdleSeconds` | `86400` | How long an empty mailbox may go unused before it is retired, unless something on the host holds its identity. |
 | `transcriptGcAutomatic` | `false` | With `transcriptGcExclusive`, sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`; alone it does nothing. |
-| `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates: one no stopped record backs is left to its owner. |
+| `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates; `transcriptGcUnbacked` does. |
+| `transcriptGcUnbacked` | `false` | Also treat pi's /resume entries no stopped record backs (interactive pi, `/fork`) as candidates, under the same window, holds and link checks. It schedules nothing. A conversation another process (interactive pi, another daemon) keeps open without writing within the window is taken. |
 | `reloadSignalGraceSeconds` | `2` | Wait for an in-session reload signal before typing `/reload`. |
 | `comms.enabled` | `true` | The agent-comms receiver, delivery and acknowledgement gate. |
 | `comms.previewChars` | `96` | Length of the collapsed one-line message preview; at least `12`. |
@@ -260,6 +261,7 @@ source applies.
 | `reloadSignalGraceSeconds` | `PI_DAEMON_RELOAD_GRACE`, `PI_PTYD_RELOAD_SIGNAL_GRACE` |
 | `transcriptGcAutomatic` | `PI_DAEMON_TRANSCRIPT_GC_AUTOMATIC` |
 | `transcriptGcExclusive` | `PI_DAEMON_TRANSCRIPT_GC_EXCLUSIVE` |
+| `transcriptGcUnbacked` | `PI_DAEMON_TRANSCRIPT_GC_UNBACKED` |
 | `offload.enabled` | `PI_OFFLOAD` (any value but `off` enables) |
 | `remoteGuard.enabled` | `PI_REMOTE_GUARD` (any value but `off` enables) |
 | `delegation.enabled` | `PI_DELEGATION_GATE` (any value but `off` enables) |
@@ -268,7 +270,7 @@ source applies.
 
 Flags take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` in any case, or
 a JSON boolean. Numbers are whole, non-negative decimals. The daemon service
-reads its nine rows from the same declarations the dock uses; the service's
+reads its seven rows from the same declarations the dock uses; the service's
 own `settings.json` `daemon` section no longer sets them.
 
 The remote-work guard keeps `ssh` for file transfer only: a remote
@@ -330,9 +332,9 @@ because the timer is the intended owner of the sweep and what keeps it safe
 is that it judges every file again at its removal. The batch bound counts the
 deletions a pass makes, so a file that cannot be taken holds no other back;
 it only ever considers a conversation a
-stopped record still backs, so one this daemon never hosted is left to
-its owner, and `transcriptGcExclusive` is what lets the timer rather
-than a review delete those candidates. A platform without descriptor-relative
+stopped record still backs unless `transcriptGcUnbacked` extends it to
+every /resume entry in the store, and `transcriptGcExclusive` is what lets
+the timer rather than a review delete those candidates. A platform without descriptor-relative
 removal never deletes at all, and a file the sweep refuses to take keeps its
 newest backing record past the window. `pi-rc transcript-gc` prints what the
 window would take and `pi-rc transcript-gc --apply <file>` deletes

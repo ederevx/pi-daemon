@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The service resolves the nine daemon rows from the shared declaration."""
+"""The service resolves the daemon rows from the shared declaration."""
 
 import contextlib
 import io

@@ -145,11 +145,13 @@ class ConfigTests(unittest.TestCase):
                   encoding="utf-8") as handle:
             json.dump({"piDaemon": {"gcIdleHours": 12,
                                     "reloadSignalGraceSeconds": 7,
-                                    "transcriptGcExclusive": True}}, handle)
+                                    "transcriptGcExclusive": True,
+                                    "transcriptGcUnbacked": True}}, handle)
         loaded = ServiceConfig.load(environ={"PI_CODING_AGENT_DIR": agent})
         self.assertEqual(loaded.gc_idle_hours, 12.0)
         self.assertEqual(loaded.reload_grace, 7.0)
         self.assertIs(loaded.transcript_gc_exclusive, True)
+        self.assertIs(loaded.transcript_gc_unbacked, True)
         pinned = ServiceConfig.load(environ={
             "PI_CODING_AGENT_DIR": agent,
             "PI_DAEMON_GC_IDLE_HOURS": "3",

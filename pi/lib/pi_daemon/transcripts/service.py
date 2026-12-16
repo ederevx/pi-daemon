@@ -42,7 +42,8 @@ class TranscriptService:
             self._config.gc_idle_hours,
             batch=self._config.transcript_gc_batch,
             interval=self._config.transcript_gc_interval
-            if self._automatic() else 0.0)
+            if self._automatic() else 0.0,
+            unbacked=self._config.transcript_gc_unbacked)
         self._retention.start()
 
     def stop(self):
@@ -74,7 +75,7 @@ class TranscriptService:
         conversations this daemon hosted in a store interactive pi also
         writes, so a file a stopped record backs and no live run holds may
         be aged out without a review. They never widen which conversations
-        are candidates: one this daemon never hosted is not its artifact.
+        are candidates; `transcript_gc_unbacked` alone does.
         """
         return bool(self._root and self._config.transcript_gc_automatic
                     and self._config.transcript_gc_exclusive)

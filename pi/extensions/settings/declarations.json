@@ -131,6 +131,21 @@
       }
     },
     {
+      "id": "transcriptGcUnbacked",
+      "label": "Clean up /resume conversations",
+      "description": "Let cleanup also take aged conversations no stopped record backs, such as interactive pi or /fork ones; it does not schedule cleanup",
+      "kind": "flag",
+      "default": false,
+      "env": [
+        {
+          "name": "PI_DAEMON_TRANSCRIPT_GC_UNBACKED"
+        }
+      ],
+      "service": {
+        "field": "transcript_gc_unbacked"
+      }
+    },
+    {
       "id": "comms.enabled",
       "label": "Communications enabled",
       "description": "Off disables the receiver, delivery and the acknowledgement gate",

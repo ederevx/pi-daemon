@@ -19,6 +19,9 @@
       "transcriptGcExclusive": {
         "value": false
       },
+      "transcriptGcUnbacked": {
+        "value": false
+      },
       "comms.previewChars": {
         "value": 96
       }
@@ -414,6 +417,21 @@
     "expect": {
       "gcIdleHours": {
         "value": 168
+      }
+    }
+  },
+  {
+    "name": "unbacked variable",
+    "env": {
+      "PI_DAEMON_TRANSCRIPT_GC_UNBACKED": "yes"
+    },
+    "stored": {
+      "transcriptGcUnbacked": false
+    },
+    "expect": {
+      "transcriptGcUnbacked": {
+        "value": true,
+        "pinnedBy": "PI_DAEMON_TRANSCRIPT_GC_UNBACKED"
       }
     }
   }

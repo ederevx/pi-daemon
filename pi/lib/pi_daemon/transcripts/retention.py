@@ -1,10 +1,11 @@
 """Age-based conversation retention: which conversations outlive the window.
 
 A conversation is a file and nothing else here: one that a stopped record
-backs, whose window has passed, and that no run holds is deleted, together
-with the legacy sidecar an older release kept for it and the records it
-backed. Age is the file's own modification time, the one clock a stopped
-conversation still moves.
+backs (or any, when the operator declares unbacked conversations the
+daemon's), whose window has passed, and that no run holds is deleted,
+together with the legacy sidecar an older release kept for it and the
+records it backed. Age is the file's own modification time, the one clock a
+stopped conversation still moves.
 """
 
 import os
@@ -23,12 +24,15 @@ class TranscriptRetention:
     A sweep is the same decision applied to a bounded, oldest-first batch, so
     an unattended daemon never empties a store nobody reviewed, and a zero
     window disables deletion rather than expiring everything. Only a
-    conversation a stopped record still backs is a candidate: a file the
-    daemon never hosted is left for its owner to account for.
+    conversation a stopped record still backs is a candidate unless the
+    operator declares the unbacked ones, pi's /resume entries, the daemon's
+    to clean; otherwise a file the daemon never hosted is left for its owner
+    to account for.
     """
 
     def __init__(self, files, catalog, root, live_files, collect,
-                 prune_records, owns, hours, batch=32, interval=0.0):
+                 prune_records, owns, hours, batch=32, interval=0.0,
+                 unbacked=False):
         self._files = files
         self._catalog = catalog
         self._root = root
@@ -39,6 +43,7 @@ class TranscriptRetention:
         self._hours = float(hours)
         self._batch = max(1, int(batch))
         self._interval = float(interval)
+        self._unbacked = bool(unbacked)
         self._stopping = threading.Event()
 
     # -- the schedule ------------------------------------------------------
@@ -144,7 +149,7 @@ class TranscriptRetention:
         if not _removable(stamp) or not _past(stamp, now_ns, self._window_ns()):
             return None
         header = self._catalog.header(file)
-        if not _session_header(header) or not self._owns(file):
+        if not _session_header(header) or not self._eligible(file):
             return None
         return {"path": self._relative(file),
                 "sessionId": header["id"],
@@ -204,7 +209,7 @@ class TranscriptRetention:
             if not _removable(stamp) \
                     or not _past(stamp, now_ns, self._window_ns()) \
                     or not _matches(stamp, entry) \
-                    or not self._owns(file):
+                    or not self._eligible(file):
                 return []
             try:
                 os.unlink(name, dir_fd=directory)
@@ -217,6 +222,12 @@ class TranscriptRetention:
 
     def _window_ns(self):
         return int(self._hours * SECONDS_PER_HOUR * 1e9)
+
+    def _eligible(self, file):
+        """A conversation a stopped record backs, or, once the operator has
+        declared pi's /resume store the daemon's to clean, any conversation:
+        the hold, the link count and the window still decide."""
+        return self._unbacked or bool(self._owns(file))
 
     def _within(self, file):
         """A candidate is a conversation the daemon serves and may delete:
