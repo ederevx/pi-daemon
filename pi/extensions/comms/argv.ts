@@ -60,6 +60,7 @@ export class CommsArgv {
 	static spawn(params: CommsSpawnParams): string[] {
 		const argv = [...CommsArgv.at(params.node), "spawn"];
 		argv.push(`--agent-id=${params.agentId}`);
+		argv.push(`--name=${params.name}`);
 		if (params.requestId) argv.push(`--request-id=${params.requestId}`);
 		if (params.task !== undefined) argv.push(`--task=${params.task}`);
 		argv.push(params.dir);

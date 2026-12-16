@@ -121,7 +121,7 @@ through it.
 pi-comms --agent me node               # identity and what the service answers
 pi-comms --agent me send reviewer --text "the rebuild branch is green"
 pi-comms --agent me wait --timeout-seconds 600   # the next mail for me
-pi-comms --agent me spawn --task "audit the gate" /work/repo
+pi-comms --agent me spawn --name gate-audit --task "audit the gate" /work/repo
 ```
 
 `spawn` takes a directory and either a command (`spawn [opts] DIR --
@@ -129,7 +129,9 @@ ARGV...`) or one `--task`, which opens a fresh `pi` on that task as
 literal text: the task follows `--`, so option-like and file-like words
 stay prompt text (a task that itself starts with `@` is sent with one
 leading space, so pi reads it as text and not as a file), and the child
-reads its own provider, model and thinking level.
+reads its own provider, model and thinking level. `--name` is required:
+it names the daemon session and, for a pi launch (a `--task`, or a
+command starting with `pi`), pi's own session name shown in `/resume`.
 
 Each received envelope is also recorded on the session branch as a
 custom entry (`pi-agent-comms-log`), whole and once per message id, so a

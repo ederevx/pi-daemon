@@ -36,8 +36,8 @@ export class CommsSpawnTool {
 			description:
 				"Launch another agent through the pi-daemon's comms launcher: " +
 				"a directory and either the argv to run there or one `task` for " +
-				"a fresh `pi`, under the agent id that names the session it " +
-				"launches, and a caller-chosen request id so a lost answer " +
+				"a fresh `pi`, under the agent id it binds and a required session " +
+				"name, and a caller-chosen request id so a lost answer " +
 				"retries instead of launching twice. Use it to run the " +
 				"parallel units of one large task in separate sessions, " +
 				"coordinated by comms_send, comms_ack and comms_session_wait. It " +
@@ -49,7 +49,11 @@ export class CommsSpawnTool {
 			parameters: Type.Object({
 				agentId: Type.String({
 					minLength: 1,
-					description: "The name the launched session and its agent bind.",
+					description: "The identity the launched agent binds: the unit id when delegated.",
+				}),
+				name: Type.String({
+					minLength: 1,
+					description: "A short title for the launched session, shown in /resume and comms_sessions.",
 				}),
 				requestId: Type.Optional(Type.String({
 					description: "Reuse this id to retry one launch safely.",
@@ -81,8 +85,13 @@ export class CommsSpawnTool {
 	): Promise<CommsToolResult> {
 		if (typeof params.agentId !== "string" || !params.agentId.trim()) {
 			return CommsToolOutput.refusal(
-				"comms_spawn names the session it launches: pass the agent id " +
-				"the unit was given.");
+				"comms_spawn binds the launched agent: pass the agent id the " +
+				"unit was given.");
+		}
+		if (typeof params.name !== "string" || !params.name.trim()) {
+			return CommsToolOutput.refusal(
+				"comms_spawn names the session it launches: pass a short " +
+				"title in name.");
 		}
 		// One task means one of them: an empty argv is not a command, so it
 		// leaves `task` alone rather than reaching the CLI as a conflict.

@@ -651,9 +651,11 @@ never loses mail that a disconnected notification queue dropped.
 
 `spawn` delegates the process to the sessions domain; comms owns the
 spawn record with the child's identity, its parent provenance and the
-launch correlation ID. It takes `{requestId, agentId?, name?, dir, argv,
-cols?, rows?, env?, envOnce?}` and answers `{status, spawnId,
-requestId, agent, parent, session, created, reason?}`. The ledger record
+launch correlation ID. It takes `{requestId, agentId?, name, dir, argv |
+task, cols?, rows?, env?, envOnce?}` and answers `{status, spawnId,
+requestId, agent, parent, session, created, reason?}`. `name` is required
+and is passed to a pi launch as `--name`; the child's comms identity is
+`agentId`, never the session name. The ledger record
 is written before the mailbox is reserved and the process started, so a
 retry with the same `requestId` and the same body replays the recorded
 verdict while a different body is `request-conflict`. The record never

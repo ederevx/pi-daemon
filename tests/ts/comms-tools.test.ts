@@ -233,20 +233,22 @@ test("comms_ack: positional ids, no mail recorded, and only the ack's own escape
 	});
 });
 
-test("comms_spawn: agent id, request id, absolute directory, then argv", async () => {
+test("comms_spawn: agent id, session name, request id, absolute directory, then argv", async () => {
 	const env = invocation({ status: "spawned", requestId: "r3" });
 	await withEnv(env, async () => {
 		const result = await call("comms_spawn", {
-			agentId: "aid", requestId: "r3", dir: "sub", argv: ["pi", "--version"],
+			agentId: "aid", name: "audit", requestId: "r3", dir: "sub",
+			argv: ["pi", "--version"],
 		});
 		assert(!result.isError, "not an error");
 		const argv = recorded(env.STUB_LOG)[0];
 		assertEq(argv.slice(0, 5).join(" "),
 			"--format json --agent pi-test spawn", "prefix");
 		assertEq(argv[5], "--agent-id=aid", "agent id");
-		assertEq(argv[6], "--request-id=r3", "request id");
-		assertEq(argv[7], join(scratchDir(), "sub"), "resolved directory");
-		assertEq(argv.slice(8).join(" "), "-- pi --version", "argv after --");
+		assertEq(argv[6], "--name=audit", "session name");
+		assertEq(argv[7], "--request-id=r3", "request id");
+		assertEq(argv[8], join(scratchDir(), "sub"), "resolved directory");
+		assertEq(argv.slice(9).join(" "), "-- pi --version", "argv after --");
 		assertEq(result.details.requestId, "r3", "the id is returned");
 	});
 });
@@ -255,27 +257,44 @@ test("comms_spawn: a generated request id is returned so a retry reuses it", asy
 	const env = invocation({ status: "spawned" });
 	await withEnv(env, async () => {
 		const result = await call("comms_spawn", {
-			agentId: "gen", dir: "sub", argv: ["pi", "--version"],
+			agentId: "gen", name: "generated", dir: "sub",
+			argv: ["pi", "--version"],
 		});
 		assert(!result.isError, "not an error");
 		const id = result.details.requestId;
 		assert(typeof id === "string" && id.length > 0, "an id is returned");
 		const argv = recorded(env.STUB_LOG)[0];
-		assertEq(argv[5], "--agent-id=gen", "the name it was given");
-		assertEq(argv[6], `--request-id=${id}`, "the returned id is the one sent");
+		assertEq(argv[5], "--agent-id=gen", "the identity it was given");
+		assertEq(argv[6], "--name=generated", "the name it was given");
+		assertEq(argv[7], `--request-id=${id}`, "the returned id is the one sent");
 	});
 });
 
-test("comms_spawn: a launch without a name is refused before any CLI runs", async () => {
+test("comms_spawn: a launch without an agent id is refused before any CLI runs", async () => {
 	const env = invocation({ status: "spawned" });
 	await withEnv(env, async () => {
 		for (const agentId of [undefined, "", "  "]) {
 			const result = await call("comms_spawn", {
-				agentId, dir: "sub", task: "audit this",
+				agentId, name: "audit", dir: "sub", task: "audit this",
 			});
 			assertEq(result.isError, true, `${JSON.stringify(agentId)} is a refusal`);
+			assert(result.content[0].text.includes("binds the launched agent"),
+				"the refusal says the agent is bound");
+		}
+		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
+	});
+});
+
+test("comms_spawn: a launch without a session name is refused before any CLI runs", async () => {
+	const env = invocation({ status: "spawned" });
+	await withEnv(env, async () => {
+		for (const name of [undefined, "", "  "]) {
+			const result = await call("comms_spawn", {
+				agentId: "one", name, dir: "sub", task: "audit this",
+			});
+			assertEq(result.isError, true, `${JSON.stringify(name)} is a refusal`);
 			assert(result.content[0].text.includes("names the session it launches"),
-				"the refusal says a launch is named");
+				"the refusal says the launch is named");
 		}
 		assertEq(recorded(env.STUB_LOG).length, 0, "the CLI never ran");
 	});
@@ -285,13 +304,14 @@ test("comms_spawn: one task is sent as --task before the directory, with no argv
 	const env = invocation({ status: "spawned" });
 	await withEnv(env, async () => {
 		const result = await call("comms_spawn", {
-			agentId: "one", dir: "sub", task: "audit this", requestId: "r5",
+			agentId: "one", name: "one", dir: "sub", task: "audit this",
+			requestId: "r5",
 		});
 		assert(!result.isError, "not an error");
 		const argv = recorded(env.STUB_LOG)[0];
 		assertEq(argv.slice(6).join(" "),
-			`--request-id=r5 --task=audit this ${join(scratchDir(), "sub")}`,
-			"the task, then the directory, and no argv");
+			`--name=one --request-id=r5 --task=audit this ${join(scratchDir(), "sub")}`,
+			"the name, the task, then the directory, and no argv");
 	});
 });
 
@@ -299,8 +319,8 @@ test("comms_spawn: an argv and a task together are refused before any CLI runs",
 	const env = invocation({ status: "spawned" });
 	await withEnv(env, async () => {
 		for (const params of [
-			{ agentId: "one", dir: "sub", argv: ["pi"], task: "audit this" },
-			{ agentId: "one", dir: "sub" },
+			{ agentId: "one", name: "one", dir: "sub", argv: ["pi"], task: "audit this" },
+			{ agentId: "one", name: "one", dir: "sub" },
 		]) {
 			const result = await call("comms_spawn", params);
 			assertEq(result.isError, true, "is an error");
@@ -315,13 +335,13 @@ test("comms_spawn: an empty argv is no command, so a task is still one task", as
 	const env = invocation({ status: "spawned" });
 	await withEnv(env, async () => {
 		const result = await call("comms_spawn", {
-			agentId: "one", dir: "sub", argv: [], task: "audit this",
+			agentId: "one", name: "one", dir: "sub", argv: [], task: "audit this",
 			requestId: "r6",
 		});
 		assert(!result.isError, "not an error");
 		const argv = recorded(env.STUB_LOG)[0];
 		assertEq(argv.slice(6).join(" "),
-			`--request-id=r6 --task=audit this ${join(scratchDir(), "sub")}`,
+			`--name=one --request-id=r6 --task=audit this ${join(scratchDir(), "sub")}`,
 			"the task reached the CLI and no empty argv followed it");
 	});
 });
@@ -330,13 +350,13 @@ test("comms_spawn: a launch nobody can confirm still returns the request id", as
 	const env = invocation({ status: "unknown" }, 7, "the connection closed");
 	await withEnv(env, async () => {
 		const result = await call("comms_spawn", {
-			agentId: "one", dir: "sub", task: "audit this",
+			agentId: "one", name: "one", dir: "sub", task: "audit this",
 		});
 		assertEq(result.isError, true, "is an error");
 		const id = result.details.requestId;
 		assert(typeof id === "string" && id.length > 0,
 			"the id is returned so a retry reuses it");
-		assertEq(recorded(env.STUB_LOG)[0][6], `--request-id=${id}`,
+		assertEq(recorded(env.STUB_LOG)[0][7], `--request-id=${id}`,
 			"the returned id is the one it sent");
 	});
 });
@@ -473,9 +493,9 @@ test("argv: --at precedes the command, so the whole one runs there", () => {
 	assertEq(CommsArgv.ack({ node: "peer", messageIds: ["m1"] }).join(" "),
 		"--at=peer ack m1", "an ack runs there");
 	assertEq(CommsArgv.spawn({
-		agentId: "one", node: "peer", dir: "/srv", task: "t",
+		agentId: "one", name: "n", node: "peer", dir: "/srv", task: "t",
 	}).join(" "),
-		"--at=peer spawn --agent-id=one --task=t /srv", "a launch runs there");
+		"--at=peer spawn --agent-id=one --name=n --task=t /srv", "a launch runs there");
 });
 
 test("argv: send keeps its recipient node separate from where it runs", () => {
@@ -490,16 +510,17 @@ test("comms_spawn: a remote launch takes the directory verbatim", async () => {
 	const env = invocation({ status: "spawned", requestId: "r4" });
 	await withEnv(env, async () => {
 		const result = await call("comms_spawn", {
-			agentId: "one", requestId: "r4", dir: "/srv/work", task: "do it",
-			node: "peer",
+			agentId: "one", name: "one", requestId: "r4", dir: "/srv/work",
+			task: "do it", node: "peer",
 		});
 		assert(!result.isError, "not an error");
 		const argv = recorded(env.STUB_LOG)[0];
 		assertEq(argv.slice(0, 6).join(" "),
 			"--format json --agent pi-test --at=peer spawn", "prefix");
 		assertEq(argv[6], "--agent-id=one", "agent id");
-		assertEq(argv[7], "--request-id=r4", "request id");
-		assertEq(argv[9], "/srv/work",
+		assertEq(argv[7], "--name=one", "session name");
+		assertEq(argv[8], "--request-id=r4", "request id");
+		assertEq(argv[10], "/srv/work",
 			"the destination's own path, not one resolved here");
 	});
 });

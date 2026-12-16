@@ -443,9 +443,7 @@ class CommsService:
                     self._mailboxes.owns(agent_id):
                 raise CommsError(BAD_REQUEST)
             agent = {"nodeId": self._node_id, "agentId": agent_id}
-            name = spec.get("name") or agent_id
-            check = dict(spec, name=name)
-            verdict = self._launcher.check(check)
+            verdict = self._launcher.check(spec)
             if not verdict["ok"]:
                 raise CommsError(verdict["reason"])
             launch = verdict["spec"]
@@ -468,8 +466,11 @@ class CommsService:
             launch["env"] = dict(launch["env"] or {},
                                  **self._identity_env(sender, agent,
                                                       record["spawnId"]))
+            # The run records the identity it was launched under from its
+            # one-shot env; without it the session name would stand in.
             launch["env_once"] = dict(launch["env_once"] or {},
-                                      **self._endpoint_env())
+                                      **self._endpoint_env(),
+                                      **{ENV_AGENT_ID: agent_id})
             try:
                 outcome = self._launcher.launch(launch)
             except (CommsError, ValueError):

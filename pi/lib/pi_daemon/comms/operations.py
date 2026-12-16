@@ -286,9 +286,8 @@ class CommsOperations:
                 raise RpcError(INVALID_PARAMS, "agentId must be a short name")
             if agent_id == sender["agentId"]:
                 raise RpcError(INVALID_PARAMS, "an agent cannot spawn itself")
-        if spec["name"] is not None and (not isinstance(spec["name"], str) or
-                                         not spec["name"]):
-            raise RpcError(INVALID_PARAMS, "name must be a string")
+        if not isinstance(spec["name"], str) or not spec["name"].strip():
+            raise RpcError(INVALID_PARAMS, "name is required")
         if not isinstance(spec["dir"], str) or not spec["dir"]:
             raise RpcError(INVALID_PARAMS, "dir is required")
         argv = spec["argv"]

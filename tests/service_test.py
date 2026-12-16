@@ -1058,7 +1058,7 @@ class CommsSpawnTests(unittest.TestCase):
         service = self.app._comms
         # The default child outlives the assertions: `sessions` lists live
         # runs, so a child that exits first is a race, not a result.
-        spec = {"agentId": "kid", "name": None, "dir": self.scratch,
+        spec = {"agentId": "kid", "name": "kid", "dir": self.scratch,
                 "argv": [sys.executable, "-c",
                          "import time; time.sleep(30)"],
                 "cols": None, "rows": None, "env": None, "envOnce": None}
@@ -1085,11 +1085,12 @@ class CommsSpawnTests(unittest.TestCase):
         script = ("import os, json, time\n"
                   "open(%r, 'w').write(json.dumps(dict(os.environ)))\n"
                   "time.sleep(30)\n" % report)
-        result = self.spawn(argv=[sys.executable, "-c", script],
+        result = self.spawn(name="worker", argv=[sys.executable, "-c", script],
                             envOnce={"PI_TEST_ONCE": "once"})
         self.assertEqual(result["status"], "spawned")
+        self.assertEqual(result["session"], {"name": "worker"})
         child = self.app._sessions.sessions()
-        self.assertEqual([view["name"] for view in child], ["kid"])
+        self.assertEqual([view["name"] for view in child], ["worker"])
         deadline = time.monotonic() + 10.0
         while not os.path.exists(report) and time.monotonic() < deadline:
             time.sleep(0.02)

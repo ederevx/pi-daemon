@@ -1118,12 +1118,16 @@ class StubLauncher:
     def __init__(self):
         self.launched = []
         self.reason = None
+        self.checked = None
 
     def check(self, spec):
         """The launcher contract: a normalised launch spec, or a refusal."""
-        name = (spec.get("name") or spec.get("agentId")).strip()
+        self.checked = dict(spec)
+        name = spec["name"]
+        if not isinstance(name, str) or not name.strip():
+            return {"ok": False, "reason": "invalid-session"}
         return {"ok": True, "spec": {
-            "name": name, "dir": spec.get("dir"),
+            "name": name.strip(), "dir": spec.get("dir"),
             "argv": list(spec.get("argv") or []),
             "cols": spec.get("cols"), "rows": spec.get("rows"),
             "env": dict(spec.get("env") or {}),
@@ -1603,7 +1607,7 @@ class SpawnServiceTests(unittest.TestCase):
                                     self.ledger, self.launcher)
         self.service.serve_at("127.0.0.1", 1234)
         self.sender = {"nodeId": "local", "agentId": "parent"}
-        self.spec = {"agentId": "kid", "name": None, "dir": self.base,
+        self.spec = {"agentId": "kid", "name": "kid", "dir": self.base,
                      "argv": ["/bin/true"], "cols": None, "rows": None,
                      "env": None, "envOnce": None}
 
@@ -1692,6 +1696,13 @@ class SpawnServiceTests(unittest.TestCase):
         self.assertEqual(self.launcher.launched[0]["name"], "worker")
         self.assertEqual(self._spawn(agentId="kid2", name=" worker ")
                          ["session"], {"name": "worker"})
+
+    def test_a_nameless_spawn_reaches_the_launcher_without_a_fallback(self):
+        with self.assertRaises(CommsError) as caught:
+            self._spawn(agentId="kid", name=None)
+        self.assertEqual(caught.exception.code, "invalid-session")
+        self.assertIsNone(self.launcher.checked["name"])
+        self.assertEqual(self.launcher.launched, [])
 
     def test_a_caller_one_shot_environment_reaches_the_launch(self):
         self._spawn(envOnce={"TERM": "xterm"})

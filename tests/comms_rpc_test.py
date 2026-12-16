@@ -893,7 +893,8 @@ class SpawnTests(SocketCase):
 
     def spawn(self, client, **params):
         request = {"requestId": "r1", "dir": self.harness.base,
-                   "argv": ["/bin/true"], "agentId": "kid"}
+                   "argv": ["/bin/true"], "agentId": "kid",
+                   "name": "kid"}
         request.update(params)
         return client.call("comms.spawn", request)
 
@@ -912,10 +913,11 @@ class SpawnTests(SocketCase):
 
     def test_the_child_is_told_where_it_came_from(self):
         client = self.harness.client("a")
-        result = self.spawn(client)["result"]
+        result = self.spawn(client, name="worker")["result"]
         launched = self.harness.sessions.starts[0]
-        self.assertEqual(launched["name"], "kid")
+        self.assertEqual(launched["name"], "worker")
         self.assertEqual(launched["env"]["PI_COMMS_AGENT_ID"], "kid")
+        self.assertEqual(launched["env_once"]["PI_COMMS_AGENT_ID"], "kid")
         self.assertEqual(launched["env"]["PI_COMMS_NODE_ID"], NODE)
         self.assertEqual(launched["env"]["PI_COMMS_PARENT_AGENT_ID"], "a")
         self.assertEqual(launched["env"]["PI_COMMS_SPAWN_ID"],
@@ -924,7 +926,16 @@ class SpawnTests(SocketCase):
         self.assertEqual(launched["env_once"]["PI_COMMS_HOST"], host)
         self.assertEqual(launched["env_once"]["PI_COMMS_PORT"], str(port))
 
-    def test_a_spawn_defaults_its_session_name_to_the_agent(self):
+    def test_a_nameless_spawn_is_refused(self):
+        client = self.harness.client("a")
+        for name in (None, "", "  "):
+            answer = self.spawn(client, name=name)
+            self.assertEqual(answer["error"]["code"], INVALID_PARAMS)
+            self.assertEqual(answer["error"]["message"], "name is required")
+        self.assertEqual(self.harness.sessions.starts, [])
+        self.assertFalse(self.harness.store.exists("kid"))
+
+    def test_a_spawn_without_an_agent_id_is_still_named(self):
         client = self.harness.client("a")
         self.spawn(client, agentId=None, name="worker")
         result = self.harness.sessions.starts[0]
@@ -951,7 +962,21 @@ class SpawnTests(SocketCase):
         answer = self.spawn(client, argv=None, task="audit this report")
         self.assertNotIn("error", answer)
         launched = self.harness.sessions.starts[0]["argv"]
-        self.assertEqual(launched[-3:], ["pi", "--", "audit this report"])
+        self.assertEqual(launched[-5:],
+                         ["pi", "--name", "kid", "--", "audit this report"])
+
+    def test_a_pi_argv_opens_under_the_session_name(self):
+        client = self.harness.client("a")
+        answer = self.spawn(client, argv=["pi", "--version"])
+        self.assertNotIn("error", answer)
+        launched = self.harness.sessions.starts[0]["argv"]
+        self.assertEqual(launched[-4:], ["pi", "--name", "kid", "--version"])
+
+    def test_a_foreign_argv_runs_as_given(self):
+        client = self.harness.client("a")
+        answer = self.spawn(client)
+        self.assertNotIn("error", answer)
+        self.assertEqual(self.harness.sessions.starts[0]["argv"], ["/bin/true"])
 
     def test_a_task_retry_starts_once_and_a_changed_task_is_refused(self):
         client = self.harness.client("a")
@@ -1374,7 +1399,8 @@ class PeerWireTests(SocketCase):
         proxy = self.agent_peer().greeting["result"]["mailbox"]["agentId"]
         answer = self.harness.client("a").call(
             "comms.spawn", {"requestId": "r1", "dir": self.harness.base,
-                            "argv": ["/bin/true"], "agentId": proxy})
+                            "argv": ["/bin/true"], "agentId": proxy,
+                            "name": "kid"})
         # The launch never starts: the reservation, not the look before it,
         # is what refuses an id a peer's mailbox is keeping here.
         self.assertEqual(answer["error"]["code"], INVALID_PARAMS)
@@ -1470,7 +1496,8 @@ class PeerWireTests(SocketCase):
         self.configure()
         peer = self.agent_peer()
         request = {"requestId": "s1", "dir": self.harness.base,
-                   "argv": ["/bin/true"], "agentId": "kid"}
+                   "argv": ["/bin/true"], "agentId": "kid",
+                   "name": "kid"}
         answer = peer.result("comms.spawn", request)
         self.assertEqual(answer["status"], "spawned")
         self.assertEqual(answer["agent"], {"nodeId": NODE, "agentId": "kid"})
@@ -1526,7 +1553,8 @@ class PeerWireTests(SocketCase):
         proxy = self.agent_peer().greeting["result"]["mailbox"]["agentId"]
         answer = self.harness.client("op").call(
             "comms.spawn", {"requestId": "s1", "dir": self.harness.base,
-                            "argv": ["/bin/true"], "agentId": proxy})
+                            "argv": ["/bin/true"], "agentId": proxy,
+                            "name": "kid"})
         self.assertEqual(answer["error"]["code"], INVALID_PARAMS)
 
 
@@ -1613,7 +1641,7 @@ class ForwardTests(unittest.TestCase):
 
     def test_a_forwarded_spawn_launches_once_at_the_destination(self):
         params = {"requestId": "s1", "dir": self.destination.base,
-                  "task": "write the report"}
+                  "task": "write the report", "name": "writer"}
         first = self.result("comms.spawn", params)
         self.assertEqual(first["status"], "spawned")
         self.assertEqual(first["agent"]["nodeId"], self.DEST)
@@ -1702,15 +1730,15 @@ class LauncherTaskTests(unittest.TestCase):
     def test_a_task_opens_one_fresh_pi_on_it_as_literal_text(self):
         verdict = self._check(task="audit this")
         self.assertTrue(verdict["ok"])
-        self.assertEqual(verdict["spec"]["argv"][-3:],
-                         ["pi", "--", "audit this"])
+        self.assertEqual(verdict["spec"]["argv"][-5:],
+                         ["pi", "--name", "kid", "--", "audit this"])
 
     def test_an_option_like_task_stays_text(self):
         # pi parses its words as options, so `--` is what keeps a task that
         # starts like one from being read as one.
         verdict = self._check(task="--help")
-        self.assertEqual(verdict["spec"]["argv"][-3:],
-                         ["pi", "--", "--help"])
+        self.assertEqual(verdict["spec"]["argv"][-5:],
+                         ["pi", "--name", "kid", "--", "--help"])
 
     def test_a_task_naming_a_file_stays_text(self):
         # pi reads a leading `@` as a file even after `--`.

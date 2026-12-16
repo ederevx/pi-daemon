@@ -58,13 +58,14 @@ class SessionLauncher:
         The task goes in as pi's positional prompt after `--`, so the
         child opens its own conversation and reads the task as text; its
         provider, model and thinking level are its own configuration, not
-        this caller's.
+        this caller's. Either way a pi launch opens under the session's
+        name.
         """
         task = request.get("task")
         if task is None:
-            return _argv(request)
+            return self._command.fresh(_argv(request), request["name"])
         if request.get("argv") is not None:
             raise ValueError("a launch takes an argv or a task, never both")
         if not isinstance(task, str) or not task.strip() or "\x00" in task:
             raise ValueError("a task must be a non-empty string")
-        return self._command.task(task)
+        return self._command.task(task, request["name"])

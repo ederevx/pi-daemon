@@ -401,7 +401,7 @@ class LaunchTests(unittest.TestCase):
     def test_spawn_launches_an_agent_and_reports_its_identity(self):
         directory = tempfile.mkdtemp(dir=SCRATCH)
         completed = self.fixture.run(
-            "spawn", "--agent-id", "kid", directory, "--",
+            "spawn", "--name", "kid", "--agent-id", "kid", directory, "--",
             sys.executable, "-c", "pass")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result = output(completed)
@@ -411,22 +411,30 @@ class LaunchTests(unittest.TestCase):
     def test_a_spawn_takes_an_argv_or_a_task_never_both(self):
         directory = tempfile.mkdtemp(dir=SCRATCH)
         completed = self.fixture.run(
-            "spawn", "--task", "audit this", directory, "--",
-            sys.executable, "-c", "pass")
+            "spawn", "--name", "kid", "--task", "audit this", directory,
+            "--", sys.executable, "-c", "pass")
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertIn("never both", completed.stderr)
 
     def test_a_spawn_needs_a_command_or_a_task(self):
         directory = tempfile.mkdtemp(dir=SCRATCH)
-        completed = self.fixture.run("spawn", directory)
+        completed = self.fixture.run("spawn", "--name", "kid", directory)
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertIn("--task TEXT", completed.stderr)
+
+    def test_a_spawn_needs_a_name(self):
+        directory = tempfile.mkdtemp(dir=SCRATCH)
+        completed = self.fixture.run(
+            "spawn", "--agent-id", "kid", directory, "--",
+            sys.executable, "-c", "pass")
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertIn("--name", completed.stderr)
 
     def test_a_service_without_a_launcher_answers_method_not_found(self):
         bare = BareComms().start()
         try:
-            completed = bare.run("spawn", "--agent-id", "kid", SCRATCH, "--",
-                                 sys.executable, "-c", "pass")
+            completed = bare.run("spawn", "--name", "kid", "--agent-id", "kid",
+                                 SCRATCH, "--", sys.executable, "-c", "pass")
             self.assertEqual(completed.returncode, 5, completed.stderr)
             self.assertIn("-32601", completed.stderr)
         finally:
@@ -624,7 +632,8 @@ class RouteTests(unittest.TestCase):
                  ("replay", ("--all",), "comms.replay"),
                  ("wait", ("--timeout-ms=1",), "comms.wait"),
                  ("ack", ("m1",), "comms.ack"),
-                 ("spawn", ("--task=t", SCRATCH), "comms.spawn"),
+                 ("spawn", ("--name", "t", "--task=t", SCRATCH),
+                  "comms.spawn"),
                  ("peer", ("list",), "comms.peer.list"))
         for verb, extra, method in cases:
             server = RecordingServer()
@@ -686,14 +695,15 @@ class TaskTransportTests(unittest.TestCase):
             # Option-like, file-like and multi-line text is still one task.
             text = "--help\n@notes.txt and -p stay text"
             completed = subprocess.run(
-                [sys.executable, CLI, "spawn", "--request-id", "r1",
-                 f"--task={text}", base],
+                [sys.executable, CLI, "spawn", "--name", "t",
+                 "--request-id", "r1", f"--task={text}", base],
                 capture_output=True, text=True, timeout=60,
                 env=environment)
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertEqual(len(server.requests), 1)
             request = server.requests[0]
             self.assertEqual(request["task"], text)
+            self.assertEqual(request["name"], "t")
             self.assertNotIn("argv", request)
             self.assertEqual(request["requestId"], "r1")
         finally:

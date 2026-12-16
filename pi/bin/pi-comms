@@ -35,7 +35,7 @@
 #   session wait NAME [--cursor JSON] [--timeout-seconds SEC]
 #                                         hold until the session moves, then
 #                                         report what it did
-#   spawn [--agent-id ID] [--name NAME] [--env K=V]... DIR -- ARGV...
+#   spawn --name NAME [--agent-id ID] [--env K=V]... DIR -- ARGV...
 #         [--task TEXT]
 #                                         launch another agent; every
 #                                         option comes before DIR, and
@@ -437,6 +437,8 @@ def _run_ack(command, options):
 
 
 def _run_spawn(command, options):
+    if not (options.name or "").strip():
+        raise Declined("spawn needs --name: the launched session's name")
     argv = list(options.argv or [])
     if argv and argv[0] == "--":
         argv = argv[1:]

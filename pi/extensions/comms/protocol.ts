@@ -65,8 +65,10 @@ export interface CommsAckParams {
 /** `comms_spawn`: launch another agent through the daemon's launcher, on
  *  an explicit argv or on one task inside a fresh `pi`. */
 export interface CommsSpawnParams {
-	/** The name the launched session and its agent bind. */
+	/** The mailbox identity the launched agent binds. */
 	agentId: string;
+	/** The session's name: what /resume, the title and comms_sessions show. */
+	name: string;
 	requestId?: string;
 	dir: string;
 	argv?: string[];
