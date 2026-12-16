@@ -130,8 +130,10 @@ literal text: the task follows `--`, so option-like and file-like words
 stay prompt text (a task that itself starts with `@` is sent with one
 leading space, so pi reads it as text and not as a file), and the child
 reads its own provider, model and thinking level. `--name` is required:
-it names the daemon session and, for a pi launch (a `--task`, or a
-command starting with `pi`), pi's own session name shown in `/resume`.
+it names the daemon session. A pi launch is not passed `--name`; pi
+titles the conversation from its first user message, so a `--task`
+launch shows the spawn message as its title and a `pi` command shows its
+first prompt.
 
 Each received envelope is also recorded on the session branch as a
 custom entry (`pi-agent-comms-log`), whole and once per message id, so a

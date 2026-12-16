@@ -1897,13 +1897,11 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(command.fresh([])[-1], "pi")
         self.assertEqual(command.fresh(["pi", "--x"])[-1], "--x")
         self.assertIn("pi", command.fresh(["pi", "--x"]))
-        self.assertEqual(command.task("x", "t")[-4:],
-                         ["--name", "t", "--", "x"])
-        self.assertEqual(command.fresh(["pi", "-c"], "t")[-3:],
-                         ["--name", "t", "-c"])
-        self.assertEqual(command.fresh(["/bin/true"], "t"),
-                         ["/bin/true"])
+        self.assertEqual(command.task("x")[-3:], ["pi", "--", "x"])
+        self.assertNotIn("--name", command.task("x"))
+        self.assertEqual(command.fresh(["/bin/true"]), ["/bin/true"])
         self.assertEqual(command.fresh(None), command.fresh([]))
+        self.assertNotIn("--name", command.fresh(["pi", "-c"]))
         hosted, durable = command.resume("/conv.jsonl", message="carry on")
         self.assertIn("/conv.jsonl", hosted)
         self.assertIn("carry on", hosted)

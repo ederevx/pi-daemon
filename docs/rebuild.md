@@ -654,7 +654,9 @@ spawn record with the child's identity, its parent provenance and the
 launch correlation ID. It takes `{requestId, agentId?, name, dir, argv |
 task, cols?, rows?, env?, envOnce?}` and answers `{status, spawnId,
 requestId, agent, parent, session, created, reason?}`. `name` is required
-and is passed to a pi launch as `--name`; the child's comms identity is
+and names the daemon session; a pi launch is not passed `--name`, so its
+title follows pi's default of the first user message, which for a
+`--task` launch is the spawn message. The child's comms identity is
 `agentId`, never the session name. The ledger record
 is written before the mailbox is reserved and the process started, so a
 retry with the same `requestId` and the same body replays the recorded

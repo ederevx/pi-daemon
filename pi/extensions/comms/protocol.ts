@@ -67,7 +67,8 @@ export interface CommsAckParams {
 export interface CommsSpawnParams {
 	/** The mailbox identity the launched agent binds. */
 	agentId: string;
-	/** The session's name: what /resume, the title and comms_sessions show. */
+	/** The daemon session's name, shown in comms_sessions; pi's /resume
+	 *  title still follows its first user message. */
 	name: string;
 	requestId?: string;
 	dir: string;

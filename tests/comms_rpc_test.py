@@ -962,15 +962,16 @@ class SpawnTests(SocketCase):
         answer = self.spawn(client, argv=None, task="audit this report")
         self.assertNotIn("error", answer)
         launched = self.harness.sessions.starts[0]["argv"]
-        self.assertEqual(launched[-5:],
-                         ["pi", "--name", "kid", "--", "audit this report"])
+        self.assertEqual(launched[-3:], ["pi", "--", "audit this report"])
+        self.assertNotIn("--name", launched)
 
-    def test_a_pi_argv_opens_under_the_session_name(self):
+    def test_a_pi_argv_opens_without_forcing_a_session_name(self):
         client = self.harness.client("a")
         answer = self.spawn(client, argv=["pi", "--version"])
         self.assertNotIn("error", answer)
         launched = self.harness.sessions.starts[0]["argv"]
-        self.assertEqual(launched[-4:], ["pi", "--name", "kid", "--version"])
+        self.assertEqual(launched, PiCommand().fresh(["pi", "--version"]))
+        self.assertNotIn("--name", launched)
 
     def test_a_foreign_argv_runs_as_given(self):
         client = self.harness.client("a")
@@ -1730,15 +1731,24 @@ class LauncherTaskTests(unittest.TestCase):
     def test_a_task_opens_one_fresh_pi_on_it_as_literal_text(self):
         verdict = self._check(task="audit this")
         self.assertTrue(verdict["ok"])
-        self.assertEqual(verdict["spec"]["argv"][-5:],
-                         ["pi", "--name", "kid", "--", "audit this"])
+        self.assertEqual(verdict["spec"]["argv"][-3:],
+                         ["pi", "--", "audit this"])
+        self.assertNotIn("--name", verdict["spec"]["argv"])
 
     def test_an_option_like_task_stays_text(self):
         # pi parses its words as options, so `--` is what keeps a task that
         # starts like one from being read as one.
         verdict = self._check(task="--help")
-        self.assertEqual(verdict["spec"]["argv"][-5:],
-                         ["pi", "--name", "kid", "--", "--help"])
+        self.assertEqual(verdict["spec"]["argv"][-3:],
+                         ["pi", "--", "--help"])
+        self.assertNotIn("--name", verdict["spec"]["argv"])
+
+    def test_a_pi_argv_is_not_given_a_session_name(self):
+        verdict = self._check(argv=["pi", "--version"])
+        self.assertTrue(verdict["ok"])
+        self.assertEqual(verdict["spec"]["argv"],
+                         PiCommand().fresh(["pi", "--version"]))
+        self.assertNotIn("--name", verdict["spec"]["argv"])
 
     def test_a_task_naming_a_file_stays_text(self):
         # pi reads a leading `@` as a file even after `--`.

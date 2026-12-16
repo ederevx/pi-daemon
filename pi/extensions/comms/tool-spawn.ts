@@ -36,8 +36,8 @@ export class CommsSpawnTool {
 			description:
 				"Launch another agent through the pi-daemon's comms launcher: " +
 				"a directory and either the argv to run there or one `task` for " +
-				"a fresh `pi`, under the agent id it binds and a required session " +
-				"name, and a caller-chosen request id so a lost answer " +
+				"a fresh `pi`, under the agent id it binds and a required daemon " +
+				"session name, and a caller-chosen request id so a lost answer " +
 				"retries instead of launching twice. Use it to run the " +
 				"parallel units of one large task in separate sessions, " +
 				"coordinated by comms_send, comms_ack and comms_session_wait. It " +
@@ -53,7 +53,7 @@ export class CommsSpawnTool {
 				}),
 				name: Type.String({
 					minLength: 1,
-					description: "A short title for the launched session, shown in /resume and comms_sessions.",
+					description: "A short daemon session name for comms_sessions; pi's /resume title follows its first message.",
 				}),
 				requestId: Type.Optional(Type.String({
 					description: "Reuse this id to retry one launch safely.",

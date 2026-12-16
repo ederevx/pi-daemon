@@ -58,14 +58,14 @@ class SessionLauncher:
         The task goes in as pi's positional prompt after `--`, so the
         child opens its own conversation and reads the task as text; its
         provider, model and thinking level are its own configuration, not
-        this caller's. Either way a pi launch opens under the session's
-        name.
+        this caller's. The task is its first user message, which is what
+        pi shows as the title when no session name is set.
         """
         task = request.get("task")
         if task is None:
-            return self._command.fresh(_argv(request), request["name"])
+            return self._command.fresh(_argv(request))
         if request.get("argv") is not None:
             raise ValueError("a launch takes an argv or a task, never both")
         if not isinstance(task, str) or not task.strip() or "\x00" in task:
             raise ValueError("a task must be a non-empty string")
-        return self._command.task(task, request["name"])
+        return self._command.task(task)

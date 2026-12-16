@@ -9,29 +9,26 @@ class PiCommand:
     def __init__(self, environment=None):
         self._process = pi_platform.ProcessControl(environ=dict(environment or {}))
 
-    def fresh(self, argv=None, name=None):
-        """A new conversation: an explicit argv, or a plain `pi`. A pi
-        launch given a name opens under it, so /resume and the title show
-        it; any other command is the caller's and runs as given."""
-        title = ["--name", name] if name else []
+    def fresh(self, argv=None):
+        """A new conversation: an explicit argv, or a plain `pi`."""
         if not argv:
-            return self._process.pi_argv(title)
+            return self._process.pi_argv()
         if argv[0] == "pi":
-            return self._process.pi_argv(title + list(argv[1:]))
+            return self._process.pi_argv(argv[1:])
         return list(argv)
 
-    def task(self, text, name):
+    def task(self, text):
         """A fresh conversation that opens on one task, as literal text.
 
         pi reads its positional words as the first prompt, but it still
         parses options and `@file` arguments there, so `--` makes a
         `--help` or `-p` task text instead of an option, and a leading
-        `@` is spaced so a task naming a file stays a sentence. The
-        conversation opens under `name`, so it is never nameless.
+        `@` is spaced so a task naming a file stays a sentence. The task
+        is the conversation's first user message, which titles it.
         """
         if text.startswith("@"):
             text = " " + text
-        return self._process.pi_argv(["--name", name, "--", text])
+        return self._process.pi_argv(["--", text])
 
     def resume(self, file, message=None):
         """The argv pair for hosting a conversation file, and its durable
