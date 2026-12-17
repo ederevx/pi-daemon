@@ -71,11 +71,12 @@ class SessionRelay:
     def register(self, key, generation, child):
         self._call(lambda: self._register(key, generation, child))
 
-    def attach(self, key, generation, connection, initial=b"", size=None):
-        viewer_id = uuid.uuid4().hex
+    def attach(self, key, generation, connection, initial=b"", size=None,
+               repaint=False, viewer_id=None):
+        viewer_id = viewer_id or uuid.uuid4().hex
         connection.setblocking(False)
-        accepted = self._call(lambda: self._attach(key, generation, viewer_id,
-                                                   connection, initial, size))
+        accepted = self._call(lambda: self._attach(
+            key, generation, viewer_id, connection, initial, size, repaint))
         # A refused upgrade closed the socket: the caller must not count a
         # viewer that will never receive a byte.
         return viewer_id if accepted else None
@@ -100,8 +101,10 @@ class SessionRelay:
     def input(self, key, data):
         return self._call(lambda: self._input(key, data))
 
-    def resize(self, key, cols, rows):
-        self._call(lambda: self._resize(key, cols, rows))
+    def resize(self, key, cols, rows, viewer_id=None):
+        """One terminal's size: the run holding it and the size its child
+        is given, or None when no run holds it."""
+        return self._call(lambda: self._resize(key, cols, rows, viewer_id))
 
     def finish(self, key):
         """Drain what the child wrote, then release its viewers."""
@@ -173,12 +176,13 @@ class SessionRelay:
     # -- commands (run on the relay thread) --------------------------------
 
     def _register(self, key, generation, child):
-        self._sessions[key] = RelaySession(key, generation, child,
-                                          self._config.relay_buffer_bytes)
+        self._sessions[key] = RelaySession(
+            key, generation, child, self._config.relay_buffer_bytes,
+            self._config.relay_size_policy)
         return True
 
     def _attach(self, key, generation, viewer_id, connection, initial,
-                size=None):
+                size=None, repaint=False):
         session = self._sessions.get(key)
         if session is None or session.generation != generation \
                 or session.closing or session.reap_claim is not None:
@@ -187,9 +191,11 @@ class SessionRelay:
         # A repainting viewer starts from a cleared screen: the backlog was
         # diffed against a screen this terminal never had.
         session.add_viewer(viewer_id, connection, initial,
-                           CLEAR_SEQ if size is not None else None)
-        if size is not None:
-            self._nudge(key, session, *size)
+                           CLEAR_SEQ if repaint else None, size)
+        if repaint:
+            self._nudge(session, *size)
+        else:
+            self._settle(session)
         return True
 
     def _detach(self, key, viewer_id):
@@ -237,14 +243,45 @@ class SessionRelay:
             return False
         return session.feed(data)
 
-    def _resize(self, key, cols, rows):
-        session = self._sessions.get(key)
-        if session is not None:
-            # A resize settles the size the client wants: a nudge still
-            # owing its restore would put back the size it stepped from.
-            self._repaints.pop(key, None)
-            session.child.set_winsize(cols, rows)
-        return True
+    def _resize(self, key, cols, rows, viewer_id=None):
+        if viewer_id is None:
+            session = self._sessions.get(key)
+            if session is None:
+                return None
+            session.size.assume(cols, rows)
+        else:
+            # A carried terminal still names the run it attached to: its
+            # own id finds the run that holds it now.
+            session = self._holding(viewer_id)
+            if session is None:
+                return None
+            session.size.admit(viewer_id, cols, rows, named=True)
+        size = session.size.shared() or (int(cols), int(rows))
+        self._give(session, size)
+        return session.key, size
+
+    def _holding(self, viewer_id):
+        return next((session for session in self._sessions.values()
+                     if viewer_id in session.viewers), None)
+
+    def _give(self, session, size):
+        """Size the child, unless a nudge still owes its restore: the
+        restore then puts back this size, so the step is never undone
+        before pi has seen it."""
+        owed = self._repaints.get(session.key)
+        if owed is None:
+            session.child.set_winsize(*size)
+        else:
+            generation, _, _, deadline = owed
+            self._repaints[session.key] = (generation, size[0], size[1],
+                                           deadline)
+        session.size.given(size)
+
+    def _settle(self, session):
+        """Give the child the shared size once a viewer came or went."""
+        size = session.size.due()
+        if size is not None:
+            self._give(session, size)
 
     def _begin_finish(self, key):
         session = self._sessions.get(key)
@@ -278,18 +315,16 @@ class SessionRelay:
             return None
         moved = 0
         for viewer_id in list(source.viewers):
-            connection = source.viewers.pop(viewer_id)
-            source.pending.pop(viewer_id, None)
-            target.viewers[viewer_id] = connection
-            target.pending[viewer_id] = bytearray(CLEAR_SEQ)
+            connection, entry = source.release_viewer(viewer_id)
+            target.adopt_viewer(viewer_id, connection, CLEAR_SEQ, entry)
             moved += 1
         if moved:
             source.touch()
             target.touch()
-            self._nudge(target_key, target, cols, rows)
+            self._nudge(target, cols, rows)
         return {"moved": moved}
 
-    def _nudge(self, key, session, cols, rows):
+    def _nudge(self, session, cols, rows):
         """Step the child's size so pi repaints, and owe its restore.
 
         pi redraws only on a real size change, so the viewer would
@@ -297,9 +332,12 @@ class SessionRelay:
         print. The restore belongs to the loop, which owns the pause:
         this thread serves every conversation and must not sleep.
         """
-        session.child.set_winsize(*stepped_size(cols, rows))
-        self._repaints[key] = (session.generation, cols, rows,
-                               time.monotonic() + self._config.repaint_tick)
+        size = session.size.shared() or (int(cols), int(rows))
+        session.child.set_winsize(*stepped_size(*size))
+        session.size.given(size)
+        self._repaints[session.key] = (
+            session.generation, size[0], size[1],
+            time.monotonic() + self._config.repaint_tick)
 
     def _restore_repaints(self):
         """Give back every size a nudge stepped away from, once the child
@@ -348,6 +386,10 @@ class SessionRelay:
 
     def _pump(self):
         self._restore_repaints()
+        for session in list(self._sessions.values()):
+            # A viewer dropped anywhere (EOF, overflow, detach) may free a
+            # larger shared size.
+            self._settle(session)
         readable = [self._wake_read]
         writable = []
         watched = list(self._sessions.values())

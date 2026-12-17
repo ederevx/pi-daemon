@@ -132,6 +132,13 @@ class BridgePumpSocketTest(unittest.TestCase):
         self.assertEqual(bytes(to_tty), b"x" * pi_rc.MAX_BUF)
 
 
+    def test_a_bridge_hands_its_viewer_to_the_resizer(self):
+        bridge = pi_rc.Bridge(object(), self.relay, "name",
+                              terminal=mock.Mock(), viewer="v1")
+        self.addCleanup(bridge.resizer.close)
+        self.assertEqual(bridge.resizer.viewer, "v1")
+
+
 class BridgeResizeTest(unittest.TestCase):
     """Resizes coalesce onto one bounded control worker."""
 
@@ -149,6 +156,17 @@ class BridgeResizeTest(unittest.TestCase):
 
     def tearDown(self):
         self.resizer.close()
+
+    def test_a_named_terminal_sends_its_viewer_id(self):
+        named = pi_rc.BridgeResize(self.client, "name", viewer="v1")
+        self.addCleanup(named.close)
+        named.submit(100, 40)
+        deadline = time.monotonic() + 2.0
+        while not self.controls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.controls[0][0],
+                         {"cmd": "resize", "name": "name",
+                          "cols": 100, "rows": 40, "viewer": "v1"})
 
     def test_a_submit_is_delivered_with_the_default_timeout(self):
         self.resizer.submit(100, 40)

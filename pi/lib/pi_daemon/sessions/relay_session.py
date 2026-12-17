@@ -3,15 +3,18 @@
 import threading
 import time
 
+from .shared_size import SharedSize
+
 
 class RelaySession:
     """Buffers belong to viewers; the child owns the terminal."""
 
-    def __init__(self, key, generation, child, limit):
+    def __init__(self, key, generation, child, limit, policy="smallest"):
         self.key = key
         self.generation = generation
         self.child = child
         self.limit = int(limit)
+        self.size = SharedSize(policy)
         self.viewers = {}
         self.pending = {}
         self.inbox = bytearray()
@@ -35,7 +38,8 @@ class RelaySession:
     def viewer_count(self):
         return len(self.viewers)
 
-    def add_viewer(self, viewer_id, connection, initial, first=None):
+    def add_viewer(self, viewer_id, connection, initial, first=None,
+                   size=None):
         """A new viewer first receives what it missed while nobody watched;
         a viewer that opens on a repaint receives `first` instead."""
         self.viewers[viewer_id] = connection
@@ -44,14 +48,30 @@ class RelaySession:
         self.backlog.clear()
         if initial:
             self.inbox += initial
+        if size is not None:
+            self.size.admit(viewer_id, *size)
         self.touch()
 
     def drop_viewer(self, viewer_id):
         connection = self.viewers.pop(viewer_id, None)
         self.pending.pop(viewer_id, None)
+        self.size.forget(viewer_id)
         if connection is not None:
             _close(connection)
             self.touch()
+
+    def release_viewer(self, viewer_id):
+        """Hand one viewer over unclosed: its socket and its size."""
+        connection = self.viewers.pop(viewer_id)
+        self.pending.pop(viewer_id, None)
+        return connection, self.size.forget(viewer_id)
+
+    def adopt_viewer(self, viewer_id, connection, first, entry):
+        """Take a viewer another run released, starting from `first`."""
+        self.viewers[viewer_id] = connection
+        self.pending[viewer_id] = bytearray(first)
+        if entry is not None:
+            self.size.admit(viewer_id, *entry)
 
     def broadcast(self, data):
         """Fan out one chunk, dropping viewers that cannot keep up."""

@@ -115,7 +115,8 @@ class SessionOperations:
             self._service.attach_now(plan, socket_, initial)
 
         reply = {"ok": True, "name": plan["name"],
-                 "state": plan["state"], "clients": plan["clients"]}
+                 "state": plan["state"], "clients": plan["clients"],
+                 "viewer": plan["viewer"]}
         if recorded:
             reply["file"] = recorded
         return ControlAction(reply=reply, upgrade=upgrade)
@@ -186,8 +187,12 @@ class SessionOperations:
                              _text(request))
 
     def resize(self, request):
+        viewer = request.get("viewer")
+        if viewer is not None and not (isinstance(viewer, str) and viewer):
+            raise ValueError("viewer must be a viewer id")
         return self._project(self._service.resize, _name(request),
-                             self._cols(request), self._rows(request))
+                             self._cols(request), self._rows(request),
+                             viewer)
 
     # -- run state ---------------------------------------------------------
 

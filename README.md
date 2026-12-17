@@ -441,6 +441,13 @@ that dies while detached stays dead until someone attaches. `/daemon-purge` stop
 detached model-idle sessions whatever their age and keeps their
 conversations; attached and busy sessions are never purged.
 
+Several terminals may attach to one hosted session. Each terminal keeps
+its own viewer id and size, and the hosted TUI takes the size every
+attached terminal can show (the componentwise smallest;
+`PI_DAEMON_RELAY_SIZE_POLICY=latest` follows the last terminal resized
+instead), so detaching a smaller terminal lets the rest grow. The
+transcript and the agent stay shared.
+
 The wrapper degrades open when the daemon is unreachable; the `PI_HOSTED`
 guard keeps hosted or nested starts out of the way; and the session reaper
 never force-kills - it asks the session to call `daemon_gc_reap`.

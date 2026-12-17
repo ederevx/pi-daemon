@@ -98,6 +98,17 @@ class ConfigTests(unittest.TestCase):
         self.assertIs(misspelled.transcript_gc_automatic,
                       ServiceConfig().transcript_gc_automatic)
 
+    def test_a_word_field_takes_only_its_listed_words(self):
+        loaded = ServiceConfig.load(environ={
+            "PI_DAEMON_RELAY_SIZE_POLICY": "latest"})
+        self.assertEqual(loaded.relay_size_policy, "latest")
+        fallen = ServiceConfig.load(environ={
+            "PI_DAEMON_RELAY_SIZE_POLICY": "widest"})
+        self.assertEqual(fallen.relay_size_policy,
+                         ServiceConfig().relay_size_policy)
+        with self.assertRaises(ValueError):
+            ServiceConfig.load(overrides={"relay_size_policy": "widest"})
+
     def test_a_json_boolean_is_a_flag_value(self):
         directory = tempfile.mkdtemp(dir=SCRATCH)
         settings = os.path.join(directory, "settings.json")

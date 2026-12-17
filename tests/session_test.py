@@ -41,6 +41,7 @@ from pi_daemon.sessions.pty_backend import PosixPtyBackend
 from pi_daemon.sessions.pty_child import set_winsize
 from pi_daemon.sessions.reload import SessionReload
 from pi_daemon.sessions.relay import SessionRelay, stepped_size
+from pi_daemon.sessions.shared_size import SharedSize
 from pi_daemon.sessions.runner import SessionRunner
 from pi_daemon.sessions.run_outcome import RunOutcome
 from pi_daemon.sessions.service import SessionService
@@ -920,12 +921,14 @@ class AttachRelay(ViewerRelay):
         self.attached = []
         self.resized = []
 
-    def attach(self, key, generation, connection, initial=b"", size=None):
-        self.attached.append((key, generation, initial, size))
+    def attach(self, key, generation, connection, initial=b"", size=None,
+               repaint=False, viewer_id=None):
+        self.attached.append((key, generation, initial, size, repaint,
+                              viewer_id))
         return self.accepted
 
-    def resize(self, key, cols, rows):
-        self.resized.append((key, cols, rows))
+    def resize(self, key, cols, rows, viewer_id=None):
+        self.resized.append((key, cols, rows, viewer_id))
 
 
 class AttachTests(unittest.TestCase):
@@ -951,19 +954,23 @@ class AttachTests(unittest.TestCase):
         record, service, plan = self.attach(relay, self.saved)
         self.assertTrue(plan["repaint"])
         self.assertTrue(service.attach_now(plan, object()))
-        self.assertEqual(relay.attached,
-                         [(record.id, record.generation, b"", (80, 24))])
+        self.assertEqual(
+            relay.attached,
+            [(record.id, record.generation, b"", (80, 24), True,
+              plan["viewer"])])
         self.assertEqual(relay.resized, [],
                          "the nudge owns the size it steps away from")
 
-    def test_an_attach_with_nothing_to_repaint_sets_the_size(self):
+    def test_an_attach_with_nothing_to_repaint_takes_its_size_in_one_step(self):
         relay = AttachRelay()
         record, service, plan = self.attach(relay)
         self.assertFalse(plan["repaint"])
         self.assertTrue(service.attach_now(plan, object()))
-        self.assertEqual(relay.attached,
-                         [(record.id, record.generation, b"", None)])
-        self.assertEqual(relay.resized, [(record.id, 80, 24)])
+        self.assertEqual(
+            relay.attached,
+            [(record.id, record.generation, b"", (80, 24), False,
+              plan["viewer"])])
+        self.assertEqual(relay.resized, [])
 
     def test_a_refused_attach_counts_no_client(self):
         relay = AttachRelay(accepted=None)
@@ -1318,13 +1325,31 @@ class OperationsTests(unittest.TestCase):
         service.attach_plan = lambda name, cols, rows: {
             "name": name, "key": "k", "generation": "g", "file": None,
             "state": "idle", "clients": 1, "cols": cols, "rows": rows,
-            "repaint": True, "handoff": None}
+            "repaint": True, "viewer": "v1", "handoff": None}
         operations = self.operations(service)
         action = operations.attach({"cmd": "attach", "name": "pi-a"}, None)
         self.assertIsInstance(action, ControlAction)
         self.assertEqual(action.reply["clients"], 1)
+        self.assertEqual(action.reply["viewer"], "v1")
         action.upgrade(socket.socketpair()[0], b"")
         self.assertEqual(service.calls[-1][0], "attach_now")
+
+    def test_a_resize_passes_the_naming_terminal_through(self):
+        operations = self.operations()
+        operations.resize({"cmd": "resize", "name": "pi-a", "cols": 100,
+                           "rows": 40, "viewer": "v1"})
+        self.assertEqual(self.service.calls[-1],
+                         ("resize", ("pi-a", 100, 40, "v1")))
+        operations.resize({"cmd": "resize", "name": "pi-a", "cols": 100,
+                           "rows": 40})
+        self.assertEqual(self.service.calls[-1],
+                         ("resize", ("pi-a", 100, 40, None)))
+
+    def test_a_resize_viewer_must_be_a_viewer_id(self):
+        with self.assertRaises(ValueError):
+            self.operations().resize({"cmd": "resize", "name": "pi-a",
+                                      "cols": 100, "rows": 40,
+                                      "viewer": 7})
 
     def test_an_attach_failure_hands_back_the_recorded_file(self):
         reply = self.operations(StubService(SessionError("no-session"))) \
@@ -1498,6 +1523,49 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(reply["bytes"], 2)
 
 
+class SharedSizeTests(unittest.TestCase):
+    """The shared size each policy derives from the tracked terminals."""
+
+    def test_smallest_is_the_componentwise_minimum(self):
+        size = SharedSize("smallest")
+        size.admit("a", 80, 40)
+        size.admit("b", 120, 24)
+        self.assertEqual(size.shared(), (80, 24))
+
+    def test_latest_follows_the_newest_report(self):
+        size = SharedSize("latest")
+        size.admit("a", 80, 40)
+        size.admit("b", 120, 24)
+        self.assertEqual(size.shared(), (120, 24))
+        size.admit("a", 90, 30)
+        self.assertEqual(size.shared(), (90, 30))
+
+    def test_assume_leaves_named_terminals_alone(self):
+        size = SharedSize("smallest")
+        size.admit("a", 80, 40)
+        size.admit("b", 120, 24, named=True)
+        size.assume(60, 20)
+        self.assertEqual(size.shared(), (60, 20))
+        self.assertEqual(size.forget("b"), (120, 24, True))
+        self.assertEqual(size.forget("missing"), None)
+
+    def test_forget_grows_the_shared_size(self):
+        size = SharedSize("smallest")
+        size.admit("a", 80, 40)
+        size.admit("b", 120, 24)
+        self.assertEqual(size.forget("a"), (80, 40, False))
+        self.assertEqual(size.shared(), (120, 24))
+
+    def test_due_is_only_an_ungiven_size_and_empty_answers_none(self):
+        size = SharedSize("smallest")
+        self.assertIsNone(size.shared())
+        self.assertIsNone(size.due())
+        size.admit("a", 80, 24)
+        self.assertEqual(size.due(), (80, 24))
+        size.given((80, 24))
+        self.assertIsNone(size.due())
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX PTY backend coverage")
 class RelayTests(unittest.TestCase):
     def setUp(self):
@@ -1525,6 +1593,28 @@ class RelayTests(unittest.TestCase):
         viewer, peer = socket.socketpair()
         self.relay.attach("k", "g", viewer)
         return peer
+
+    def attach_sized(self, size, repaint=False, viewer_id=None):
+        viewer, peer = socket.socketpair()
+        assigned = self.relay.attach("k", "g", viewer, size=size,
+                                     repaint=repaint, viewer_id=viewer_id)
+        return peer, assigned
+
+    def size_of(self, key="k"):
+        import fcntl
+        import struct
+        import termios
+
+        master = self.relay._sessions[key].child.master
+        packed = fcntl.ioctl(master, termios.TIOCGWINSZ, b"\0" * 8)
+        rows, cols = struct.unpack("HH", packed[:4])
+        return cols, rows
+
+    def wait_size(self, key, expected, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while self.size_of(key) != expected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.size_of(key)
 
     def read_until(self, connection, marker, timeout=5.0):
         buffer = b""
@@ -1589,7 +1679,7 @@ class RelayTests(unittest.TestCase):
         time.sleep(0.3)
         viewer, peer = socket.socketpair()
         self.addCleanup(peer.close)
-        self.relay.attach("k", "g", viewer, size=(80, 24))
+        self.relay.attach("k", "g", viewer, size=(80, 24), repaint=True)
         seen = self.read_until(peer, b"W")
         self.assertIn(b"\x1b[2J", seen)
         self.assertLess(seen.index(b"\x1b[2J"), seen.index(b"W"),
@@ -1639,7 +1729,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.relay._repaints, {})
         viewer.close()
 
-    def test_a_resize_cancels_a_pending_repaint_restore(self):
+    def test_a_resize_retargets_a_pending_repaint_restore(self):
         import fcntl
         import struct
         import termios
@@ -1659,6 +1749,65 @@ class RelayTests(unittest.TestCase):
         self.assertEqual((cols, rows), (120, 50))
         self.assertEqual(self.relay._repaints, {})
         viewer.close()
+
+    def test_a_larger_terminal_leaves_a_shared_child_alone(self):
+        self.spawn("printf 'X\\n'; read line")
+        first, _ = self.attach_sized((80, 24), viewer_id="v1")
+        second, _ = self.attach_sized((120, 40), viewer_id="v2")
+        self.assertEqual(self.size_of(), (80, 24))
+        held = self.relay.resize("k", 150, 50, "v2")
+        self.assertEqual(held, ("k", (80, 24)))
+        self.assertEqual(self.size_of(), (80, 24))
+        first.close()
+        second.close()
+
+    def test_a_detach_hands_the_child_the_next_smallest_size(self):
+        self.spawn("printf 'X\\n'; read line")
+        first, first_id = self.attach_sized((80, 24), viewer_id="v1")
+        second, _ = self.attach_sized((120, 40), viewer_id="v2")
+        self.assertEqual(self.size_of(), (80, 24))
+        self.relay.detach("k", first_id)
+        self.assertEqual(self.wait_size("k", (120, 40)), (120, 40))
+        first.close()
+        second.close()
+
+    def test_a_resize_during_a_nudge_keeps_the_step(self):
+        self.config = ServiceConfig(settle_grace=1.0, repaint_tick=0.5)
+        self.spawn("printf 'X\\n'; read line")
+        peer, viewer_id = self.attach_sized((80, 24), repaint=True,
+                                            viewer_id="v1")
+        self.assertEqual(self.size_of(), (79, 24))
+        self.relay.resize("k", 80, 24, viewer_id)
+        self.assertEqual(self.size_of(), (79, 24),
+                         "the step is still owed before the restore")
+        self.assertEqual(self.relay._repaints["k"][1:3], (80, 24))
+        self.assertEqual(self.wait_size("k", (80, 24)), (80, 24))
+        self.assertEqual(self.relay._repaints, {})
+        peer.close()
+
+    def test_a_carried_terminal_is_resized_by_its_own_id(self):
+        self.spawn("printf 'X\\n'; read line")
+        other = self.spawn_second("printf 'T\\n'; read line")
+        peer, viewer_id = self.attach_sized((80, 24), viewer_id="v1")
+        self.relay.carry_viewers("k", "g", other, "g2", 100, 40)
+        held = self.relay.resize("k", 100, 30, viewer_id)
+        self.assertEqual(held, (other, (100, 30)))
+        self.assertEqual(self.wait_size(other, (100, 30)), (100, 30))
+        self.assertEqual(self.size_of("k"), (80, 24))
+        peer.close()
+
+    def test_the_latest_policy_follows_the_last_terminal(self):
+        self.config = ServiceConfig(settle_grace=1.0,
+                                    relay_size_policy="latest")
+        self.spawn("printf 'X\\n'; read line")
+        first, _ = self.attach_sized((80, 24), viewer_id="v1")
+        self.assertEqual(self.size_of(), (80, 24))
+        second, _ = self.attach_sized((120, 40), viewer_id="v2")
+        self.assertEqual(self.size_of(), (120, 40))
+        self.relay.resize("k", 150, 50, "v1")
+        self.assertEqual(self.size_of(), (150, 50))
+        first.close()
+        second.close()
 
     def test_a_carry_across_a_replaced_generation_is_refused(self):
         self.spawn("printf 'X\\n'; sleep 5")

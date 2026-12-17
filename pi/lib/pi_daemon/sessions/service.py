@@ -4,6 +4,7 @@ import os
 import stat
 import threading
 import time
+import uuid
 
 from ..wire import NO_SESSION
 from .error import SessionError
@@ -185,22 +186,22 @@ class SessionService:
             "cols": cols,
             "rows": rows,
             "repaint": _reloadable(record),
+            "viewer": uuid.uuid4().hex,
             "handoff": None,
         }
 
     def attach_now(self, plan, connection, initial=b""):
         # A repainting attach clears the screen and nudges the child's size
-        # instead of replaying output this terminal never had; the nudge
-        # owns the size, so nothing else may set it.
-        size = (plan["cols"], plan["rows"]) if plan["repaint"] else None
+        # instead of replaying output this terminal never had; either way
+        # the terminal's size joins the run in the same step.
         attached = self._relay.attach(plan["key"], plan["generation"],
-                                      connection, initial, size)
+                                      connection, initial,
+                                      (plan["cols"], plan["rows"]),
+                                      plan["repaint"], plan["viewer"])
         if not attached:
             # The run ended or was replaced between the plan and the upgrade;
             # the relay closed the socket and no client may be counted.
             return False
-        if size is None:
-            self._relay.resize(plan["key"], plan["cols"], plan["rows"])
         self._store.set_clients(plan["name"],
                                 self._relay.viewer_count(plan["key"]))
         return True
@@ -270,9 +271,9 @@ class SessionService:
         """The relay key one name resolves to, live or not."""
         return self._key(self._store.resolve(name))
 
-    def resize(self, name, cols, rows):
+    def resize(self, name, cols, rows, viewer=None):
         record = self._record(name)
-        self._runner.resize(record.name, cols, rows)
+        self._runner.resize(record.name, cols, rows, viewer)
         return {"name": record.name, "cols": cols, "rows": rows}
 
     # -- run state ---------------------------------------------------------

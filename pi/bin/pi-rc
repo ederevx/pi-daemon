@@ -5,7 +5,9 @@
 # sessions, each on its own PTY. This client talks JSON lines over the
 # daemon's unix control socket: start/stop sessions, list them, detach and
 # resize them, and attach, which switches the connection into a raw byte
-# bridge with the session's PTY (several viewers may share one session).
+# bridge with the session's PTY (several viewers may share one session;
+# each attached terminal keeps its own size, and the hosted TUI takes the
+# size every terminal can show).
 # Inside a hosted pi, /bg (the daemon extension) detaches the
 # client: pi keeps running headless until the user quits it (Ctrl+D) or
 # deletes the session through pi's own session manager. An abnormally
@@ -530,9 +532,10 @@ class BridgeResize:
 	The worker reads only its pending dimensions; the terminal state stays
 	with the bridge."""
 
-	def __init__(self, client, session, timeout=None):
+	def __init__(self, client, session, timeout=None, viewer=None):
 		self.client = client
 		self.session = session
+		self.viewer = viewer
 		self.timeout = CONTROL_TIMEOUT if timeout is None else timeout
 		self._lock = threading.Lock()
 		self._pending = None
@@ -573,10 +576,12 @@ class BridgeResize:
 			if pending is None:
 				continue
 			cols, rows = pending
+			req = {"cmd": "resize", "name": self.session,
+				   "cols": cols, "rows": rows}
+			if self.viewer:
+				req["viewer"] = self.viewer
 			try:
-				self.client.control({"cmd": "resize", "name": self.session,
-									 "cols": cols, "rows": rows},
-									 timeout=self.timeout)
+				self.client.control(req, timeout=self.timeout)
 			except (OSError, SystemExit):
 				pass
 
@@ -616,14 +621,15 @@ class Bridge:
 	terminal is restored (the user must be able to tell they left the
 	TUI)."""
 
-	def __init__(self, client, sock, session, initial=b"", terminal=None):
+	def __init__(self, client, sock, session, initial=b"", terminal=None,
+				 viewer=None):
 		self.client = client
 		self.sock = sock
 		self.session = session
 		self.initial = initial
 		self.terminal = (pi_platform.select_terminal_mode()
 						 if terminal is None else terminal)
-		self.resizer = BridgeResize(client, session)
+		self.resizer = BridgeResize(client, session, viewer=viewer)
 		self.screen = ScreenTracker()
 		self.status = "lost"
 
@@ -1009,7 +1015,8 @@ class AttachFlow:
 		# running.
 		attempts = 0
 		while True:
-			status = Bridge(self.client, sock, self.session, rest).run()
+			status = Bridge(self.client, sock, self.session, rest,
+							viewer=resp.get("viewer")).run()
 			# The bridge's own exit reset already left the alternate
 			# screen and the TUI's modes, so the shell below starts from its
 			# normal baseline; a main screen keeps what it shows.

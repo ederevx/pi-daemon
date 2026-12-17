@@ -72,6 +72,11 @@ FLOORS = {
     "reap_claim_grace": 0.0,
 }
 
+# Fields that take one word of a fixed set; any other word falls through.
+CHOICES = {
+    "relay_size_policy": ("smallest", "latest"),
+}
+
 
 @dataclass(frozen=True)
 class ServiceConfig:
@@ -102,6 +107,9 @@ class ServiceConfig:
     master_chunk_bytes: int = 65536
     relay_buffer_bytes: int = 262144
     relay_tick: float = 0.05
+    # One PTY has one size: "smallest" gives every attached terminal a
+    # frame it can show whole, "latest" follows the last terminal resized.
+    relay_size_policy: str = "smallest"
     # A repaint nudge holds the off-size this long: pi's redraw follows the
     # change event, and two changes in one instant coalesce into none.
     repaint_tick: float = 0.05
@@ -259,7 +267,11 @@ def _coerce(name, value, default):
             return _ranged(name, SettingValue.number(value))
         except ValueError:
             raise ValueError(f"{name}: a number is required") from None
-    return str(value)
+    value = str(value)
+    if value not in CHOICES.get(name, (value,)):
+        raise ValueError(f"{name}: one of {', '.join(CHOICES[name])} "
+                         "is required")
+    return value
 
 
 def _ranged(name, value):

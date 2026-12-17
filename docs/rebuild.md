@@ -45,6 +45,7 @@ pi/lib/pi_daemon/sessions/operations.py SessionOperations
 pi/lib/pi_daemon/sessions/runner.py       SessionRunner
 pi/lib/pi_daemon/sessions/relay.py        SessionRelay
 pi/lib/pi_daemon/sessions/relay_session.py RelaySession
+pi/lib/pi_daemon/sessions/shared_size.py SharedSize
 pi/lib/pi_daemon/sessions/pty_backend.py PosixPtyBackend
 pi/lib/pi_daemon/sessions/pty_child.py    PtyChild
 pi/lib/pi_daemon/sessions/pty_exec.py     PtyExec
@@ -180,10 +181,15 @@ gc-reap-ack | daemon-purge | extensions-reload | shutdown
   relative root cannot drift with the child's working directory.
 * `attach` answers first and then hands the socket to the relay: the
   greeting and the reply are one JSON line, everything after it is raw
-  PTY bytes in both directions. A failed attach carries the recorded
-  conversation `file`, so a stale name still resumes its own
+  PTY bytes in both directions, and the reply carries `viewer`, the
+  terminal's id for later `resize` requests. A failed attach carries the
+  recorded conversation `file`, so a stale name still resumes its own
   conversation. An attach to a name that handed its viewers elsewhere
   answers `handoff` instead of taking the socket.
+* `resize` records one terminal's size, named by `viewer`. A resize
+  without one covers every terminal that never named itself. The child
+  gets the shared size under `relay_size_policy`: the componentwise
+  smallest by default, or the last terminal resized under `latest`.
 * `state` publishes `busy`, `idle` or `waiting` with optional `seq`,
   `pid` and `aborted`; the record accepts it only from the live
   generation, only forward in `seq`, and only from the recorded `pid`.
@@ -315,9 +321,17 @@ own bounded queue and is dropped, not blocked on, when it falls behind.
 Output produced while nobody watches is kept in one bounded backlog and
 handed to the next viewer as its first chunk; a viewer that opens an
 interactive session is cleared and repainted instead, because that
-backlog was diffed against a screen the new terminal never had. Viewer
-input and resizes are queued commands, so the request threads never
-touch a descriptor. On EOF the viewers keep receiving until their
+backlog was diffed against a screen the new terminal never had. Each
+viewer's size is tracked by its id. One PTY has one layout, so the child
+gets the shared size under `relay_size_policy`: the componentwise
+smallest by default, so every terminal can show the whole frame, or the
+last terminal resized under `latest`. The child is resized only when
+the shared size moves, including when a viewer leaves, and a resize
+that arrives while a repaint nudge owes its restore changes what the
+restore puts back instead of cancelling it. Different layouts per
+terminal are not provided, because one pi renders one layout for its
+PTY. Viewer input and resizes are queued commands, so the request threads
+never touch a descriptor. On EOF the viewers keep receiving until their
 queues drain, and only then are they released, so a child's last line is
 never lost. `finish` waits for that drain or a grace deadline;
 `carry_viewers` moves the sockets, drops what was still queued for the old
@@ -359,7 +373,8 @@ field refuses booleans and non-finite numbers, and zero is a value, not
 "unset". A flag takes only the two boolean spellings - a JSON boolean, or
 `true`/`false` or `1`/`0` in an environment variable or the settings file
 - and any other spelling falls through, so `PI_DAEMON_X=false` is false
-and `PI_DAEMON_X=0` is not a truthy string.
+and `PI_DAEMON_X=0` is not a truthy string. A word field accepts only its
+listed words, and any other word falls through to the next source.
 
 There are no legacy names, no `PI_PTYD_*` fallbacks and no pi-teams
 aliases: the new service only reads its own names. Legacy configuration is

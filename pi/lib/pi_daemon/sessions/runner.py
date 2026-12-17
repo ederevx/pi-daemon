@@ -151,13 +151,16 @@ class SessionRunner:
             raise SessionError("write-failed")
         return len(data)
 
-    def resize(self, name, cols, rows):
+    def resize(self, name, cols, rows, viewer=None):
         record = self._store.get(name)
         if record is None or not record.live():
             raise SessionError("no-session")
-        with self._lock:
-            record.cols, record.rows = cols, rows
-        self._relay.resize(record.id, cols, rows)
+        held = self._relay.resize(record.id, cols, rows, viewer)
+        if held is not None and held[0] == record.id:
+            # The record keeps the size its child was given: a carry or a
+            # spawn from it starts at what every terminal can show.
+            with self._lock:
+                record.cols, record.rows = held[1]
 
     def running(self, key):
         with self._lock:
