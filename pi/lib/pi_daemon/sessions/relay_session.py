@@ -9,7 +9,7 @@ from .shared_size import SharedSize
 class RelaySession:
     """Buffers belong to viewers; the child owns the terminal."""
 
-    def __init__(self, key, generation, child, limit, policy="smallest"):
+    def __init__(self, key, generation, child, limit, policy):
         self.key = key
         self.generation = generation
         self.child = child
