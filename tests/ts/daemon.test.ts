@@ -446,7 +446,7 @@ test("daemon: factory wires the command and events", () => {
   assertEq(pi.onCalls.get("session_shutdown") ?? 0, 4);
   // One holds the gate, one belongs to the reap command: an offer is only
   // bound by the turn it raised.
-  assertEq(pi.onCalls.get("before_agent_start") ?? 0, 2);
+  assertEq(pi.onCalls.get("before_agent_start") ?? 0, 3);
   // Only a settled run publishes idle: agent_end fires before retries,
   // compaction recovery and queued follow-ups have finished.
   assertEq(pi.onCalls.get("agent_end") ?? 0, 0);
@@ -677,6 +677,13 @@ class MockPi {
   }
   registerTool(def: any): void {
     this.tools.set(def.name, def);
+  }
+  private sessionName?: string;
+  getSessionName(): string | undefined {
+    return this.sessionName;
+  }
+  setSessionName(name: string): void {
+    this.sessionName = name.replace(/\s+/g, " ").trim() || undefined;
   }
   async exec(file: string, args: string[]): Promise<ExeResult> {
     this.execCalls.push({ file, args });
@@ -1096,6 +1103,44 @@ test("daemon: daemon_gc_reap acknowledges and shuts the session down", async () 
         "ack uses the short hosted session name");
       assertEq(ack.args[ack.args.length - 1], "tool-1",
         "ack echoes the offer id");
+    });
+  });
+});
+
+test("daemon: daemon_gc_reap names a promptless session before acknowledging", async () => {
+  const state = join(scratchDir(), "gc-reap-name");
+  await hosted("pi-gcname", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      await pi.sessionStarters[1]({ reason: "startup" });
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcname.json");
+      writeReapRequest(sig, "name-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      await answerTurn(pi);
+      const tool = pi.tools.get("daemon_gc_reap");
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl", getEntries: () => [],
+      } as never;
+      const bad = await tool.execute("call-bad", { sessionName: "pi-gcname" },
+        undefined, undefined, c as never);
+      assertEq(bad.isError, true, "an unusable name is refused");
+      assertEq(c.shutdownCalled, undefined, "the refusal keeps the session running");
+      assertEq(pi.execCalls.filter((call) =>
+        call.args.includes("gc-reap-ack")).length, 0,
+        "no acknowledgement is sent before a usable name");
+      assertEq(pi.getSessionName(), undefined, "the refused name is not set");
+      const named = await tool.execute("call-good",
+        { sessionName: "Reap cleanup review" }, undefined, undefined,
+        c as never);
+      assertEq(c.shutdownCalled, true, "the named session reaps");
+      assertEq(pi.getSessionName(), "Reap cleanup review",
+        "the name is set on the session before the answer");
+      assert(String(named.content[0].text).includes("reaping this session"),
+        "the accepted answer reports the reap");
+      const ack = pi.execCalls.find((call) => call.args.includes("gc-reap-ack"));
+      assert(ack !== undefined, "the daemon is answered");
     });
   });
 });

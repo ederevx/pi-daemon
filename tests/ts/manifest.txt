@@ -2,6 +2,7 @@
 # the directory holds and this list omits is an error, not a silent gap:
 # tests/kit/manifest.py owns that check.
 daemon.test.ts
+session-title.test.ts
 completion.test.ts
 offload.test.ts
 offload-owners.test.ts

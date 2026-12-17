@@ -309,7 +309,8 @@ rejected and the next source applies, so a hand-written `Infinity` or
 `nan` cannot make a session un-reapable.
 `0` disables the corresponding reaper. The session reaper never
 force-kills: it writes a per-session reap request the extension
-surfaces, and the session reaps itself by calling `daemon_gc_reap`. A
+surfaces, and the session reaps itself by calling `daemon_gc_reap` with a
+short `sessionName` when it has no name or user prompt. A
 reap, a clean quit, and an explicit `pi-rc stop` all keep the
 conversation resumable, and the daemon remembers which file a session
 name backed so a later `pi-rc attach <name>` resumes that conversation
@@ -348,6 +349,10 @@ sessions are never purged. Deleting a conversation is the GC's job.
 
 - **`pre_daemon`** - call once before `bash` when offloading is on; it
   returns the daemon catalogue and gates the offload tool.
+- **`session_name`** - names a hosted session that no user prompt
+  started; every other tool waits for the name, and `daemon_gc_reap`
+  carries the same title in `sessionName` so `/resume` never shows
+  `(no messages)`.
 - **`pre_delegation`** - states whether a task is split across spawned
   agents or kept in the session; a split needs a large task and two or
   more units that can run at the same time, or is one independent audit,

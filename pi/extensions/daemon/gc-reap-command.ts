@@ -5,6 +5,7 @@ import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import type { RcBackground } from "./background.ts";
 import { GcReapWatcher } from "./gc-reap.ts";
 import { RuntimeLayout } from "./paths.ts";
+import type { SessionTitle } from "./session-title.ts";
 
 /** Owns the daemon's reap offer and the `daemon_gc_reap` tool. */
 export class GcReapCommand {
@@ -20,6 +21,7 @@ export class GcReapCommand {
 	constructor(
 		private readonly pi: ExtensionAPI,
 		private readonly app: RcBackground,
+		private readonly title: SessionTitle,
 	) {
 		this.watcher = new GcReapWatcher(
 			new RuntimeLayout().gcReapRequest(), (_name, path, requestId) => {
@@ -50,7 +52,8 @@ export class GcReapCommand {
 			details: { requestId: offer.requestId },
 			content: "pi-daemon: this session has been detached and " +
 				"model-idle past its reap window. To answer this offer, call " +
-				"`daemon_gc_reap` directly as your first tool call in this turn; " +
+				"`daemon_gc_reap` directly as your first tool call in this turn, with " +
+				"`sessionName` set to a short description of this session's work; " +
 				"it needs no pre_daemon, checklist or other prerequisite. Or keep " +
 				"working to stay alive; the request at `" + offer.path +
 				"` stays until the daemon consumes or withdraws it.",
@@ -136,7 +139,12 @@ export class GcReapCommand {
 				"Call daemon_gc_reap only in answer to a pi-daemon reap " +
 					"request; it ends this session.",
 			],
-			parameters: Type.Object({}),
+			parameters: Type.Object({
+				sessionName: Type.String({
+					description: "What this session is about, in 3 to 8 words. Used only " +
+						"when the session has no name and no user prompt.",
+				}),
+			}),
 			annotations: {
 				readOnlyHint: false,
 				// The offer may be answered only in the turn it raised, so no
@@ -147,7 +155,7 @@ export class GcReapCommand {
 					admits: ["daemon_gc_reap"],
 				},
 			},
-			execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => {
+			execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 				const offer = this.pending;
 				if (offer === null) {
 					return {
@@ -169,6 +177,19 @@ export class GcReapCommand {
 						}],
 						details: undefined,
 					};
+				}
+				// Named before the answer: an accepted answer ends the session.
+				if (this.title.owes(ctx)) {
+					const refusal = this.title.apply(
+						(params as { sessionName?: unknown }).sessionName);
+					if (refusal !== undefined) {
+						return {
+							content: [{ type: "text",
+								text: refusal + "; the session stays running" }],
+							details: undefined,
+							isError: true,
+						};
+					}
 				}
 				// Taken before the answer: one offer, one attempt. A refusal
 				// hands the claim back, so nothing is left to retry.
