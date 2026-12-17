@@ -283,4 +283,14 @@ test("pre-daemon: catalog states the tools, the conditional prerequisite, and th
     catalog.includes("stand-in for the in-session child-agent tool"),
     "the catalog names spawning as the child-agent stand-in",
   );
+  const prerequisite = catalog.split("\n")
+    .find((line) => line.includes("Call pre_daemon once per session before"));
+  assert(
+    prerequisite && !prerequisite.includes("daemon_gc_reap"),
+    "the reap answer has no pre_daemon prerequisite",
+  );
+  assert(
+    catalog.includes("except daemon_gc_reap"),
+    "the catalog entry states the exception",
+  );
 });

@@ -43,6 +43,7 @@ import {
 import { CommsMessageLog } from "../../pi/extensions/comms/message-log.ts";
 import { CommsTools } from "../../pi/extensions/comms/tools.ts";
 import { PreDaemonTool } from "../../pi/extensions/pre-daemon.ts";
+import { GcReapCommand } from "../../pi/extensions/daemon/gc-reap-command.ts";
 import { DelegationContract } from "../../pi/extensions/delegation/contract.ts";
 import { DelegationGate } from "../../pi/extensions/delegation/gate.ts";
 import { DelegationLedger } from "../../pi/extensions/delegation/ledger.ts";
@@ -404,6 +405,8 @@ async function registerOwners(
 			}
 			case "daemon": {
 				daemon.register(host as any);
+				new GcReapCommand(host as any,
+					{ acknowledgeGcReap: async () => false } as any).register();
 				break;
 			}
 			case "delegation": {
@@ -524,7 +527,8 @@ test("every handler order admits each owner's declared escape", async () => {
 			{ path: join(fixture.home, "memory", "local", "MEMORY.md") },
 			label,
 		);
-		for (const escapeTool of ["pre_memory", "comms_ack", "pre_consult", "pre_delegation"]) {
+		for (const escapeTool of ["pre_memory", "comms_ack", "pre_consult",
+			"pre_delegation", "daemon_gc_reap"]) {
 			const result = await host.dispatch(escapeTool);
 			assert(
 				!result.blocked,
@@ -802,6 +806,12 @@ test("production entries preserve gate escape declarations", async () => {
 		{
 			tool: "comms_ack",
 			admits: ["comms_ack"],
+			readOnly: false,
+			entry: join(roots.daemon, "pi", "extensions", "daemon.ts"),
+		},
+		{
+			tool: "daemon_gc_reap",
+			admits: ["daemon_gc_reap"],
 			readOnly: false,
 			entry: join(roots.daemon, "pi", "extensions", "daemon.ts"),
 		},

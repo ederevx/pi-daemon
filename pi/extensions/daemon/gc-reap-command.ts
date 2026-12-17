@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { ToolGateEscapes } from "../guards/tool-gate-escapes.ts";
 import type { RcBackground } from "./background.ts";
 import { GcReapWatcher } from "./gc-reap.ts";
 import { RuntimeLayout } from "./paths.ts";
@@ -48,8 +49,9 @@ export class GcReapCommand {
 			display: true,
 			details: { requestId: offer.requestId },
 			content: "pi-daemon: this session has been detached and " +
-				"model-idle past its reap window. Call the " +
-				"`daemon_gc_reap` tool to answer this offer, or keep " +
+				"model-idle past its reap window. To answer this offer, call " +
+				"`daemon_gc_reap` directly as your first tool call in this turn; " +
+				"it needs no pre_daemon, checklist or other prerequisite. Or keep " +
 				"working to stay alive; the request at `" + offer.path +
 				"` stays until the daemon consumes or withdraws it.",
 		}, { triggerTurn: true, deliverAs: "steer" });
@@ -128,13 +130,23 @@ export class GcReapCommand {
 			name: "daemon_gc_reap",
 			label: "daemon gc reap",
 			description:
-				"Answer a pi-daemon reap offer for this hosted session. Call " +
-				"pre_daemon for the pi-daemon catalog and conventions.",
+				"Answer a pi-daemon reap offer for this hosted session; the " +
+				"session ends when the daemon accepts the answer.",
 			promptGuidelines: [
 				"Call daemon_gc_reap only in answer to a pi-daemon reap " +
 					"request; it ends this session.",
 			],
 			parameters: Type.Object({}),
+			annotations: {
+				readOnlyHint: false,
+				// The offer may be answered only in the turn it raised, so no
+				// other prerequisite may stand in front of it; the tool admits
+				// nothing but the offer bound to this run.
+				[ToolGateEscapes.KEY]: {
+					version: ToolGateEscapes.VERSION,
+					admits: ["daemon_gc_reap"],
+				},
+			},
 			execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => {
 				const offer = this.pending;
 				if (offer === null) {

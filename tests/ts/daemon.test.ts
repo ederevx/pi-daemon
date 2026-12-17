@@ -456,6 +456,16 @@ test("daemon: factory wires the command and events", () => {
   assertEq(pi.onCalls.get("session_before_switch") ?? 0, 1);
 });
 
+test("daemon: daemon_gc_reap declares its own gate escape", () => {
+  const pi = new MockPi();
+  factory(pi as never);
+  const annotations = pi.tools.get("daemon_gc_reap").annotations;
+  assertEq(annotations?.readOnlyHint, false, "reaping is not read-only");
+  assertEq(annotations?.piGateEscape?.version, 1);
+  assertEq(JSON.stringify(annotations?.piGateEscape?.admits),
+    JSON.stringify(["daemon_gc_reap"]), "it admits only itself");
+});
+
 /** The arguments the daemon asked the state script to run with: Windows
  *  leads them with the interpreter's script path (see ProcessRunner). */
 function stateCommand(args: string[]): string[] {
@@ -999,6 +1009,8 @@ test("daemon: gc reap request steers the agent once per request", async () => {
         "the request names the tool to call");
       assert(pi.messages[0].includes(sig),
         "the request names the file");
+      assert(pi.messages[0].includes("directly as your first tool call"),
+        "the offer asks for an immediate answer");
       // Re-arming the same watcher never re-asks one offer.
       await pi.sessionStarters[1]({ reason: "startup" });
       await new Promise((resolve) => setTimeout(resolve, 150));

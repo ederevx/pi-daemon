@@ -2405,6 +2405,26 @@ class ReapTests(unittest.TestCase):
             load_request(self.reaper.request_path("pi-a"))["requestId"],
             first["requestId"])
 
+    def test_a_multi_turn_answer_spends_the_episode(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"])
+        # The offer's run is refused by a prerequisite, then explains itself:
+        # three model turns, and it settles without answering.
+        for _ in range(3):
+            self.settle(record, "busy")
+        self.settle(record, "idle")
+        for _ in range(3):
+            self.advance(self.WINDOW + 0.1)
+            self.assertEqual(self.reaper.sweep(), [],
+                             "the answering run renews no episode")
+        self.assertIsNone(load_request(self.reaper.request_path("pi-a")))
+        # A later run is work the episode did not account for.
+        self.settle(record, "busy")
+        self.settle(record, "idle")
+        self.advance(self.WINDOW + 0.1)
+        self.assertEqual(self.reaper.sweep(), ["pi-a"])
+
     def test_a_new_episode_earns_a_new_offer(self):
         record = self.running()
         self.advance(self.WINDOW + 0.1)

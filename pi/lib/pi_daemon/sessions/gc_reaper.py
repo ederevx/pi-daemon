@@ -28,9 +28,10 @@ class GcReaper:
     daemon never signals it. Accepting the offer claims the run's relay
     admission (no viewer may attach, no input may land), records the
     voluntary ending, and leaves the session's own clean shutdown to end
-    it. One offer stands per idle episode: it is written again only after a
-    new attachment, a detach or real input starts another, so a declined
-    offer is not repeated and the turn that answers it is not an episode.
+    it. One offer stands per idle episode: a new attachment, a detach, real
+    input, or a model run after the one that answered it starts another, so
+    a declined offer is not repeated and the run that answers it is not an
+    episode.
     """
 
     def __init__(self, state_root, store, relay, config, clock=time.time):
@@ -190,10 +191,14 @@ class GcReaper:
             return False
         if current is not None and candidate["state"] == "idle" \
                 and candidate["turn"] > current["turn"]:
-            # Its turn ended unanswered: withdraw the file so a reloaded
-            # extension cannot surface it again. The entry stays, so the
-            # episode is not re-asked.
+            # Its run ended unanswered: withdraw the file so a reloaded
+            # extension cannot surface it again. The entry stays, and the
+            # turn the answering run ended on is remembered once, so however
+            # many turns that run took, the episode is not re-asked.
             self._remove(name)
+            current.setdefault("answered", candidate["turn"])
+            # A separate run finishing before the next sweep is not told
+            # apart here and counts as the answer.
         if candidate["phase"] != "running" \
                 or candidate["desired"] != "running" \
                 or candidate["state"] != "idle" \
@@ -209,11 +214,11 @@ class GcReaper:
                 or now - activity["at"] < window * 3600:
             return False
         # One offer per idle episode: it stands until real activity renews
-        # the episode, and the single turn that answers it does not, so an
-        # ignored offer is not repeated sweep after sweep.
+        # the episode; the run that answers it, of any length, does not.
         if current is not None \
                 and current["revision"] == activity["revision"] \
-                and candidate["turn"] <= current["turn"] + 1:
+                and candidate["turn"] <= current.get("answered",
+                                                     current["turn"] + 1):
             return False
         return self._write(name, candidate, activity["revision"], now)
 
