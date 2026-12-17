@@ -1668,10 +1668,6 @@ class RelayTests(unittest.TestCase):
         viewer.close()
 
     def test_an_attached_viewer_repaints_a_cleared_screen(self):
-        import fcntl
-        import struct
-        import termios
-
         # The child answers the nudge: a WINCH it reports proves the step,
         # which an unchanged size would never raise.
         self.spawn("trap 'printf W' WINCH; printf 'X\\n'; "
@@ -1690,9 +1686,7 @@ class RelayTests(unittest.TestCase):
         while self.relay._repaints and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual(self.relay._repaints, {})
-        packed = fcntl.ioctl(self.child.master, termios.TIOCGWINSZ, b"\0" * 8)
-        rows, cols = struct.unpack("HH", packed[:4])
-        self.assertEqual((cols, rows), (80, 24))
+        self.assertEqual(self.size_of(), (80, 24))
         viewer.close()
 
     def test_an_attach_without_a_repaint_replays_the_backlog(self):
@@ -1730,10 +1724,6 @@ class RelayTests(unittest.TestCase):
         viewer.close()
 
     def test_a_resize_retargets_a_pending_repaint_restore(self):
-        import fcntl
-        import struct
-        import termios
-
         self.spawn("printf 'X\\n'; read line")
         other = self.spawn_second()
         time.sleep(0.3)
@@ -1743,10 +1733,7 @@ class RelayTests(unittest.TestCase):
         self.relay.resize(other, 120, 50)
         # The restore the carry still owed must not undo the new size.
         time.sleep(self.config.repaint_tick * 4)
-        master = self.relay._sessions[other].child.master
-        packed = fcntl.ioctl(master, termios.TIOCGWINSZ, b"\0" * 8)
-        rows, cols = struct.unpack("HH", packed[:4])
-        self.assertEqual((cols, rows), (120, 50))
+        self.assertEqual(self.size_of(other), (120, 50))
         self.assertEqual(self.relay._repaints, {})
         viewer.close()
 
