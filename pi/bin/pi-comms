@@ -22,7 +22,9 @@
 #   replay [--after SEQ] [--limit N] [--all]
 #                                         read the mailbox from a cursor
 #   wait [--after SEQ] [--limit N] [--timeout-seconds SEC]
-#                                         hold until mail arrives
+#                                         hold until mail arrives (the
+#                                         extension receiver's own hold;
+#                                         an agent's shell is refused it)
 #   ack MESSAGE_ID...                     acknowledge delivered mail
 #   session list [--all]                  the sessions this node hosts
 #   session conversations [--dir DIR] [--limit N] [--after CURSOR]
@@ -34,7 +36,9 @@
 #   session stop NAME                     end one hosted session
 #   session wait NAME [--cursor JSON] [--timeout-seconds SEC]
 #                                         hold until the session moves, then
-#                                         report what it did
+#                                         report what it did (the
+#                                         comms_session_wait transport; an
+#                                         agent's shell is refused it)
 #   spawn --name NAME [--agent-id ID] [--env K=V]... DIR -- ARGV...
 #         [--task TEXT]
 #                                         launch another agent; every

@@ -67,6 +67,13 @@ export class CommsSessionWaitTool {
 				"wait starts now; pass the cursor `comms_input` or an earlier " +
 				"wait returned to continue. A caller abort or a queued message " +
 				"ends it early with what it saw and the cursor.",
+			promptGuidelines: [
+				"comms_session_wait is the only way to wait on agent-comms. " +
+					"Never run `pi-comms wait`, `pi-comms session wait`, or a " +
+					"sleep/poll loop in the shell - they are refused. Mail sent " +
+					"to you is steered in on its own; to follow a session's run, " +
+					"call comms_session_wait.",
+			],
 			parameters: Type.Object({
 				name: Type.String({
 					minLength: 1,

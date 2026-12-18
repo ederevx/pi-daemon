@@ -431,7 +431,7 @@ test("daemon: a settled run is aborted only when pi recorded the abort", () => {
   }), false, "an unreadable branch");
 });
 
-test("daemon: factory wires the command and events", () => {
+test("daemon: factory wires the command and events", async () => {
   const pi = new MockPi();
   factory(pi as never);
   assert(pi.commands.has("bg"), "/bg registered");
@@ -441,6 +441,11 @@ test("daemon: factory wires the command and events", () => {
   assert(pi.commands.has("daemon-purge"),
     "daemon-purge command registered");
   assert(pi.tools.has("daemon_gc_reap"), "gc reap tool registered");
+  const blocked = await pi.fire("tool_call",
+    { toolName: "bash", input: { command: "pi-comms wait" } }, undefined);
+  assertEq(blocked?.block, true, "comms wait in the shell is refused");
+  assert(String(blocked?.reason).includes("comms_session_wait"),
+    "and names the session wait tool");
   assertEq(pi.onCalls.get("session_start") ?? 0, 5,
     "five session_start listeners");
   assertEq(pi.onCalls.get("session_shutdown") ?? 0, 4);

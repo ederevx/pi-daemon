@@ -7,6 +7,7 @@ import { deliveryFromSeconds } from "../comms/receiver.ts";
 import { CommsSessionTools } from "../comms/session-tools.ts";
 import { CommsMessageLog } from "../comms/message-log.ts";
 import { CommsTools } from "../comms/tools.ts";
+import { CommsWaitGuard } from "../comms/wait-guard.ts";
 import { CommsPolicy } from "../settings/comms-policy.ts";
 import type { RcBackground } from "./background.ts";
 import { commandArgs } from "./command-args.ts";
@@ -21,6 +22,9 @@ export class CommsSurface {
 
 	/** Install the comms surface when the settings enable it. */
 	install(): void {
+		// Comms waits belong to comms_session_wait whether or not the comms
+		// tools are enabled: the shell never holds on agent-comms.
+		new CommsWaitGuard().register(this.pi);
 		const commsPolicy = new CommsPolicy().settings();
 		if (commsPolicy.enabled) {
 			const commsCli = new CommsCli(

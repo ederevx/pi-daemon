@@ -491,9 +491,12 @@ The pi extension exposes `comms_send`, `comms_ack`, `comms_spawn` and
 `pi/bin/pi-comms --format json` (`PI_COMMS_BIN` overrides the binary);
 the session verbs `comms_sessions`, `comms_reach`, `comms_input` and
 `comms_session_wait` are registered beside them over the same CLI. The
-CLI keeps `wait` as the receiver's own mailbox hold. A foreground page
-tool is gone: following another agent's work is the run wait, not a read
-of its conversation.
+CLI keeps `wait` as the receiver's own mailbox hold. Blocking on comms is
+`comms_session_wait`'s alone: the comms surface refuses `pi-comms wait` and
+`pi-comms session wait` in `bash`, `powershell` and `daemon_tasks submit`,
+while the receiver and the tool keep running both through the CLI directly.
+A foreground page tool is gone: following another agent's work is the run
+wait, not a read of its conversation.
 Each tool returns the service's JSON as its structured result, and a
 non-zero exit becomes a tool error carrying the CLI's stderr and exit
 code; there is no second RPC client in TypeScript.

@@ -399,7 +399,8 @@ sessions are never purged. Deleting a conversation is the GC's job.
   caller abort or a queued message answers `detached` and takes nothing from
   the run, which keeps going either way. Only the observed run's own activity is ever shown: a
   successor run, a replacement generation or an older daemon that reports
-  none supplies nothing.
+  none supplies nothing. It is the only comms wait; shell `pi-comms wait`
+  and `pi-comms session wait` are refused.
 - **Progress mail** - a worker reports progress with the reserved payload
   `{"type": "pi-agent-comms-progress", "version": 1, "text": "..."}` under
   `kind: progress`, sent with `comms_send`. It streams into any wait
