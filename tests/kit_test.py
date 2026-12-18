@@ -44,18 +44,39 @@ POSIX = os.name == "posix"
 # than inferred from timing.
 BARRIER = """
 import os, sys, time
+from contextlib import contextmanager
+
 name, events = sys.argv[1], sys.argv[2]
 partners, wait = int(sys.argv[3]), float(sys.argv[4])
-with open(events, "a") as handle:
-    handle.write("start %s %d\\n" % (name, os.getpid()))
-deadline = time.time() + wait
-while time.time() < deadline:
-    with open(events) as handle:
-        starts = [line for line in handle if line.startswith("start ")]
-    if len(starts) >= partners:
-        with open(events, "a") as handle:
-            handle.write("end %s %d\\n" % (name, os.getpid()))
-        sys.exit(0)
+deadline = time.monotonic() + wait
+lock = events + ".lock"
+
+@contextmanager
+def locked():
+    while time.monotonic() < deadline:
+        try:
+            os.mkdir(lock)
+        except FileExistsError:
+            time.sleep(0.01)
+            continue
+        try:
+            yield
+        finally:
+            os.rmdir(lock)
+        return
+    raise TimeoutError("event lock acquisition timed out")
+
+with locked():
+    with open(events, "a") as handle:
+        handle.write("start %s %d\\n" % (name, os.getpid()))
+while time.monotonic() < deadline:
+    with locked():
+        with open(events) as handle:
+            starts = [line for line in handle if line.startswith("start ")]
+        if len(starts) >= partners:
+            with open(events, "a") as handle:
+                handle.write("end %s %d\\n" % (name, os.getpid()))
+            sys.exit(0)
     time.sleep(0.01)
 sys.exit(3)
 """

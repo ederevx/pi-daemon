@@ -316,7 +316,7 @@ function memoryFixture(
 	roots: Roots,
 ): { home: string; shared: string; configHome: string } {
 	fixtureCounter += 1;
-	const home = join(scratchDir(), `fixture-${fixtureCounter}-${label.replace(/[^a-z]+/gi, "-")}`);
+	const home = join(scratchDir(), `fixture-${fixtureCounter}`);
 	mkdirSync(home, { recursive: true });
 	const shared = join(home, "shared memory");
 	// The hook only runs for the agent home it was installed for, so the
