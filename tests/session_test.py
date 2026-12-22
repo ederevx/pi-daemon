@@ -1351,6 +1351,21 @@ class OperationsTests(unittest.TestCase):
                                       "cols": 100, "rows": 40,
                                       "viewer": 7})
 
+    def test_gc_reap_ack_rejects_a_non_boolean_empty(self):
+        with self.assertRaises(ValueError):
+            self.operations().gc_reap_ack({
+                "cmd": "gc-reap-ack", "name": "pi-a", "requestId": "req-1",
+                "run": "run-1", "generation": "gen-1", "empty": "yes"})
+
+    def test_gc_reap_ack_passes_the_empty_answer_through(self):
+        reply = self.operations().gc_reap_ack({
+            "cmd": "gc-reap-ack", "name": "pi-a", "requestId": "req-1",
+            "run": "run-1", "generation": "gen-1", "empty": True})
+        self.assertTrue(reply["ok"])
+        self.assertEqual(self.service.calls[-1],
+                         ("acknowledge_reap",
+                          ("pi-a", "req-1", "run-1", "gen-1", False, True)))
+
     def test_an_attach_failure_hands_back_the_recorded_file(self):
         reply = self.operations(StubService(SessionError("no-session"))) \
             .attach({"cmd": "attach", "name": "pi-a"}, None)
@@ -2120,8 +2135,87 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(request["run"], record.id)
         self.assertEqual(request["generation"], record.generation)
         self.assertTrue(request["requestId"])
+        self.assertEqual(request["answers"], ["turn", "empty"])
         self.assertEqual(self.reaper.sweep(), [],
                          "one offer per idle episode")
+
+    def test_an_empty_answer_at_the_offered_idle_turn_is_accepted(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation,
+                                         empty=True)
+        self.assertEqual(answer, {"acknowledged": True,
+                                  "requestId": request["requestId"]})
+        self.assertEqual(self.store.stop_reason(record.id), "reap")
+        self.assertTrue(self.relay.input(record.id, b"x") is False,
+                        "a claimed run takes no input")
+        self.assertFalse(os.path.exists(self.reaper.request_path(name)))
+
+    def test_an_empty_answer_after_a_model_turn_is_refused(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.settle(record, "busy")
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation,
+                                         empty=True)
+        self.assertFalse(answer["acknowledged"])
+        self.assertIsNone(self.store.stop_reason(record.id))
+
+    def test_a_turn_answer_while_idle_is_still_refused(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation)
+        self.assertFalse(answer["acknowledged"],
+                         "the turn path still requires its own model turn")
+        self.assertIsNone(self.store.stop_reason(record.id))
+
+    def test_an_empty_answer_after_input_is_refused(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.assertTrue(self.relay.input(record.id, b"x"))
+        answer = self.reaper.acknowledge(name, request["requestId"],
+                                         record.id, record.generation,
+                                         empty=True)
+        self.assertFalse(answer["acknowledged"])
+        self.assertIsNone(self.store.stop_reason(record.id))
+
+    def test_an_empty_claim_is_not_abandoned_within_grace(self):
+        record = self.running()
+        self.advance(self.WINDOW + 0.1)
+        [name] = self.reaper.sweep()
+        request = load_request(self.reaper.request_path(name))
+        self.assertTrue(self.reaper.acknowledge(
+            name, request["requestId"], record.id,
+            record.generation, empty=True)["acknowledged"])
+        grace = self.config.reap_claim_grace
+        self.advance(grace / 7200.0)
+        self.assertEqual(self.reaper.sweep(), [])
+        self.assertEqual(self.store.stop_reason(record.id), "reap")
+        self.assertTrue(self.relay.input(record.id, b"x") is False,
+                        "a claim inside its grace still fences the run")
+        self.advance(grace / 3600.0)
+        self.assertEqual(self.reaper.sweep(), [])
+        self.assertIsNone(self.store.stop_reason(record.id))
+        self.assertTrue(self.relay.input(record.id, b"x"))
+
+    def test_mark_reap_empty_requires_the_offered_idle_turn(self):
+        record = self.running()
+        self.assertTrue(self.store.reap_idle(record.id, record.generation, 0))
+        self.assertFalse(self.store.reap_idle(record.id, record.generation, 1))
+        self.settle(record, "busy")
+        self.assertFalse(self.store.mark_reap(
+            record.id, record.generation, 0, empty=True))
+        self.assertIsNone(self.store.stop_reason(record.id))
 
     def test_an_attached_run_is_never_offered(self):
         record = self.running()

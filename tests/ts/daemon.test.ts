@@ -171,10 +171,12 @@ function writeReapRequest(
   requestId: string,
   run: string = RUN_ID,
   generation: string = RUN_GENERATION,
+  answers?: string[],
 ): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify({
     id: "pi-gcq", ts: 1, requestId, run, generation,
+    ...(answers ? { answers } : {}),
   }));
 }
 
@@ -639,7 +641,7 @@ class MockPi {
   /** Every handler by event name, in registration order, so a test can
    *  dispatch through the chain the way pi does. */
   readonly handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
-  readonly sessionStarters: Array<(event: any) => Promise<void>> = [];
+  readonly sessionStarters: Array<(event: any, ctx?: any) => Promise<void>> = [];
   readonly shutdownHandlers: Array<(event: any) => Promise<void>> = [];
   readonly agentStarters:
     Array<(event: any, ctx: any) => Promise<void>> = [];
@@ -1176,6 +1178,154 @@ test("daemon: a refused reap offer keeps the session running", async () => {
         "the tool reports the refusal");
       assert(pi.execCalls.some((call) => call.args.includes("--release")),
         "the claim is handed back when the answer failed");
+    });
+  });
+});
+
+test("daemon: an empty session answers the reap offer without a model turn", async () => {
+  const state = join(scratchDir(), "gc-reap-empty");
+  await hosted("pi-gcempty", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl",
+        getEntries: () => [{ type: "session_info" }],
+      } as never;
+      await pi.sessionStarters[1]({ reason: "startup" }, c);
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcempty.json");
+      writeReapRequest(sig, "empty-1", RUN_ID, RUN_GENERATION,
+        ["turn", "empty"]);
+      await waitFor(() => pi.execCalls.length >= 1, "offer answered");
+      await waitFor(() => c.shutdownCalled === true, "session shuts down");
+      const ack = pi.execCalls.find((call) =>
+        call.args.includes("gc-reap-ack"));
+      assert(ack !== undefined, "the daemon is answered");
+      assert(ack.args.includes("--empty"), "the answer marks an empty session");
+      assert(ack.args.includes("empty-1"), "the answer echoes the offer id");
+      assertEq(pi.messages.length, 0, "no model turn is triggered");
+      assertEq(pi.sentMessages.length, 0, "no message is sent");
+      assertEq(pi.getSessionName(), undefined, "nothing is named");
+    });
+  });
+});
+
+test("daemon: a session with conversation is still asked", async () => {
+  const state = join(scratchDir(), "gc-reap-asked");
+  await hosted("pi-gcasked", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl",
+        getEntries: () => [{ type: "message",
+          message: { role: "assistant" } }],
+      } as never;
+      await pi.sessionStarters[1]({ reason: "startup" }, c);
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcasked.json");
+      writeReapRequest(sig, "asked-1", RUN_ID, RUN_GENERATION,
+        ["turn", "empty"]);
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      assertEq(pi.messageOptions[0].triggerTurn, true);
+      assertEq(pi.execCalls.length, 0, "no empty answer is sent");
+    });
+  });
+});
+
+test("daemon: a custom message blocks the empty answer", async () => {
+  const state = join(scratchDir(), "gc-reap-custom");
+  await hosted("pi-gccustom", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl",
+        getEntries: () => [{ type: "custom_message" }],
+      } as never;
+      await pi.sessionStarters[1]({ reason: "startup" }, c);
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gccustom.json");
+      writeReapRequest(sig, "custom-1", RUN_ID, RUN_GENERATION,
+        ["turn", "empty"]);
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      assertEq(pi.execCalls.length, 0, "no empty answer is sent");
+    });
+  });
+});
+
+test("daemon: a draft blocks the empty answer", async () => {
+  const state = join(scratchDir(), "gc-reap-draft");
+  await hosted("pi-gcdraft", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl",
+        getEntries: () => [],
+      } as never;
+      c.ui = {
+        notify: () => {},
+        getEditorText: () => "draft",
+      } as never;
+      await pi.sessionStarters[1]({ reason: "startup" }, c);
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gcdraft.json");
+      writeReapRequest(sig, "draft-1", RUN_ID, RUN_GENERATION,
+        ["turn", "empty"]);
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      assertEq(pi.execCalls.length, 0, "no empty answer is sent");
+    });
+  });
+});
+
+test("daemon: a legacy offer without answers uses the turn path", async () => {
+  const state = join(scratchDir(), "gc-reap-legacy");
+  await hosted("pi-gclegacy", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      factory(pi as never);
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl",
+        getEntries: () => [],
+      } as never;
+      await pi.sessionStarters[1]({ reason: "startup" }, c);
+      const sig = join(state, "pi-pty-host", "reap-offers", "pi-gclegacy.json");
+      writeReapRequest(sig, "legacy-1");
+      await waitFor(() => pi.messages.length === 1, "offer surfaced");
+      assertEq(pi.messageOptions[0].triggerTurn, true);
+      assertEq(pi.execCalls.length, 0, "no empty answer is sent");
+    });
+  });
+});
+
+test("daemon: a refused empty answer keeps the session running", async () => {
+  const state = join(scratchDir(), "gc-reap-empty-refused");
+  await hosted("pi-gcemptyrefused", async () => {
+    await withEnv({ XDG_STATE_HOME: state, ...HOSTED_ENV }, async () => {
+      const pi = new MockPi();
+      pi.exec = async (file: string, args: string[]) => {
+        pi.execCalls.push({ file, args });
+        return { code: 1, stdout: "", stderr: "refused", killed: false };
+      };
+      factory(pi as never);
+      const c = ctx();
+      c.sessionManager = {
+        getSessionFile: () => "/x/conv.jsonl",
+        getEntries: () => [],
+      } as never;
+      await pi.sessionStarters[1]({ reason: "startup" }, c);
+      const sig = join(state, "pi-pty-host", "reap-offers",
+        "pi-gcemptyrefused.json");
+      writeReapRequest(sig, "empty-refused-1", RUN_ID, RUN_GENERATION,
+        ["turn", "empty"]);
+      await waitFor(() => pi.execCalls.some((call) =>
+        call.args.includes("--release")), "claim handed back");
+      assertEq(c.shutdownCalled, undefined, "a refusal keeps the session");
+      assertEq(pi.messages.length, 0, "no model turn is opened");
+      assertEq(pi.sentMessages.length, 0, "no message is sent");
     });
   });
 });

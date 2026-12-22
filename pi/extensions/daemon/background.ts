@@ -144,12 +144,13 @@ export class RcBackground {
 	 *  daemon consumed this exact offer and echoed it; a refusal, a missing
 	 *  echo or a failed round-trip hands the claim back and leaves the
 	 *  session running, so the caller must not shut down on false. */
-	async acknowledgeGcReap(requestId: string): Promise<boolean> {
+	async acknowledgeGcReap(requestId: string, empty = false): Promise<boolean> {
 		const session = this.hostedSession();
 		if (!session || !requestId) return false;
 		try {
 			const result = await this.runPiRc(
-				["gc-reap-ack", session, requestId]);
+				["gc-reap-ack", session, requestId,
+				 ...(empty ? ["--empty"] : [])]);
 			if (result.code === 0) return true;
 		} catch {
 			// An answer that never reached the daemon is no answer at all:

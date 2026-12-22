@@ -432,7 +432,7 @@ class SessionService:
         return self._store.collect_unheld(files, remove)
 
     def acknowledge_reap(self, name, request_id, run=None, generation=None,
-                        release=False):
+                        release=False, empty=False):
         """Answer one reap offer: consume it, or hand its claim back."""
         if self._reaper is None:
             return {"acknowledged": False}
@@ -444,7 +444,7 @@ class SessionService:
                                                      generation)}
         return {"name": record.name,
                 **self._reaper.acknowledge(record.name, request_id, run,
-                                           generation)}
+                                           generation, empty=empty)}
 
     def reload(self, names=None):
         """Ask hosted sessions to reload their resources in place, once.

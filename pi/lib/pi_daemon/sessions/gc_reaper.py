@@ -73,24 +73,30 @@ class GcReaper:
                 offered.append(record.name)
         return offered
 
-    def acknowledge(self, name, request_id, run=None, generation=None):
+    def acknowledge(self, name, request_id, run=None, generation=None,
+                    empty=False):
         """Consume the offer in the turn it was raised for, or refuse it.
 
         The identity, the request id and the relay's own activity revision
         must all still match, and the run must still be inside the model
         turn the offer was raised for: an offer a later turn reached is
-        refused rather than charged to it. A refusal is an answer, not an
-        error, so a client can tell the daemon did not act.
+        refused rather than charged to it. An `empty` answer comes from a
+        session with no conversation: it is accepted only while the run
+        still rests at the offer's own idle turn, with no model turn since.
+        A refusal is an answer, not an error, so a client can tell the
+        daemon did not act.
         """
         with self._lock:
             offer = self._named(name, request_id, run, generation)
-            if offer is None or not self._store.reap_turn(
+            fenced = self._store.reap_idle if empty else self._store.reap_turn
+            if offer is None or not fenced(
                     offer["run"], offer["generation"], offer["turn"]):
                 return {"acknowledged": False}
             if not offer["claimed"]:
-                if not self._claim(offer):
+                if not self._claim(offer, empty):
                     return {"acknowledged": False}
                 offer["claimed"] = True
+                offer["claimedAt"] = self._clock()
                 self._remove(name)
             return {"acknowledged": True, "requestId": request_id}
 
@@ -123,14 +129,15 @@ class GcReaper:
             return None
         return offer
 
-    def _claim(self, offer):
+    def _claim(self, offer, empty=False):
         """Take the relay claim and the reason together, or neither."""
         marked = False
         try:
             if self._relay.claim_reap(offer["run"], offer["generation"],
                                       offer["revision"], offer["requestId"]):
                 marked = self._store.mark_reap(
-                    offer["run"], offer["generation"], offer["turn"])
+                    offer["run"], offer["generation"], offer["turn"],
+                    empty=empty)
         except Exception:
             traceback.print_exc(file=sys.stderr)
         if not marked:
@@ -157,9 +164,10 @@ class GcReaper:
         """A claimed run that went on living: its ending never came."""
         if candidate["turn"] > offer["turn"] + 1:
             return True
-        return candidate["state"] == "idle" \
-            and candidate["since"] is not None \
-            and now - candidate["since"] > self._config.reap_claim_grace
+        if candidate["state"] != "idle" or candidate["since"] is None:
+            return False
+        settled = max(candidate["since"], offer.get("claimedAt", 0))
+        return now - settled > self._config.reap_claim_grace
 
     @staticmethod
     def _discard_directory(directory):
@@ -230,6 +238,7 @@ class GcReaper:
             "requestId": request_id,
             "run": candidate["run"],
             "generation": candidate["generation"],
+            "answers": ["turn", "empty"],
         }
         try:
             if not self._safe_name(name):

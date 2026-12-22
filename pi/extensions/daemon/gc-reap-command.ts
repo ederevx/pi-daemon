@@ -16,6 +16,13 @@ export class GcReapCommand {
 	private running = false;
 	/** How many turns this run has begun, so a second one closes the window. */
 	private turns = 0;
+	/** The runtime's context, held so an offer to an empty session can be
+	 *  answered without a model turn. Reset on every session_start. */
+	private ctx: any = null;
+	/** Entry types that carry no conversation: a session made only of these
+	 *  has nothing a model turn could save or a user could resume. */
+	private static readonly INERT = new Set(["session", "session_info",
+		"model_change", "thinking_level_change", "label", "custom"]);
 	private readonly watcher: GcReapWatcher;
 
 	constructor(
@@ -24,7 +31,8 @@ export class GcReapCommand {
 		private readonly title: SessionTitle,
 	) {
 		this.watcher = new GcReapWatcher(
-			new RuntimeLayout().gcReapRequest(), (_name, path, requestId) => {
+			new RuntimeLayout().gcReapRequest(),
+			(_name, path, requestId, answers) => {
 				// An offer that lands mid-run is dropped: the run already in
 				// progress raised no offer, so the turn it would have been
 				// answered in is spent, and the daemon's next episode writes
@@ -32,6 +40,10 @@ export class GcReapCommand {
 				if (this.running) return;
 				this.pending = { requestId, path, surfaced: false,
 					bound: false };
+				if (answers.includes("empty") && this.empty()) {
+					void this.answerEmpty();
+					return;
+				}
 				this.surface();
 			});
 	}
@@ -60,18 +72,53 @@ export class GcReapCommand {
 		}, { triggerTurn: true, deliverAs: "steer" });
 	}
 
+	/** Whether this session holds nothing to lose: idle, no queued input,
+	 *  no draft, and no entry that is conversation. Unreadable means no. */
+	private empty(): boolean {
+		const ctx = this.ctx;
+		if (ctx === null) return false;
+		try {
+			if (ctx.isIdle?.() === false) return false;
+			if (ctx.hasPendingMessages?.() === true) return false;
+			const draft = ctx.ui?.getEditorText?.();
+			if (typeof draft === "string" && draft.trim() !== "") return false;
+			const entries = ctx.sessionManager?.getEntries?.();
+			if (!Array.isArray(entries)) return false;
+			return entries.every((entry: any) =>
+				GcReapCommand.INERT.has(String(entry?.type)));
+		} catch {
+			return false;
+		}
+	}
+
+	/** Answer an empty session's offer in code: no turn, no name, no
+	 *  transcript. One offer, one attempt; a refusal leaves it running and
+	 *  the daemon's next episode asks again. */
+	private async answerEmpty(): Promise<void> {
+		const offer = this.pending, ctx = this.ctx;
+		if (offer === null || ctx === null || offer.surfaced || offer.bound) return;
+		offer.surfaced = true;
+		this.pending = null;
+		if (!await this.app.acknowledgeGcReap(offer.requestId, true)) return;
+		// Consented and fenced by the daemon; pi defers shutdown until idle,
+		// so a run that slipped in during the answer still finishes and saves.
+		ctx.shutdown?.();
+	}
+
 	/** Watch for a reap offer for the lifetime of the session runtime;
 	 *  session_shutdown tears it down so a reload or session switch never
 	 *  leaks a watcher. */
 	start(): void {
-		this.pi.on("session_start", async () => {
+		this.pi.on("session_start", async (_event, ctx) => {
 			this.pending = null;
 			this.running = false;
 			this.turns = 0;
+			this.ctx = ctx ?? null;
 			this.watcher.start();
 		});
 		this.pi.on("session_shutdown", async () => {
 			this.pending = null;
+			this.ctx = null;
 			this.watcher.stop();
 		});
 	}

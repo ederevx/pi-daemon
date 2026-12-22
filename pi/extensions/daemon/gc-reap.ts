@@ -8,6 +8,7 @@ interface GcReapRequest {
 	requestId?: unknown;
 	run?: unknown;
 	generation?: unknown;
+	answers?: unknown;
 }
 
 /** Watches the daemon's per-session GC reap-request file and steers the
@@ -30,7 +31,7 @@ export class GcReapWatcher {
 	constructor(
 		private readonly requestFile: string,
 		private readonly request: (name: string, path: string,
-			requestId: string) => void,
+			requestId: string, answers: string[]) => void,
 		private readonly run: string = process.env.PI_DAEMON_RUN_ID || "",
 		private readonly generation: string =
 			process.env.PI_DAEMON_RUN_GENERATION || "",
@@ -100,7 +101,9 @@ export class GcReapWatcher {
 			|| record.generation !== this.generation) return;
 		if (requestId === this.surfaced) return;
 		this.surfaced = requestId;
-		this.request(id, this.requestFile, requestId);
+		const answers = Array.isArray(record.answers)
+			? record.answers.filter((a): a is string => typeof a === "string") : [];
+		this.request(id, this.requestFile, requestId, answers);
 	}
 }
 

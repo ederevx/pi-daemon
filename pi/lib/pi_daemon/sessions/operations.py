@@ -258,9 +258,12 @@ class SessionOperations:
         release = request.get("release", False)
         if not isinstance(release, bool):
             raise ValueError("release must be a boolean")
+        empty = request.get("empty", False)
+        if not isinstance(empty, bool):
+            raise ValueError("empty must be a boolean")
         return self._project(self._service.acknowledge_reap, _name(request),
                              request_id.strip(), identity[0], identity[1],
-                             release)
+                             release, empty)
 
     def daemon_purge(self, request):
         return {"ok": True, "purged": self._service.purge()}

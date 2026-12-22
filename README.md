@@ -229,7 +229,7 @@ with the built-in default as the fallback.
 | Key | Default | Purpose |
 |---|---|---|
 | `gcIdleHours` | `168` | The conversation store's retention window: a `.jsonl` nobody has touched for this many hours is deleted, when a stopped record still backs it (or, with `transcriptGcUnbacked`, when none does), together with those records; otherwise a file no stopped record backs is left to its owner. Capped at `168`, since no artifact the daemon owns outlives a week; `0` disables it. |
-| `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides, and `0` disables the offer. |
+| `sessionReapIdleHours` | `1` | How long a detached, model-idle session may sit before the daemon offers it a reap; the session decides (an empty one answers without a model turn), and `0` disables the offer. |
 | `mailboxIdleSeconds` | `86400` | How long an empty mailbox may go unused before it is retired, unless something on the host holds its identity. |
 | `transcriptGcAutomatic` | `false` | With `transcriptGcExclusive`, sweep the conversation store on a timer instead of only on `pi-rc transcript-gc`; alone it does nothing. |
 | `transcriptGcExclusive` | `false` | With `transcriptGcAutomatic`, the operator accepts timed, unreviewed deletion of the aged conversations this daemon hosted in a store interactive pi also writes. It never widens which conversations are candidates; `transcriptGcUnbacked` does. |
@@ -309,8 +309,10 @@ rejected and the next source applies, so a hand-written `Infinity` or
 `nan` cannot make a session un-reapable.
 `0` disables the corresponding reaper. The session reaper never
 force-kills: it writes a per-session reap request the extension
-surfaces, and the session reaps itself by calling `daemon_gc_reap` with a
-short `sessionName` when it has no name or user prompt. A
+surfaces, and a session with conversation reaps itself by calling
+`daemon_gc_reap` with a short `sessionName` when it has no name or user
+prompt. A session with no conversation, no queued input and no draft
+answers in code without a model turn, so it leaves no transcript. A
 reap, a clean quit, and an explicit `pi-rc stop` all keep the
 conversation resumable, and the daemon remembers which file a session
 name backed so a later `pi-rc attach <name>` resumes that conversation

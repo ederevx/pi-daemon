@@ -98,10 +98,13 @@
 #                                       reopened from; a record left open
 #                                       by a child that is gone answers
 #                                       `unsealed`
-#   pi-rc gc-reap-ack <name> <id>       the daemon extension's answer to
+#   pi-rc gc-reap-ack <name> <id> [--empty]
+#                                       the daemon extension's answer to
 #                                       one GC reap offer: consume it (the
 #                                       daemon then records the voluntary
-#                                       ending) or, with --release, hand the
+#                                       ending; --empty marks a session with
+#                                       no conversation that answered in
+#                                       code) or, with --release, hand the
 #                                       claim back when the answer could not
 #                                       be delivered
 #   pi-rc daemon-purge                  the operator's manual force purge:
@@ -1519,7 +1522,8 @@ def cmd_gc_reap_ack(args, client):
 	# round-trip all leave the session running, and --release hands back the
 	# claim when the answer could not be delivered.
 	release = "--release" in args
-	rest = [arg for arg in args if arg != "--release"]
+	empty = "--empty" in args
+	rest = [arg for arg in args if arg not in ("--release", "--empty")]
 	if len(rest) != 2:
 		usage_error("gc-reap-ack takes a session name and a request id")
 	session, request_id = session_name(rest[0]), rest[1]
@@ -1531,6 +1535,8 @@ def cmd_gc_reap_ack(args, client):
 		   "requestId": request_id, "run": run, "generation": generation}
 	if release:
 		req["release"] = True
+	elif empty:
+		req["empty"] = True
 	resp = client.control(req)
 	if not resp.get("ok"):
 		die("gc-reap-ack failed: %s" % resp.get("error"))

@@ -283,6 +283,16 @@ class SessionStore:
                 "turn": int(state.get("turn") or 0),
             }
 
+    def _reapable(self, key, generation):
+        record = self._by_id(key)
+        if record is None or record.generation != generation \
+                or not record.live() or record.phase != "running" \
+                or record.desired != "running":
+            return None
+        state = self._run_states.get(key)
+        return None if state is None or state.get("stop_reason") \
+            not in (None, "reap") else state
+
     def reap_turn(self, key, generation, turn):
         """Whether this run is inside the turn an offer at `turn` raised.
 
@@ -291,19 +301,15 @@ class SessionStore:
         a run that is no longer running owns no turn left to end.
         """
         with self._lock:
-            record = self._by_id(key)
-            if record is None or record.generation != generation \
-                    or not record.live() or record.phase != "running" \
-                    or record.desired != "running":
-                return False
-            state = self._run_states.get(key)
-            if state is None or state.get("stop_reason") not in (None, "reap"):
-                # An ending this store already named stays named; a reap
-                # already recorded is this same answer repeated.
-                return False
-            return _answering(state, turn)
+            return _answering(self._reapable(key, generation), turn)
 
-    def mark_reap(self, key, generation, turn):
+    def reap_idle(self, key, generation, turn):
+        with self._lock:
+            state = self._reapable(key, generation)
+            return state is not None and state.get("state") == "idle" \
+                and int(state.get("turn") or 0) == turn
+
+    def mark_reap(self, key, generation, turn, empty=False):
         """Record a consented reap, only inside the turn it was offered to.
 
         The session ends through its own clean shutdown; this only names
@@ -312,7 +318,8 @@ class SessionStore:
         changes, so a failed one names no ending that was never recorded.
         """
         with self._lock:
-            if not self.reap_turn(key, generation, turn):
+            fenced = self.reap_idle if empty else self.reap_turn
+            if not fenced(key, generation, turn):
                 return False
             state = self._run_states[key]
             self._write_run_state(key, dict(state, stop_reason="reap"))
