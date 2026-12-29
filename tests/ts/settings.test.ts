@@ -75,7 +75,6 @@ const ROW_IDS = [
 	"comms.retryMaxSeconds",
 	"delegation.enabled",
 	"delegation.bandPercent",
-	"delegation.largePercent",
 	"restoreDefaults",
 ];
 
@@ -101,7 +100,6 @@ const DEFAULT_LISTING = [
 	"  Maximum retry delay (seconds): The receiver's retry ceiling; never below the initial delay — current: 30",
 	"  Delegation gate: Require a delegation assessment before implementation tools — current: true",
 	"  Delegation band (%): Ask again after the work grows by this share of the model's window; 0 asks once — current: 10",
-	"  Delegation size (%): New ordinary splits require this share of the model's context window. An independent audit can split at any size. 0 counts every measured task as large — current: 25",
 	"  Restore default configuration: Delete the stored piDaemon overrides and return every option to its built-in default. Options pinned by an environment variable still win. — current: ",
 ].join("\n");
 
@@ -122,7 +120,6 @@ const ALL_ENV = {
 	PI_PTYD_TRANSCRIPT_INDEX_INTERVAL: undefined,
 	PI_DELEGATION_GATE: undefined,
 	PI_DELEGATION_BAND_PERCENT: undefined,
-	PI_DELEGATION_LARGE_PERCENT: undefined,
 	PI_COMMS_SPAWN_ID: undefined,
 	PI_PTYD_TRANSCRIPT_INDEX_MAX_MB: undefined,
 	PI_PTYD_TRANSCRIPT_INDEX_MAX_LINE_MB: undefined,
@@ -217,7 +214,6 @@ test("settings: every row and the full listing are pinned", async () => {
 		["comms.retryMaxSeconds", "Maximum retry delay (seconds)", "The receiver's retry ceiling; never below the initial delay", "30", null],
 		["delegation.enabled", "Delegation gate", "Require a delegation assessment before implementation tools", "true", ["true", "false"]],
 		["delegation.bandPercent", "Delegation band (%)", "Ask again after the work grows by this share of the model's window; 0 asks once", "10", null],
-		["delegation.largePercent", "Delegation size (%)", "New ordinary splits require this share of the model's context window. An independent audit can split at any size. 0 counts every measured task as large", "25", null],
 		["restoreDefaults", "Restore default configuration", "Delete the stored piDaemon overrides and return every option to its built-in default. Options pinned by an environment variable still win.", "", null],
 	];
 
@@ -812,12 +808,6 @@ test("settings: the resolver owns the one precedence every reader uses",
 	await withEnv({ [DelegationPolicy.ENV.bandPercent]: "100" }, () => {
 		assertEq(new DelegationPolicy(store).bandPercent(), 100,
 			"the ceiling is inclusive");
-	});
-	await withEnv({
-		[DelegationPolicy.ENV.largePercent]: "40",
-	}, () => {
-		assertEq(new DelegationPolicy(store).largePercent(), 40,
-			"valid environment percent");
 	});
 });
 

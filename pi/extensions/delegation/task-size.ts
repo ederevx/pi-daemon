@@ -3,12 +3,11 @@
  *
  * One responsibility: take a context reading, compare it with the reading
  * the last assessment recorded, and say whether the work has grown past the
- * band, and whether it is large enough to split at all. A figure
- * that cannot be read (no model, no window, or the gap between a compaction
- * and the next response) is unknown, never zero, and never large: it re-arms
- * the gate instead of passing for a measurement. A receipt taken without one
- * re-arms as soon as a reading exists, because nothing else could show how far
- * the work has grown since.
+ * band. A figure that cannot be read (no model, no window, or the gap
+ * between a compaction and the next response) is unknown, never zero: it
+ * re-arms the gate instead of passing for a measurement. A receipt taken
+ * without one re-arms as soon as a reading exists, because nothing else
+ * could show how far the work has grown since.
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -28,19 +27,11 @@ export interface TaskSize {
 	compacted: boolean;
 	/** Past the band: the last assessment no longer covers the work. */
 	outgrown: boolean;
-	/** At or past the split threshold; unknown when nothing can be read, and
-	 *  unknown is never large. */
-	large?: boolean;
-	/** The threshold `large` was judged against, for the refusal's words. */
-	largePercent: number;
 }
 
 export class TaskSizer {
 	constructor(
-		private readonly policy: Pick<
-			DelegationPolicy,
-			"bandPercent" | "largePercent"
-		>,
+		private readonly policy: Pick<DelegationPolicy, "bandPercent">,
 		private readonly measurement: TaskMeasurement = new TaskMeasurement(),
 	) {}
 
@@ -59,17 +50,11 @@ export class TaskSizer {
 		const outgrown = snapshot.receipt !== undefined
 			&& (rebaseline || snapshot.compacted
 				|| (band > 0 && grownPercent !== undefined && grownPercent >= band));
-		const largePercent = this.policy.largePercent();
-		const large = reading
-			? reading.tokens / reading.window * 100 >= largePercent
-			: undefined;
 		return {
 			reading,
 			grownPercent,
 			compacted: snapshot.compacted,
 			outgrown,
-			large,
-			largePercent,
 		};
 	}
 }

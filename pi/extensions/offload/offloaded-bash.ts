@@ -1,10 +1,10 @@
 /** pi-daemon — the offloading bash backend: submits every command to the
  *  daemon and returns a successful claim at once, so the daemon always
- *  owns execution and no task holds the agent. The submit-armed delivery
- *  watcher waits on the ticket and reports the full result as one steer;
- *  a bash timeout travels with the ticket and is enforced daemon-side.
- *  Falls back to the local shell only when the daemon was never in play.
- *  Owns its fallback backend and its per-call state. */
+ *  owns execution and no task holds the agent. Nothing is delivered back
+ *  automatically: the agent keeps working and fetches the ticket's output
+ *  with daemon_tasks result. A bash timeout travels with the ticket and is
+ *  enforced daemon-side. Falls back to the local shell only when the daemon
+ *  was never in play. Owns its fallback backend and its per-call state. */
 
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
@@ -44,10 +44,9 @@ export class OffloadedBash implements BashOperations {
 			// task tool.
 			onData(Buffer.from(
 				`[pi-daemon] refused \`sleep\`: a handed-off command is already ` +
-				`daemon-owned, so its result is steered in automatically - keep ` +
-				`calling tools instead. To block for a ticket, call ` +
-				`daemon_tasks result <id> waitSeconds=<seconds> (daemon_tasks list ` +
-				`finds the id).\n`));
+				`daemon-owned, so waiting in the shell wastes the turn - keep calling ` +
+				`tools instead, or block deliberately with daemon_tasks result <id> ` +
+				`waitSeconds=<seconds> (daemon_tasks list finds the id).\n`));
 			return { exitCode: 1 };
 		}
 		const sessionFile =
@@ -75,25 +74,22 @@ export class OffloadedBash implements BashOperations {
 			}
 			id = adopted;
 		}
-		// Handed off: the ticket is daemon-owned from here. The delivery
-		// watcher armed by submit() waits on it and steers the full result
-		// in before the next model call, so the agent never bridges the
-		// deferral itself. The claim is a success - never the stock tool's
-		// null exit code, which renders as both a failure and a hand-off
-		// the agent could respond to. The claim also advertises the ticket
-		// and its two continuations, so an agent that reaches for a sleep
-		// instead learns it may simply keep calling tools (the result is
-		// steered in) or block explicitly with daemon_tasks result.
-		// Handed off: this call's result is an acknowledgment, so it is marked
-		// pending on the operation it started and a caller that needs the
-		// output can resolve it instead of forwarding the claim. The local
-		// fallback above stays unmarked, which means final.
+		// Handed off: the ticket is daemon-owned from here and nothing is
+		// delivered back automatically. The claim is a success - never the
+		// stock tool's null exit code, which renders as both a failure and a
+		// hand-off the agent could respond to. The claim advertises the
+		// ticket and its continuations, so an agent that reaches for a sleep
+		// instead learns it may keep calling tools and fetch the output with
+		// daemon_tasks result. This call's result is an acknowledgment, so it
+		// is marked pending on the operation it started and a caller that
+		// needs the output can resolve it instead of forwarding the claim. The
+		// local fallback above stays unmarked, which means final.
 		this.completions.pending({ ticket: id });
 		onData(Buffer.from(
-			`[pi-daemon] ticket ${id} taken by the daemon; the result is ` +
-			`steered in automatically.\n` +
-			`Block with daemon_tasks result ${id} waitSeconds=<seconds>, or keep ` +
-			`calling commands.\n`));
+			`[pi-daemon] ticket ${id} taken by the daemon; nothing is delivered to you ` +
+			`automatically.\n` +
+			`Keep working: call daemon_tasks result ${id} waitSeconds=<seconds> when ` +
+			`you need the output.\n`));
 		return { exitCode: 0 };
 	};
 }

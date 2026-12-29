@@ -115,7 +115,7 @@ async function failure(run: () => Promise<unknown>): Promise<any> {
 
 test("offload owners: registration order", () => {
   assertEq(new Host().registered.join(),
-    "card:daemon-task,bash,tool_completion,daemon_tasks," +
+    "bash,tool_completion,daemon_tasks," +
     "on:session_start,on:session_shutdown,/daemon-tasks");
 });
 
@@ -207,75 +207,27 @@ test("offload owners: the result text and its limits", () => {
     `[Output truncated: ${DEFAULT_MAX_LINES} of ${DEFAULT_MAX_LINES + 1} lines kept]`);
 });
 
-test("offload owners: one delivery polls in 300s rounds, then steers", async () => {
+test("offload owners: a submit returns a claim and nothing is steered", async () => {
   await withEnv(UNHOSTED, async () => {
-    let waits = 0;
     const host = new Host({
       "ticket-submit": () => ({ stdout: "ticket t-1\n" }),
-      "ticket-wait": () => lines(record("t-1", ++waits < 3 ? "running" : "done")),
+      "ticket-wait": () => lines(record("t-1", "done")),
       "ticket-output": output("out"),
     });
     const answer = await host.run("daemon_tasks",
       { action: "submit", command: "echo hi", timeoutSeconds: 7 });
     assertEq(answer.content[0].text,
-      "ticket t-1 queued: echo hi\nThe result will be delivered automatically " +
-      "when it finishes; daemon_tasks status/result t-1 checks or fetches it sooner.");
-    await waitFor(() => host.sent.length === 1, "delivered");
-    const wait = ["ticket-wait", "t-1", "300"];
+      "ticket t-1 queued: echo hi\nNot delivered automatically: keep working, " +
+      "and call daemon_tasks result t-1 waitSeconds=<seconds> when you want the output.");
+    await pause(40);
+    assertEq(host.sent.length, 0, "nothing is steered");
+    assertEq(host.named("ticket-wait").length, 0, "no watcher wait");
     assertEq(JSON.stringify(host.calls), JSON.stringify([
       ["ticket-submit", "--session", "abc", "--cwd", "/w", "--env",
         `PI_SHELL=${getShellConfig().shell}`, "--timeout", "7", "--", "echo hi"],
-      wait, wait, wait,
-      ["ticket-output", "t-1", "0"], ["ticket-output", "t-1", "3"],
-      ["state", "standalone", "busy"],
     ]));
-    const { message, options } = host.sent[0];
-    assertEq(message.content,
-      "Background task finished: echo hi\nticket t-1 done exit 0\nout");
-    assertEq(`${message.customType} ${message.display} ${message.details.ticket.id}`,
-      "daemon-task true t-1");
-    assertEq(JSON.stringify(options), '{"triggerTurn":true,"deliverAs":"steer"}');
+    assertEq(host.named("state").length, 0, "no busy publish");
   });
-});
-
-test("offload owners: which calls silence an armed delivery", async () => {
-  const result = (waitSeconds: number) => (host: Host) =>
-    host.run("daemon_tasks", { action: "result", id: "t-1", waitSeconds });
-  const cases: Array<[string, boolean, (host: Host) => Promise<unknown>, number]> = [
-    ["shutdown", true, (h) => h.emit("session_shutdown", { reason: "reload" }), 0],
-    ["cancel", true, (h) => h.run("daemon_tasks", { action: "cancel", id: "t-1" }), 0],
-    ["an observed wait", true, result(5), 0],
-    // A list hit is not a probe, so it leaves the delivery armed.
-    ["a listed waitSeconds=0", true, result(0), 1],
-    ["a probed waitSeconds=0", false, result(0), 0],
-  ];
-  for (const [name, listed, act, delivered] of cases) {
-    let release = (_part: Part): void => {};
-    const held = new Promise<Part>((resolve) => { release = resolve; });
-    const host = new Host({
-      "ticket-submit": () => ({ stdout: "ticket t-1\n" }),
-      "ticket-wait": (call) => call[2] ? held : lines(record("t-1")),
-      "ticket-list": () => listed ? lines(record("t-1")) : {},
-      "ticket-output": output("out"),
-    });
-    await host.run("daemon_tasks", { action: "submit", command: "echo hi" });
-    await act(host);
-    release(lines(record("t-1")));
-    await pause(30);
-    assertEq(host.sent.length, delivered, name);
-  }
-});
-
-test("offload owners: a session start re-arms only running tickets", async () => {
-  const host = new Host({
-    "ticket-list": () => lines(record("t-1", "running"), record("t-2")),
-    "ticket-wait": () => lines(record("t-1")),
-  });
-  await host.emit("session_start", {});
-  await waitFor(() => host.sent.length === 1, "delivered");
-  assertEq(host.named("ticket-list")[0].join(" "), "ticket-list abc");
-  assertEq(JSON.stringify(host.named("ticket-wait")),
-    '[["ticket-wait","t-1","300"]]');
 });
 
 test("offload owners: the release texts", async () => {
@@ -284,14 +236,14 @@ test("offload owners: the release texts", async () => {
   });
   const one = await running.run("daemon_tasks", { action: "result", id: "t-1" });
   assertEq(one.content[0].text,
-    "ticket t-1 still running: cmd t-1\nThe result will still be delivered " +
-    "automatically when it finishes, or re-call daemon_tasks result t-1 with " +
-    "wait to block again (the wait is interruptible and yields early when a " +
-    "message is queued).");
+    "ticket t-1 still running: cmd t-1\nNothing is delivered to you " +
+    "automatically: call daemon_tasks result t-1 waitSeconds=<seconds> to " +
+    "block for it (the wait is interruptible and yields early when a message " +
+    "is queued), or keep working and fetch it later.");
   assertEq(one.details.ticket.id, "t-1");
-  const many = "Their results will still be delivered automatically when they " +
-    "finish, or re-call daemon_tasks result with ids IDS and wait to block " +
-    "again (the wait is interruptible and yields early when a message is queued).";
+  const many = "Nothing is delivered to you automatically: call daemon_tasks " +
+    "result with ids IDS and waitSeconds=<seconds> to block for them, or keep " +
+    "working and fetch them later (the wait yields early when a message is queued).";
   const two = await running.run("daemon_tasks",
     { action: "result", ids: ["t-1", "t-2"] });
   assertEq(two.content[0].text,
@@ -307,11 +259,9 @@ test("offload owners: the release texts", async () => {
   const mixed = await broken.run("daemon_tasks",
     { action: "result", ids: ["t-1", "t-2"] });
   assertEq(mixed.content[0].text,
-    "ticket t-1 done: output fetch failed (boom); its result will still be " +
-    "delivered automatically.\nStill running: t-2 (cmd t-2)\n" +
+    "ticket t-1 done: output fetch failed (boom); call daemon_tasks result t-1 " +
+    "again to read it.\nStill running: t-2 (cmd t-2)\n" +
     many.replace("IDS", "t-2"));
-  assertEq(broken.named("ticket-wait")[0].join(" "), "ticket-wait t-1 300",
-    "a failed fetch re-arms delivery");
 });
 
 test("offload owners: an early watch release keeps the streamed tail", async () => {
@@ -324,7 +274,7 @@ test("offload owners: an early watch release keeps the streamed tail", async () 
     controller.signal, () => controller.abort());
   assertEq(answer.content[0].text,
     "ticket t-1 running\nout\n[watch released early; the ticket keeps running " +
-    "and its result will still be delivered when it finishes]");
+    "- fetch its result with daemon_tasks result <id> when it finishes]");
   assertEq(host.named("state").map((call) => call[2]).join(), "waiting,busy");
 });
 
@@ -374,9 +324,9 @@ test("offload owners: an ambiguous submit adopts the newest match or refuses", a
     const bash = () => host.run("bash", { command });
     const adopted = await bash();
     assert(adopted.content[0].text.includes(
-      "[pi-daemon] ticket t-3 taken by the daemon; the result is steered in " +
-      "automatically.\nBlock with daemon_tasks result t-3 waitSeconds=<seconds>, or keep " +
-      "calling commands."), adopted.content[0].text);
+      "[pi-daemon] ticket t-3 taken by the daemon; nothing is delivered to you " +
+      "automatically.\nKeep working: call daemon_tasks result t-3 waitSeconds=<seconds> " +
+      "when you need the output."), adopted.content[0].text);
     assertEq(adopted.details.toolCompletion.payload.ticket, "t-3");
     assertEq(host.named("ticket-list")[0].join(" "), "ticket-list h");
     listed = {};

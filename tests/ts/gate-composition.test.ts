@@ -419,7 +419,6 @@ async function registerOwners(
 					enabled: () => true,
 					spawned: () => false,
 					bandPercent: () => 10,
-					largePercent: () => 0,
 				};
 				const ledger = new DelegationLedger();
 				const sizer = new TaskSizer(policy);

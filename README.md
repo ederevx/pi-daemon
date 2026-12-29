@@ -19,7 +19,9 @@ another session to its own settlement.
   eligible idle hosted sessions in place; nothing watches extension
   roots on its own.
 - **Command offloading** - `bash` becomes a daemon-owned ticket, with
-  `daemon_tasks` for result, watch, status, cancel, and remove.
+  `daemon_tasks` for result, watch, status, cancel, and remove. Nothing
+  is pushed back automatically: the agent keeps working and fetches the
+  output with `daemon_tasks result`.
 - **Run following** - `comms_session_wait` follows a hosted or peer
   session's own run record until that run settles, streaming the tool that
   run is executing and whether it is busy on it or blocked waiting - a
@@ -186,7 +188,7 @@ pi/
   extensions/daemon/     # /bg, /daemon-purge, reload relay, gc reap,
                          # agent-comms surface, session hooks
   extensions/offload.ts  # ticket offloading + daemon_tasks tool
-  extensions/offload/    # ticket client, delivery, bash hand-off, tool, dock
+  extensions/offload/    # ticket client, bash hand-off, tool, dock
   extensions/tickets/    # multi-ticket stream cursor, feed, wait loop, view
   extensions/pre-daemon.ts # pre_daemon onboarding: catalog + first-call gate
   extensions/pre-delegation.ts # pre_delegation: delegation contract + gate
@@ -247,7 +249,6 @@ with the built-in default as the fallback.
 | `offload.enabled` | `true` | Enable bash offloading; every command is still handed to the daemon immediately when on. |
 | `delegation.enabled` | `true` | Require a delegation assessment before `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`, and again once the work grows past `delegation.bandPercent` of the model's window or the conversation is compacted. A session started by `comms_spawn` is exempt until it is reopened. |
 | `delegation.bandPercent` | `10` | The share of the model's context window one assessment covers before the gate asks again; `0` turns off that growth-based re-arming, which a compaction still re-arms. |
-| `delegation.largePercent` | `25` | The share of the model's context window in use from which a task counts as large. Below it `pre_delegation` refuses a split unless it is one independent audit; at or above it, work that can run in parallel is kept only under an exemption. `0` counts every measured task as large; a size that cannot be read is never large, and neither is a compaction, so an unreadable or just-compacted task cannot split, one independent audit aside. |
 
 Environment overrides, in precedence order per row: the first variable set
 to a valid value wins, pins the row read-only in `/daemon-settings`, and is
@@ -266,7 +267,6 @@ source applies.
 | `remoteGuard.enabled` | `PI_REMOTE_GUARD` (any value but `off` enables) |
 | `delegation.enabled` | `PI_DELEGATION_GATE` (any value but `off` enables) |
 | `delegation.bandPercent` | `PI_DELEGATION_BAND_PERCENT` |
-| `delegation.largePercent` | `PI_DELEGATION_LARGE_PERCENT` |
 
 Flags take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` in any case, or
 a JSON boolean. Numbers are whole, non-negative decimals. The daemon service
@@ -356,9 +356,11 @@ sessions are never purged. Deleting a conversation is the GC's job.
   carries the same title in `sessionName` so `/resume` never shows
   `(no messages)`.
 - **`pre_delegation`** - states whether a task is split across spawned
-  agents or kept in the session; a split needs a large task and two or
-  more units that can run at the same time, or is one independent audit,
-  and `edit`, `write`, `bash`, `powershell` and `daemon_tasks submit`
+  agents or kept in the session; a split needs two or more units that can
+  all start at the same time, or is one independent audit, while keeping
+  needs an exemption when a unit already has a session, when two or more
+  units can all start now, or when one unit covers the task, and `edit`,
+  `write`, `bash`, `powershell` and `daemon_tasks submit`
   wait for the assessment, and wait again once the work grows by
   `delegation.bandPercent` of the model's window or the conversation is
   compacted. A session started by `comms_spawn` is
@@ -376,9 +378,10 @@ sessions are never purged. Deleting a conversation is the GC's job.
   (`pi-rc handover`). It never aborts in-flight work and refuses
   ephemeral (`--no-session`) sessions. Ctrl+D cannot be rebound.
 - **Tickets** - with offloading on, a `bash` call becomes a daemon-owned
-  ticket at once; `daemon_tasks result` blocks or `watch` streams, and
-  `status`, `list`, `cancel`, and `remove` manage it. A `sleep` or
-  polling loop is refused. `piDaemon.offload.enabled=false` (or
+  ticket at once and nothing is delivered back automatically; keep
+  working and fetch the output with `daemon_tasks result` (which blocks)
+  or `watch` (which streams), while `status`, `list`, `cancel`, and
+  `remove` manage it. A `sleep` or polling loop is refused. `piDaemon.offload.enabled=false` (or
   `PI_OFFLOAD=off`) makes `bash` the plain local shell. Finished
   tickets are capped at 200 finished records by default; they do not
   expire by age.

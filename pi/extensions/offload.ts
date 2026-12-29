@@ -5,13 +5,12 @@
  * execution backend submits the command to pi-daemon as a ticket and
  * returns a successful claim at once: the daemon always owns execution,
  * no task holds the agent, and the call never returns the stock tool's
- * null-exit hand-off error. The submit-armed delivery watcher waits on
- * the daemon-owned ticket and steers the full result in before the next
- * model call, so the agent never has to bridge the deferral itself.
- * Output is delivered in ONE GO when the command finishes (nothing is
- * streamed into the tool result while it runs), so agents read a
- * complete result exactly once. Two departures from the stock backend,
- * both deliberate:
+ * null-exit hand-off error. Nothing is delivered back automatically: the
+ * result stays persisted in the daemon and the agent fetches it with
+ * `daemon_tasks result` when it wants the output. A result is returned in
+ * ONE GO when fetched (nothing is streamed into the tool result while it
+ * runs), so agents read a complete result exactly once. Two departures
+ * from the stock backend, both deliberate:
  *
  * - The daemon owns the process from the first instant; a bash `timeout`
  *   supplied to the tool is forwarded to the daemon, which enforces it
@@ -30,10 +29,9 @@
  * OffloadPolicy whether offloading is on.
  *
  * Tickets survive everything else: they outlive the submitting session
- * (daemon-owned execution), are persisted in the daemon's tickets.json,
- * and a session that crashes or restarts re-arms watchers on
- * session_start so pending results still get delivered. The `daemon_tasks`
- * tool exposes the same machinery explicitly: background submission,
+ * (daemon-owned execution) and are persisted in the daemon's tickets.json,
+ * so a session that crashes or restarts can still fetch them later. The
+ * `daemon_tasks` tool exposes the same machinery explicitly: submission,
  * status, one-go result fetch, an active result wait that returns as
  * soon as the ticket finishes (interruptible, steerable, live elapsed
  * status), live watch (incremental output via partial updates),

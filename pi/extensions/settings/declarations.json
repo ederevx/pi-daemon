@@ -273,20 +273,6 @@
           "name": "PI_DELEGATION_BAND_PERCENT"
         }
       ]
-    },
-    {
-      "id": "delegation.largePercent",
-      "label": "Delegation size (%)",
-      "description": "New ordinary splits require this share of the model's context window. An independent audit can split at any size. 0 counts every measured task as large",
-      "kind": "number",
-      "integer": true,
-      "default": 25,
-      "max": 100,
-      "env": [
-        {
-          "name": "PI_DELEGATION_LARGE_PERCENT"
-        }
-      ]
     }
   ]
 }

@@ -14,13 +14,13 @@ export interface ToolAnswer {
 
 export class TicketRelease {
 	constructor(
-		private readonly tasks: Pick<DaemonTasks, "client" | "unconsume">,
+		private readonly tasks: Pick<DaemonTasks, "client">,
 		private readonly ids: readonly string[],
 	) {}
 
 	/** Every completed ticket's full output, then the still-running
-	 *  summary. A single id keeps the legacy wording; a failed fetch
-	 *  re-arms delivery instead of losing the result. */
+	 *  summary. A single id keeps the legacy wording; a failed fetch on a
+	 *  multi-id call names the re-fetch. */
 	async result(outcome: GroupOutcome): Promise<ToolAnswer> {
 		const blocks = await this.completed(outcome);
 		if (outcome.running.length > 0) {
@@ -42,8 +42,8 @@ export class TicketRelease {
 		}
 		let text = blocks.join("\n");
 		if (outcome.running.length > 0) {
-			text += "\n[watch released early; the ticket keeps running and " +
-				"its result will still be delivered when it finishes]";
+			text += "\n[watch released early; the ticket keeps running - fetch its " +
+				"result with daemon_tasks result <id> when it finishes]";
 		}
 		return this.answer(text, outcome);
 	}
@@ -70,7 +70,6 @@ export class TicketRelease {
 				blocks.push(TicketResult.format(ticket,
 					await this.tasks.client.outputAll(id)));
 			} catch (error) {
-				this.tasks.unconsume(id, ticket.command);
 				if (this.ids.length === 1) throw error;
 				blocks.push(TicketRelease.fetchFailed(ticket, error));
 			}
@@ -87,12 +86,13 @@ export class TicketRelease {
 		};
 	}
 
-	/** The single-ticket release text, byte-for-byte unchanged. */
+	/** The single-ticket release text. */
 	private static stillRunning(ticket: FeedTicket): string {
 		return `ticket ${ticket.id} still running: ${ticket.command}\n` +
-			`The result will still be delivered automatically when it finishes, or ` +
-			`re-call daemon_tasks result ${ticket.id} with wait to block again ` +
-			`(the wait is interruptible and yields early when a message is queued).`;
+			`Nothing is delivered to you automatically: call daemon_tasks result ` +
+			`${ticket.id} waitSeconds=<seconds> to block for it (the wait is ` +
+			`interruptible and yields early when a message is queued), or keep working ` +
+			`and fetch it later.`;
 	}
 
 	/** The multi-ticket release summary for the ids still running. */
@@ -105,16 +105,15 @@ export class TicketRelease {
 			return `${ticket.id} (${ticket.command})`;
 		}).join(", ");
 		return `Still running: ${names}\n` +
-			`Their results will still be delivered automatically when they finish, ` +
-			`or re-call daemon_tasks result with ids ${ids.join(",")} and wait to ` +
-			`block again (the wait is interruptible and yields early when a message ` +
-			`is queued).`;
+			`Nothing is delivered to you automatically: call daemon_tasks result with ` +
+			`ids ${ids.join(",")} and waitSeconds=<seconds> to block for them, or keep ` +
+			`working and fetch them later (the wait yields early when a message is queued).`;
 	}
 
-	/** A completed ticket whose output fetch failed: delivery is re-armed. */
+	/** A completed ticket whose output fetch failed: names the re-fetch. */
 	private static fetchFailed(ticket: FeedTicket, error: unknown): string {
 		const reason = error instanceof Error ? error.message : String(error);
 		return `ticket ${ticket.id} ${ticket.status}: output fetch failed ` +
-			`(${reason}); its result will still be delivered automatically.`;
+			`(${reason}); call daemon_tasks result ${ticket.id} again to read it.`;
 	}
 }

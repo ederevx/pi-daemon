@@ -2,9 +2,9 @@
  * pi-daemon — effective delegation-gate policy.
  *
  * One responsibility: answer whether the delegation gate is on, how much
- * growth one assessment covers, how much of the window counts as large, and
- * whether this session was itself launched by `comms_spawn`. Every value is
- * resolved through the shared resolver over the declarations.
+ * growth one assessment covers, and whether this session was itself
+ * launched by `comms_spawn`. Every value is resolved through the shared
+ * resolver over the declarations.
  */
 
 import { declaration } from "./declarations.ts";
@@ -14,7 +14,6 @@ import { SettingsStore } from "./store.ts";
 const RESOLVER = new SettingResolver([
 	declaration("delegation.enabled"),
 	declaration("delegation.bandPercent"),
-	declaration("delegation.largePercent"),
 ]);
 
 export class DelegationPolicy {
@@ -22,14 +21,11 @@ export class DelegationPolicy {
 		enabled: declaration("delegation.enabled").defaultValue as boolean,
 		bandPercent:
 			declaration("delegation.bandPercent").defaultValue as number,
-		largePercent:
-			declaration("delegation.largePercent").defaultValue as number,
 	} as const);
 
 	static readonly ENV = Object.freeze({
 		enabled: declaration("delegation.enabled").env![0].name,
 		bandPercent: declaration("delegation.bandPercent").env![0].name,
-		largePercent: declaration("delegation.largePercent").env![0].name,
 	} as const);
 
 	static readonly BOUNDS = Object.freeze({
@@ -37,7 +33,6 @@ export class DelegationPolicy {
 	} as const);
 
 	static readonly BAND_PERCENT = DelegationPolicy.DEFAULTS.bandPercent;
-	static readonly LARGE_PERCENT = DelegationPolicy.DEFAULTS.largePercent;
 	static readonly MAX_PERCENT = DelegationPolicy.BOUNDS.maxPercent;
 
 	constructor(
@@ -64,11 +59,6 @@ export class DelegationPolicy {
 		return this.resolveBand().value;
 	}
 
-	/** The share of the model's window in use at which a task is large. */
-	largePercent(): number {
-		return this.resolveLarge().value;
-	}
-
 	/** The band row, pinned when the environment set it. */
 	resolveBand(
 		readSection: () => Record<string, unknown> =
@@ -76,16 +66,6 @@ export class DelegationPolicy {
 	): { value: number; pinned: boolean; pinnedBy?: string } {
 		const resolved = RESOLVER.resolve(
 			"delegation.bandPercent", readSection);
-		return { ...resolved, value: resolved.value as number };
-	}
-
-	/** The large-task row, pinned when the environment set it. */
-	resolveLarge(
-		readSection: () => Record<string, unknown> =
-			() => this.store.section(),
-	): { value: number; pinned: boolean; pinnedBy?: string } {
-		const resolved = RESOLVER.resolve(
-			"delegation.largePercent", readSection);
 		return { ...resolved, value: resolved.value as number };
 	}
 

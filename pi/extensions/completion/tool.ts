@@ -6,10 +6,6 @@
  * returns that operation's real output and status. It is registered with
  * `codemode` exposure, so it is never declared to the model - only a
  * resolver holding an acknowledgment calls it.
- *
- * Reading the output here does not consume it: the session's background
- * watcher still delivers its own copy when the operation finishes, so both
- * consumers observe the same completion and only the caller answers.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

@@ -35,15 +35,16 @@ export class DaemonTasksTool {
 				"catalog and conventions.",
 			promptGuidelines: [
 				"Prefer daemon_tasks submit for builds, test suites, downloads " +
-					"and other long-running commands: you keep working " +
-					"immediately and the full result is delivered to you when " +
-					"the task finishes. A blocking result wait is interruptible " +
-					"and steerable; the ticket keeps running and its result is " +
-					"still delivered on completion.",
+					"and other long-running commands: you keep working immediately " +
+					"and the result waits for you daemon-side. Nothing is pushed to " +
+					"you - call daemon_tasks result <id> waitSeconds=<seconds> when " +
+					"you need the output (the wait is interruptible and steerable; " +
+					"the ticket keeps running). While a ticket runs, keep working " +
+					"instead of waiting on it.",
 				"A command whose point is to wait - a `sleep` or a polling " +
-					"loop - is refused for submit too: submit real work and let " +
-					"its result steer in, or block with `daemon_tasks result " +
-					"<id> waitSeconds=<seconds>`.",
+					"loop - is refused for submit too: submit real work and call " +
+					"`daemon_tasks result <id> waitSeconds=<seconds>` when you need " +
+					"the output.",
 			],
 			parameters: Type.Object({
 				action: StringEnum(["submit", "status", "result", "watch", "cancel", "remove", "list"] as const),
@@ -55,7 +56,7 @@ export class DaemonTasksTool {
 					maxItems: TicketIds.MAX,
 					description: "Ticket ids for a multi-ticket result/watch (up to 8; ids wins over id)",
 				})),
-				waitSeconds: Type.Optional(Type.Integer({ minimum: 0, description: "Whole seconds to actively wait for result (result; default 0)" })),
+				waitSeconds: Type.Optional(Type.Integer({ minimum: 0, description: "Whole seconds to actively wait for result (result; default 0) — waiting is always your own call" })),
 			}),
 			execute: async (toolCallId, params, signal, onUpdate, ctx) =>
 				this.execute(toolCallId, params, signal, onUpdate, ctx),
@@ -113,9 +114,9 @@ export class DaemonTasksTool {
 			throw new Error(
 				"[pi-daemon] refused `sleep` in daemon_tasks submit: " +
 				"a ticket whose point is to wait has no work for the " +
-				"daemon to own - submit real work and let its result " +
-				"steer in, or block with daemon_tasks result <id> " +
-				"waitSeconds=<seconds>.",
+				"daemon to own - submit real work and call " +
+				"daemon_tasks result <id> waitSeconds=<seconds> when you " +
+				"need the output.",
 			);
 		}
 		const id = await this.tasks.submit(
@@ -129,8 +130,8 @@ export class DaemonTasksTool {
 			content: [{
 				type: "text",
 				text: `ticket ${id} queued: ${params.command}\n` +
-					`The result will be delivered automatically when it finishes; ` +
-					`daemon_tasks status/result ${id} checks or fetches it sooner.`,
+					`Not delivered automatically: keep working, and call daemon_tasks ` +
+					`result ${id} waitSeconds=<seconds> when you want the output.`,
 			}],
 			details: { ticketId: id },
 		};

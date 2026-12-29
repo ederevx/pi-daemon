@@ -270,6 +270,14 @@ test("pre-daemon: catalog states the tools, the conditional prerequisite, and th
     catalog.includes("after the acknowledgement, while offloading is enabled"),
     "the unreachable fallback is scoped to an acknowledged session",
   );
+  assert(
+    catalog.includes("nothing is delivered back automatically"),
+    "the offloaded bash claim states that nothing is delivered back",
+  );
+  assert(
+    catalog.includes("Waiting is always your own call"),
+    "the catalogue states that waiting is the agent's own call",
+  );
   assert(catalog.includes("Delegation:"), "catalog advertises delegation");
   assert(
     catalog.includes("spawn one session per unit with comms_spawn"),

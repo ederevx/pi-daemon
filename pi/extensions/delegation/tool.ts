@@ -2,7 +2,7 @@
  * pi-daemon — the `pre_delegation` assessment tool.
  *
  * One responsibility: evaluate one assessment, refuse the ones that
- * contradict themselves or the measurement, and record the rest as a
+ * contradict themselves, and record the rest as a
  * receipt on the session branch, where the gate and the next assessment
  * read it. The first assessment on a branch returns the contract.
  */
@@ -88,7 +88,7 @@ export class PreDelegationTool {
 					DelegationContract.EXEMPTIONS.map((name) => Type.Literal(name)),
 					{
 						description:
-							"Why a large task stays here.",
+							"Why this task is kept here.",
 					},
 				)),
 				reason: Type.String({ minLength: 1, description: "One line." }),
@@ -125,7 +125,7 @@ export class PreDelegationTool {
 		const snapshot = this.ledger.snapshot(ctx);
 		const size = this.sizer.measure(ctx, snapshot);
 		const registry = DelegationRegistry.read(ctx);
-		const refusal = this.contract.refusal(request, size, registry);
+		const refusal = this.contract.refusal(request, registry);
 		if (refusal !== undefined) {
 			return {
 				content: [{ type: "text", text: refusal }],

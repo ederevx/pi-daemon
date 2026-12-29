@@ -21,8 +21,6 @@ import { OffloadedBash } from "./offloaded-bash.ts";
 import { SessionKey } from "./session-key.ts";
 import { SleepGuard } from "./sleep-guard.ts";
 import { TicketClient } from "./ticket-client.ts";
-import { TicketNotification } from "./ticket-notification.ts";
-import type { Ticket } from "./ticket-record.ts";
 
 export class OffloadExtension {
 	private readonly tasks: DaemonTasks;
@@ -31,30 +29,16 @@ export class OffloadExtension {
 
 	constructor(private readonly pi: ExtensionAPI) {
 		this.tasks = new DaemonTasks(
-			new ProcessRunner((file, args, options) => pi.exec(file, args, options)),
-			(message, options) => { void pi.sendMessage(message, options); });
+			new ProcessRunner((file, args, options) => pi.exec(file, args, options)));
 	}
 
 	/** Registration order is part of the contract. */
 	register(): void {
-		this.registerCard();
 		const bash = this.registerBash();
 		const stopCompletion = this.registerCompletion(bash);
 		new DaemonTasksTool(this.tasks, this.policy, this.guard).register(this.pi);
 		this.hookSession(stopCompletion);
 		this.registerDock();
-	}
-
-	/** Completion card: pi's custom-message shell, one line collapsed
-	 *  (outcome-colored) and the full result when the user expands it. */
-	private registerCard(): void {
-		this.pi.registerMessageRenderer("daemon-task", (message, { expanded, outputPad }, theme) => {
-			const ticket = (message.details as { ticket?: Ticket } | undefined)?.ticket;
-			if (!ticket) return undefined;
-			const content = typeof message.content === "string" ? message.content : "";
-			return new TicketNotification(ticket, content, theme)
-				.component(expanded, outputPad);
-		});
 	}
 
 	/** The offload backend lives in OffloadedBash; this composes it with
@@ -76,10 +60,9 @@ export class OffloadExtension {
 				"When offloading is enabled, call pre_daemon once per session before " +
 					"using bash.",
 				"When offloading is enabled, every bash call is handed to pi-daemon as a " +
-					"ticket whose result is steered in automatically, so keep calling tools " +
-					"instead of sleeping or polling - a `sleep` call is refused; to block for " +
-					"a ticket before the next step, call daemon_tasks result <id> " +
-					"waitSeconds=<seconds>.",
+					"ticket whose result is NOT delivered to you: keep calling tools while it " +
+					"runs and fetch the output with daemon_tasks result <id> " +
+					"waitSeconds=<seconds> when you need it - a `sleep` call is refused.",
 			],
 		});
 		completions.attach(bashTool);
@@ -107,22 +90,18 @@ export class OffloadExtension {
 	}
 
 	private hookSession(stopCompletion: () => void): void {
-		this.pi.on("session_start", async (_event, ctx) => {
+		this.pi.on("session_start", async () => {
 			RunStatePublisher.shared.resume();
-			await this.tasks.rearm(ctx?.sessionManager?.getSessionFile?.() ?? null);
 		});
 		this.pi.on("session_shutdown", async (event) => {
 			stopCompletion();
-			this.tasks.stopWatching();
-			// Only a quit ends the process; a reload or a session switch keeps
-			// it, and the replacement runtime's publishes must still land.
 			RunStatePublisher.shared.stop(event?.reason);
 		});
 	}
 
 	/** User-facing dock: see every daemon ticket, cancel running ones,
-	 *  remove finished ones. Cancelling notifies the owning session's own
-	 *  watcher (a follow-up message) whenever that session still exists. */
+	 *  remove finished ones. Cancelling stops a running ticket daemon-side;
+	 *  the owning session learns on its next fetch. */
 	private registerDock(): void {
 		this.pi.registerCommand("daemon-tasks", {
 			description:

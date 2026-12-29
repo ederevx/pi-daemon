@@ -91,7 +91,6 @@ export class TicketWaits {
 				signal: call.signal,
 				shouldYield: call.yieldNow,
 				feed,
-				onObserved: (ticket) => this.tasks.consume(ticket.id),
 			});
 		} finally {
 			feed.close();
@@ -107,7 +106,7 @@ export class TicketWaits {
 		}
 		const records = new Map<string, FeedTicket>();
 		for (const id of ids) {
-			records.set(id, listed.get(id) ?? await this.tasks.probe(id));
+			records.set(id, listed.get(id) ?? await this.tasks.status(id));
 		}
 		return {
 			records,

@@ -1,8 +1,8 @@
 /**
  * pi-daemon — offload.ts extension tests.
  * The ticket client, session-side task tracking, and the bash override
- * must own their flows against a scripted pi-rc: submit -> armed
- * delivery, status/result/list/cancel/remove/reset, the transparent
+ * must own their flows against a scripted pi-rc: submit -> claim,
+ * status/result/list/cancel/remove/reset, the transparent
  * local fallback when the daemon is unreachable, and the PI_OFFLOAD=off
  * escape hatch. No module-global mutable state anywhere in the wiring.
  */
@@ -257,78 +257,20 @@ test("offload: factory registers the expected surface", () => {
   assert(!pi.tools.has("daemon_subagent_wait"), "subagent wait removed");
   const guidelines = (pi.tools.get("bash") as { promptGuidelines?: string[] } | undefined)
     ?.promptGuidelines ?? [];
-  assert(guidelines.some((g) => /keep calling tools instead of sleeping/.test(g)),
-    "the bash guideline tells agents not to sleep for a ticket");
+  assert(guidelines.some((g) => /keep calling tools while it runs/.test(g)),
+    "the bash guideline tells agents the result is not delivered automatically");
 });
 
-test("offload: the completion card is collapsed, outcome-colored, and expandable", () => {
-  initTheme("dark");
-  const pi = mount(new FakePi());
-  const render = pi.messageRenderers.get("daemon-task") as
-    | ((m: unknown, o: unknown, t: unknown) => { render(width: number): string[] } | undefined)
-    | undefined;
-  assert(typeof render === "function", "daemon-task message renderer registered");
-  const roles: string[] = [];
-  const theme = {
-    fg: (role: string, text: string) => { roles.push(role); return text; },
-    bg: (_role: string, text: string) => text,
-    bold: (text: string) => text,
-  };
-  const ticket = {
-    id: "t-1", session: "abc", cwd: "/x", command: "echo hi",
-    status: "done", created: 1, started: 1, finished: 2, exit: 0,
-    term: null, truncated: false, error: null,
-  };
-  const message = {
-    customType: "daemon-task",
-    content: "Background task finished: echo hi\nticket t-1 done exit 0\nhello-out",
-    display: true,
-    details: { ticket },
-  };
-  const collapsed = render!(message, { expanded: false, outputPad: 1 }, theme)!
-    .render(80).join("\n");
-  assertMatches(collapsed, /t-1/);
-  assertMatches(collapsed, /done \(exit 0\)/);
-  assert(!collapsed.includes("hello-out"), "output stays hidden while collapsed");
-  assert(roles.includes("success"), "a clean exit is success-colored");
-
-  roles.length = 0;
-  const expanded = render!(message, { expanded: true, outputPad: 1 }, theme)!
-    .render(80).join("\n");
-  assertMatches(expanded, /hello-out/, "expanding reveals the result");
-  assert(roles.includes("success"), "the expanded card keeps the outcome color");
-
-  roles.length = 0;
-  render!(
-    { ...message, details: { ticket: { ...ticket, status: "failed", exit: 3 } } },
-    { expanded: false, outputPad: 1 },
-    theme,
-  )!.render(80);
-  assert(roles.includes("error"), "a nonzero exit is error-colored");
-});
-
-test("offload: submit queues and the armed watcher delivers on completion", async () => {
+test("offload: submit queues and nothing is delivered back automatically", async () => {
   const pi = mount(new FakePi());
   const tools = pi.tools.get("daemon_tasks");
   const result = await runTool(tools, { action: "submit", command: "echo hi" });
   const text = result.content?.[0]?.text ?? "";
-  assertMatches(text, /ticket t-1 queued/);
-  // The armed delivery watcher polls to completion and steers the result.
-  await waitFor(() =>
-    pi.sent.some((s) => {
-      const o = s.options as { deliverAs?: string };
-      return o?.deliverAs === "steer";
-    }),
-    "completion steer delivered",
-  );
-  const sent = pi.sent.find((s) => (s.options as { deliverAs?: string }).deliverAs === "steer");
-  const content = (sent!.message as { content?: string }).content ?? "";
-  assertMatches(content, /Background task finished: echo hi/);
-  assertMatches(content, /ticket t-1 done/);
-  // The delivery triggers a turn without a before_agent_start, so the
-  // watcher publishes busy itself or the run reads as idle while it works.
-  assert(pi.execCalls.some((c) => c.args[0] === "state" && c.args[2] === "busy"),
-    "the triggered turn is published as busy");
+  assertEq(text,
+    "ticket t-1 queued: echo hi\nNot delivered automatically: keep working, " +
+    "and call daemon_tasks result t-1 waitSeconds=<seconds> when you want the output.");
+  await delay(40);
+  assertEq(pi.sent.length, 0, "nothing is steered after the ticket completes");
 });
 
 test("offload: daemon_tasks status/result/list/cancel/remove/reset", async () => {
@@ -445,7 +387,7 @@ test("offload: watch abort releases the wait with the ticket still running", asy
     "no ticket requests after a pre-aborted watch");
 });
 
-test("offload: bash defers with a success claim and the watcher steers the result", async () => {
+test("offload: bash defers with a success claim and delivers nothing back", async () => {
   const pi = mount(new FakePi());
   pi.append("t-1", "deferred-output");
   const bashTool = pi.tools.get("bash") as { execute: unknown };
@@ -474,9 +416,9 @@ test("offload: bash defers with a success claim and the watcher steers the resul
   assertEq(completion?.state, "pending", "a deferred bash result is marked pending");
   assertEq(completion?.payload?.ticket, "t-1", "the mark names the operation it started");
   assertEq(out.isError, undefined, "not an error result");
-  // The claim advertises the ticket and both continuations - keep
-  // calling tools, or block explicitly - so an agent that would sleep
-  // knows the result is steered in anyway.
+  // The claim advertises the ticket and its continuations - keep
+  // calling tools, or fetch the output later - so an agent that would
+  // sleep learns nothing is delivered automatically.
   const claim = out.content?.[0]?.text ?? "";
   assertMatches(claim, /ticket t-1 taken by the daemon/);
   assertMatches(claim, /daemon_tasks result t-1 waitSeconds=<seconds>/);
@@ -484,17 +426,11 @@ test("offload: bash defers with a success claim and the watcher steers the resul
   assert(submit !== undefined, "ticket-submit carries --timeout");
   const idx = submit!.args.indexOf("--timeout");
   assertEq(submit!.args[idx + 1], "7", "daemon timeout reaches the daemon");
-  // The daemon_tasks wait kicks in on its own and steers the deferred
-  // result in before the next model call, so the agent never bridges the
-  // deferral or responds in between.
-  await waitFor(() => pi.sent.length > 0);
-  const steer = pi.sent[0];
-  assertMatches(JSON.stringify(steer.message), /deferred-output/);
-  assertEq((steer.options as { deliverAs?: string }).deliverAs, "steer",
-    "the deferred result arrives as a steer");
+  await delay(40);
+  assertEq(pi.sent.length, 0, "nothing is steered back");
 });
 
-test("offload: an abort leaves the daemon-owned ticket and its watcher running", async () => {
+test("offload: an abort leaves the daemon-owned ticket running", async () => {
   const pi = mount(new FakePi());
   pi.append("t-1", "late-output");
   const bashTool = pi.tools.get("bash") as { execute: unknown };
@@ -515,8 +451,6 @@ test("offload: an abort leaves the daemon-owned ticket and its watcher running",
   assertEq(out.structuredContent?.exit_code, 0, "the claim still succeeds");
   assert(!pi.execCalls.some((c) => c.args[0] === "ticket-cancel"),
     "the daemon ticket is not cancelled by the call");
-  await waitFor(() => pi.sent.length > 0);
-  assertMatches(JSON.stringify(pi.sent[0].message), /late-output/);
 });
 
 test("offload: a sleep command is refused before the daemon sees it", async () => {
@@ -786,7 +720,7 @@ test("offload: watch streams two tickets and freezes the earlier finisher", asyn
   assertMatches(result.content[0].text, /ticket t-2 done/);
 });
 
-test("offload: result ids returns on the first completion and cards the late ticket", async () => {
+test("offload: result ids returns on the first completion and reports the late ticket", async () => {
   const pi = mount(new FakePi());
   const tools = pi.tools.get("daemon_tasks");
   pi.submitIds = ["t-1", "t-2"];
@@ -803,14 +737,6 @@ test("offload: result ids returns on the first completion and cards the late tic
   pi.holdWait.delete("t-2");
   assertMatches(result.content[0].text, /ticket t-1 done/);
   assertMatches(result.content[0].text, /Still running: t-2/);
-  await waitFor(() =>
-    pi.sent.some((s) => /t-2/.test(JSON.stringify(s.message))),
-    "the late ticket is carded");
-  const cards = pi.sent.filter((s) =>
-    /Background task finished/.test(JSON.stringify(s.message)));
-  assertEq(cards.length, 1, "only the late ticket is carded");
-  assert(!/t-1/.test(JSON.stringify(cards[0].message)),
-    "the finished ticket is not carded again");
 });
 
 test("offload: a pre-aborted multi-id result does no blocking round", async () => {
@@ -997,7 +923,7 @@ test("offload: TicketStream joins a split character and reads in order", async (
   assertEq(offsets.join(","), "0,1,3", "reads resume at the byte cursor");
 });
 
-test("offload: a failed final fetch re-arms delivery via unconsume", async () => {
+test("offload: a failed final fetch names the re-fetch", async () => {
   const pi = mount(new FakePi());
   const tools = pi.tools.get("daemon_tasks");
   pi.track("t-1", ["done"]);
@@ -1007,10 +933,14 @@ test("offload: a failed final fetch re-arms delivery via unconsume", async () =>
     () => runTool(tools, { action: "result", id: "t-1", waitSeconds: 5 }),
     "a failed output fetch rejects the single-ticket result",
   );
-  await waitFor(
-    () => pi.sent.some((s) => /late-output/.test(JSON.stringify(s.message))),
-    "unconsume re-armed delivery",
+  pi.track("t-2", ["running"]);
+  pi.failOutputOnce.add("t-1");
+  const mixed = await runTool<{ content: Array<{ text: string }> }>(
+    tools, { action: "result", ids: ["t-1", "t-2"], waitSeconds: 5 },
   );
+  assert(mixed.content[0].text.includes(
+    "output fetch failed (boom); call daemon_tasks result t-1 again to read it"),
+    mixed.content[0].text);
 });
 
 test("offload: ids wins over id, dedupes, and caps the fan-out", async () => {

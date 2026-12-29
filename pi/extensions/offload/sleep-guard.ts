@@ -1,9 +1,8 @@
 /** pi-daemon — refuses a bash call whose point is to wait. A handed-off
- *  command is already daemon-owned and its result is steered in
- *  automatically, so a blocking wait belongs to `daemon_tasks result ...
- *  wait`, never to a `sleep`. Only command positions count, so a `sleep`
- *  word in an argument (`grep sleep file`) is not a wait and stays
- *  allowed. */
+ *  command is already daemon-owned, so a blocking wait belongs to
+ *  `daemon_tasks result ... wait`, never to a `sleep`. Only command
+ *  positions count, so a `sleep` word in an argument (`grep sleep file`)
+ *  is not a wait and stays allowed. */
 
 export class SleepGuard {
 	/** Words that still leave `sleep` the first real command word. */

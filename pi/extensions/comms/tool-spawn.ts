@@ -39,7 +39,7 @@ export class CommsSpawnTool {
 				"a fresh `pi`, under the agent id it binds and a required daemon " +
 				"session name, and a caller-chosen request id so a lost answer " +
 				"retries instead of launching twice. Use it to run the " +
-				"parallel units of one large task in separate sessions, " +
+				"parallel units of a task in separate sessions, " +
 				"coordinated by comms_send, comms_ack and comms_session_wait. It " +
 				"is " +
 				"the stand-in " +

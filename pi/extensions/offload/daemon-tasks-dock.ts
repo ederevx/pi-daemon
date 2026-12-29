@@ -1,9 +1,7 @@
 /** pi-daemon — the /daemon-tasks dock: settings-styled list of every
  *  daemon ticket across sessions. Running first, then Finished. Enter
- *  cancels a running ticket or removes a finished one; the owning
- *  session's own watcher delivers the cancellation notice when it is
- *  still alive. The list live-polls the daemon once a second while
- *  mounted. */
+ *  cancels a running ticket or removes a finished one. The list
+ *  live-polls the daemon once a second while mounted. */
 
 import { matchesKey, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 
