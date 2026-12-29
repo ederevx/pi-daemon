@@ -726,14 +726,32 @@ class InstallScriptTests(unittest.TestCase):
 
     def test_an_unreferenced_generation_is_swept(self):
         # A crash between publishing a generation and writing its journal, or
-        # a killed staging directory, leaves nothing the manifest names.
+        # a killed staging directory, leaves nothing the manifest names. The
+        # staging tree is named for a process that has ended: the sweep keeps
+        # a tree whose pid still runs, and a literal number may name one here.
         self.assertEqual(self.scratch.package().returncode, 0)
         releases = self.scratch.path(".local/lib/pi-daemon/releases")
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
         (releases / "leftover").mkdir()
-        (releases / ".staging.999").mkdir()
+        (releases / (".staging.%d" % ended.pid)).mkdir()
         self.assertEqual(self.scratch.package().returncode, 0)
         self.assertFalse((releases / "leftover").exists())
-        self.assertFalse((releases / ".staging.999").exists())
+        self.assertFalse((releases / (".staging.%d" % ended.pid)).exists())
+
+    def test_a_sweep_keeps_a_staging_tree_whose_pid_runs(self):
+        # A staging or moved-aside tree whose pid still runs belongs to an
+        # install a broken stale lock may have let start beside this one, so
+        # the sweep leaves it alone. This process runs on every platform.
+        self.assertEqual(self.scratch.package().returncode, 0)
+        releases = self.scratch.path(".local/lib/pi-daemon/releases")
+        live = [".staging.%d" % os.getpid(), ".stale.%d" % os.getpid()]
+        for name in live:
+            (releases / name).mkdir()
+        self.assertEqual(self.scratch.package().returncode, 0)
+        for name in live:
+            self.assertTrue((releases / name).is_dir(),
+                            "a tree whose pid runs is kept: " + name)
 
 
 if __name__ == "__main__":
